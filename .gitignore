@@ -1,13 +1,9 @@
-# Verilənlər bazası, backup və müştəri məlumatları (məxfi!)
-baza/
-backup/
+# Brauzer sessiya/profil faylları və müvəqqəti fayllar
 chrome_profiles/
 downloads/
 flows/
-*.db
 *.db-wal
 *.db-shm
-*.db.gz
 
 # Asılılıqlar və sistem faylları
 node_modules/
