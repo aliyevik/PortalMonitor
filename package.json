@@ -1,0 +1,10 @@
+{
+  "name": "portal-monitor",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Dövlət portallarından (Vergi, ƏMAS, İSB) məlumatların toplanması və öyrədilməsi sistemi (Pilot)",
+  "main": "server.js",
+  "dependencies": {
+    "playwright-core": "^1.65.2"
+  }
+}

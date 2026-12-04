@@ -1,0 +1,16 @@
+# Verilənlər bazası, backup və müştəri məlumatları (məxfi!)
+baza/
+backup/
+chrome_profiles/
+downloads/
+flows/
+*.db
+*.db-wal
+*.db-shm
+*.db.gz
+
+# Asılılıqlar və sistem faylları
+node_modules/
+.DS_Store
+Thumbs.db
+*.log

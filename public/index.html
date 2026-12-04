@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="az">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PortalMonitor · Dövlət Portalları RPA &amp; Pilot Test (D:\)</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <div class="brand-title">PortalMonitor · Vergi / ƏMAS / İSB (Lokal D:\)</div>
+      <div class="brand-sub">Pilot Oxutma Testi, «Portalı öyrət» rejimi və SQLite Baza + Backup</div>
+    </div>
+    <div class="topbar-right">
+      <select id="companySelect"></select>
+      <span id="rpaStagePill" class="pill">Başlanılmayıb</span>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <nav>
+        <button class="nav-item active" data-tab="pilot" type="button">🧪 Pilot Test &amp; Portalları öyrət</button>
+        <button class="nav-item" data-tab="dashboard" type="button">📊 Dashboard</button>
+        <button class="nav-item" data-tab="companies" type="button">🏢 Şirkətlər</button>
+        <button class="nav-item" data-tab="docs" type="button">📁 Toplanmış Məlumatlar</button>
+        <button class="nav-item" data-tab="flows" type="button">🧭 Öyrədilmiş Yollar &amp; Proseslər</button>
+        <button class="nav-item" data-tab="backups" type="button">💾 Backup &amp; Baza (D:\)</button>
+      </nav>
+      <div class="sidebar-foot">
+        <div><strong>Baza:</strong> <code>D:\PortalMonitor\baza</code></div>
+        <div><strong>Backup:</strong> <code>D:\PortalMonitor\backup</code></div>
+        <div style="margin-top:6px;">ASAN İmza təsdiqini həmişə istifadəçi özü tamamlayır.</div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div id="globalNotice" class="notice hidden"></div>
+
+      <!-- TAB 1: PILOT TEST & PORTALI ÖYRƏT -->
+      <section id="tab-pilot" class="tab-panel">
+        <div class="card">
+          <div class="row" style="justify-content:space-between; margin-bottom:8px;">
+            <h2 class="card-title" style="margin:0;">1. Portalı öz normal Chrome tabınızda açın və ASAN İmza ilə daxil olun</h2>
+            <span id="extStatusBadge" class="pill" style="background:#FFF3D6;color:#7A5100;border-color:#E6C980;">Chrome Bağlayıcı yoxlanılır...</span>
+          </div>
+          <div class="row">
+            <div class="field">
+              <label for="pilotPortal">Portal</label>
+              <select id="pilotPortal">
+                <option value="vergi">Vergi Xidməti (e-taxes)</option>
+                <option value="emas">ƏMAS</option>
+                <option value="isb">İSB</option>
+              </select>
+            </div>
+            <div class="field" style="flex:1; min-width:240px;">
+              <label for="pilotUrl">Giriş URL</label>
+              <input id="pilotUrl" type="text" value="https://new.e-taxes.gov.az/eportal/login" />
+            </div>
+            <button id="btnOpenNormalTab" class="btn primary" type="button">Yeni Tabda Aç (Normal Chrome)</button>
+          </div>
+          <p style="margin:10px 0 0; color:var(--muted); font-size:13px;">
+            1) <strong>Yeni Tabda Aç</strong> basın → 2) Açılan normal Chrome tabında <strong>ASAN İmza</strong> ilə daxil olub <em>Gələn elektron qaimələr</em> siyahısını açın → 3) Elə həmin səhifənin sağ altındakı <strong>PortalMonitor → Səhifəni analiz et</strong> düyməsinə (və ya buradakı düyməyə) basın.
+          </p>
+        </div>
+
+        <div id="extSetupCard" class="card" style="background:#FFF8E6; border-color:#E6C980;">
+          <h2 class="card-title" style="margin-bottom:6px;">Bir dəfəlik quraşdırma: Chrome Bağlayıcı (Extension)</h2>
+          <div style="font-size:13px; line-height:1.6;">
+            Normal Chrome tabınızdakı <code>e-taxes</code> / <code>ƏMAS</code> / <code>İSB</code> cədvəllərini oxuya bilmək üçün:
+            <ol style="margin:6px 0 0; padding-left:20px;">
+              <li>Chrome-da yeni tab açıb ünvana <code>chrome://extensions</code> yazın.</li>
+              <li>Sağ yuxarıda <strong>Developer mode (Режим разработчика)</strong> açarını yandırın.</li>
+              <li><strong>Load unpacked (Загрузить распакованное расширение)</strong> basıb <code>D:\PortalMonitor\extension</code> qovluğunu seçin.</li>
+            </ol>
+          </div>
+        </div>
+
+        <div class="split">
+          <div class="card">
+            <h2 class="card-title">2. Oxutma Analizatoru &amp; Tam Qaimə Yükləmə</h2>
+            <div style="background:#E5F4EA; border:1px solid #9ED4AF; border-radius:8px; padding:10px 12px; margin-bottom:12px;">
+              <div style="font-weight:700; color:#124D27; margin-bottom:6px;">Vergi Xidməti (e-taxes) — Başlıq + Bütün Mallar/Xidmətlər</div>
+              <div class="row">
+                <div class="field">
+                  <label for="invDirSelect">İstiqamət</label>
+                  <select id="invDirSelect">
+                    <option value="both">Hər ikisi (Gələnlər + Göndərilənlər)</option>
+                    <option value="gelen_qaime">Gələnlər (Alış)</option>
+                    <option value="geden_qaime">Göndərilənlər (Satış)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="invDateFrom">Başlanğıc tarix (boş = açıq səhifə)</label>
+                  <input id="invDateFrom" type="date" />
+                </div>
+                <div class="field">
+                  <label for="invDateTo">Son tarix</label>
+                  <input id="invDateTo" type="date" />
+                </div>
+                <button id="btnFetchFullInvoices" class="btn ok" type="button">Tam Qaimələri Yüklə (Mallarla)</button>
+              </div>
+            </div>
+
+            <div class="row" style="margin-bottom:12px;">
+              <button id="btnInspectPage" class="btn primary" type="button">Açıq Portal Tabını Analiz Et</button>
+              <button id="btnPickTable" class="btn" type="button">Cədvəli kliklə seç (Picker)</button>
+              <button id="btnPickNext" class="btn" type="button">«Növbəti» düyməsini seç</button>
+            </div>
+
+            <div class="row" style="margin-bottom:12px;">
+              <div class="field" style="width:80px;">
+                <label for="selFrameIdx">Frame #</label>
+                <input id="selFrameIdx" type="number" value="0" min="0" />
+              </div>
+              <div class="field" style="flex:1; min-width:150px;">
+                <label for="selTable">Cədvəl seçicisi (Selector)</label>
+                <input id="selTable" type="text" placeholder="table və ya #gridId" />
+              </div>
+              <div class="field" style="flex:1; min-width:140px;">
+                <label for="selNext">«Növbəti» düyməsi</label>
+                <input id="selNext" type="text" placeholder="button.next" />
+              </div>
+            </div>
+
+            <div class="row">
+              <div class="field">
+                <label for="selDocType">Sənəd növü</label>
+                <select id="selDocType">
+                  <option value="gelen_qaime">Vergi · Gələn qaimələr</option>
+                  <option value="geden_qaime">Vergi · Gedən qaimələr</option>
+                  <option value="edv_depozit">Vergi · ƏDV depozit</option>
+                  <option value="vergi_ohdelik">Vergi · Vergi öhdəlikləri</option>
+                  <option value="emas_isciler">ƏMAS · İşçilər</option>
+                  <option value="emas_muqavile">ƏMAS · Aktiv əmək müqavilələri</option>
+                  <option value="emas_deyisiklik">ƏMAS · Müqavilə dəyişiklikləri</option>
+                  <option value="emas_xitam">ƏMAS · Xitam əmrləri</option>
+                  <option value="isb_muqavile">İSB · Sığorta müqavilələri</option>
+                  <option value="isb_faktura">İSB · Hesab-fakturalar</option>
+                </select>
+              </div>
+              <button id="btnTestExtract" class="btn" type="button">Test et (oxu)</button>
+              <button id="btnSaveExtract" class="btn ok" type="button">Oxu və Bazaya Yaz</button>
+              <button id="btnSaveFlow" class="btn" type="button">Yolu Yadda Saxla</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2 class="card-title">Canlı Proses Jurnalı</h2>
+            <div id="rpaLogs" class="log-box">Hələ əməliyyat yoxdur.</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2 class="card-title">3. Tapılan Cədvəllər, Arxa Plan JSON API-lər və Nümunə Sətirlər</h2>
+          <div id="inspectOutput" style="color:var(--muted);">Səhifəni analiz etdikdən sonra tapılan cədvəllər və JSON cavabları burada görünəcək.</div>
+        </div>
+      </section>
+
+      <!-- TAB 2: DASHBOARD -->
+      <section id="tab-dashboard" class="tab-panel hidden">
+        <div class="card">
+          <h2 class="card-title" id="dashCompanyHeader">Şirkət Dashboard-u</h2>
+          <div id="dashKpis" class="kpi-grid"></div>
+        </div>
+        <div class="card">
+          <h2 class="card-title">Son Sinxronizasiya Prosesləri</h2>
+          <div id="dashRunsWrap" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <!-- TAB 3: ŞİRKƏTLƏR -->
+      <section id="tab-companies" class="tab-panel hidden">
+        <div class="card">
+          <h2 class="card-title">Yeni Şirkət Əlavə Et</h2>
+          <div class="row">
+            <div class="field" style="flex:1; min-width:220px;">
+              <label for="newCompName">Şirkətin adı</label>
+              <input id="newCompName" type="text" placeholder="Məs: FMC LOGİSTİKA MMC" />
+            </div>
+            <div class="field">
+              <label for="newCompVoen">VÖEN (10 rəqəm)</label>
+              <input id="newCompVoen" type="text" maxlength="10" placeholder="1400000000" />
+            </div>
+            <button id="btnAddCompany" class="btn primary" type="button">Şirkət əlavə et</button>
+          </div>
+        </div>
+        <div class="card">
+          <h2 class="card-title">Şirkətlər Siyahısı</h2>
+          <div id="companiesWrap" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <!-- TAB 4: TOPLANMIŞ MƏLUMATLAR -->
+      <section id="tab-docs" class="tab-panel hidden">
+        <div class="card">
+          <div class="row" style="justify-content:space-between; margin-bottom:12px;">
+            <h2 class="card-title" id="docsHeading" style="margin:0;">Daxili Bazadakı Sənədlər (Təkrarsız / Auditli)</h2>
+            <div class="row">
+              <select id="filterPortal" style="padding:6px 10px; border:1px solid var(--border); border-radius:6px;">
+                <option value="">Bütün portallar</option>
+                <option value="vergi">Vergi</option>
+                <option value="emas">ƏMAS</option>
+                <option value="isb">İSB</option>
+              </select>
+              <select id="filterDocType" style="padding:6px 10px; border:1px solid var(--border); border-radius:6px;">
+                <option value="">Bütün sənəd növləri</option>
+                <option value="gelen_qaime">Gələn qaimələr</option>
+                <option value="geden_qaime">Gedən qaimələr</option>
+                <option value="edv_depozit">ƏDV depozit</option>
+              </select>
+              <button id="btnRefreshDocs" class="btn" type="button">Yenilə</button>
+              <button id="btnExportDocsCsv" class="btn ok" type="button">Excel / CSV İxrac (Tam Mallarla)</button>
+            </div>
+          </div>
+          <div id="docsWrap" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <!-- TAB 5: ÖYRƏDİLMİŞ YOLLAR -->
+      <section id="tab-flows" class="tab-panel hidden">
+        <div class="card">
+          <h2 class="card-title">Öyrədilmiş Portal Yolları (Versiyalı)</h2>
+          <div id="flowsWrap" class="table-wrap"></div>
+        </div>
+        <div class="card">
+          <h2 class="card-title">Xəta Jurnalı</h2>
+          <div id="errorsWrap" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <!-- TAB 6: BACKUP -->
+      <section id="tab-backups" class="tab-panel hidden">
+        <div class="card">
+          <h2 class="card-title">Lokal Baza və Backup İdarəetməsi</h2>
+          <p id="backupPathsInfo" style="color:var(--muted); margin-top:0;"></p>
+          <div class="row">
+            <div class="field" style="flex:1; min-width:260px;">
+              <label for="extraBackupDir">Əlavə Backup qovluğu (məs: flash kart və ya Google Drive qovluğu)</label>
+              <input id="extraBackupDir" type="text" placeholder="D:\Backup_Copy" />
+            </div>
+            <button id="btnRunBackup" class="btn primary" type="button">İndi Backup Yarat</button>
+          </div>
+        </div>
+        <div class="card">
+          <h2 class="card-title">Mövcud Ehtiyat Nüsxələr (.db.gz)</h2>
+          <div id="backupsWrap" class="table-wrap"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Tarixçə Modal -->
+  <div id="histModal" class="modal-backdrop">
+    <div class="modal">
+      <div class="modal-head">
+        <strong id="histTitle">Sənədin Dəyişiklik Tarixçəsi</strong>
+        <button class="btn" id="btnCloseHist" type="button">Bağla</button>
+      </div>
+      <div class="modal-body" id="histBody"></div>
+    </div>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
