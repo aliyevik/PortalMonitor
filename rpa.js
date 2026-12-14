@@ -522,7 +522,7 @@ class RpaManager {
       if (saveToDb && companyId) {
         this.stage = 'Məlumatlar bazaya yazılır';
         dbStats = db.upsertDocuments(companyId, portal, docType || 'custom_table', normalized, syncId);
-        const backup = db.createBackup();
+        const backup = db.createBackup(null, companyId);
         db.updateSyncRun(syncId, {
           status: 'completed',
           stage: 'Tamamlandı',
@@ -531,7 +531,7 @@ class RpaManager {
           new_count: dbStats.new_count,
           updated_count: dbStats.updated_count,
           unchanged_count: dbStats.unchanged_count,
-        });
+        }, companyId);
         this.log(`Bazaya yazıldı: ${dbStats.read_count} oxundu (${dbStats.new_count} yeni, ${dbStats.updated_count} yeniləndi). Backup: ${backup.fileName}`);
       }
 
@@ -546,7 +546,7 @@ class RpaManager {
           stage: 'Xəta baş verdi',
           finished_at: new Date().toISOString(),
           error_text: err.message,
-        });
+        }, companyId);
       }
       throw err;
     }
@@ -574,7 +574,7 @@ class RpaManager {
       };
     });
     const stats = db.upsertDocuments(companyId, portal, docType || 'json_capture', normalized, syncId);
-    const backup = db.createBackup();
+    const backup = db.createBackup(null, companyId);
     db.updateSyncRun(syncId, {
       status: 'completed',
       stage: 'Tamamlandı',
@@ -583,7 +583,7 @@ class RpaManager {
       new_count: stats.new_count,
       updated_count: stats.updated_count,
       unchanged_count: stats.unchanged_count,
-    });
+    }, companyId);
     this.log(`JSON API bazaya yazıldı: ${stats.new_count} yeni, ${stats.updated_count} yeniləndi. Backup: ${backup.fileName}`);
     return { stats, backup };
   }

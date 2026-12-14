@@ -4,21 +4,21 @@
   <meta charset="UTF-8" />
   <style>
     body { width: 290px; margin: 0; padding: 14px; font-family: 'Segoe UI', sans-serif; font-size: 13px; color: #1B2430; background: #F4F8FD; }
-    h3 { margin: 0 0 8px; color: #0B2E59; font-size: 15px; }
-    button { width: 100%; padding: 8px 12px; margin-bottom: 8px; border-radius: 6px; border: 1px solid #B8C9DE; background: #fff; font-weight: 600; cursor: pointer; }
+    h3 { margin: 0 0 10px; color: #0B2E59; font-size: 15px; }
+    button { width: 100%; padding: 9px 12px; margin-bottom: 8px; border-radius: 6px; border: 1px solid #B8C9DE; background: #fff; font-weight: 600; cursor: pointer; }
     button.primary { background: #1565C0; color: #fff; border-color: #1565C0; }
+    button.ok { background: #1E7B3C; color: #fff; border-color: #1E7B3C; }
     .note { font-size: 12px; color: #5B6B7F; line-height: 1.4; }
-    #status { margin-top: 6px; font-weight: 600; color: #1E7B3C; }
+    #status { margin: 6px 0 8px; font-weight: 600; color: #1E7B3C; }
   </style>
 </head>
 <body>
   <h3>PortalMonitor Bağlayıcı</h3>
-  <button id="btnFullInvoices" class="primary" style="background:#1E7B3C;border-color:#1E7B3C;">Tam Qaimələri Yüklə (Mallarla)</button>
-  <button id="btnInspect" class="primary">Bu portal səhifəsini analiz et</button>
-  <button id="btnPick">Cədvəli kliklə seç (Picker)</button>
+  <button id="btnAnalyze" class="primary">1. Tanıt / Analiz et</button>
+  <button id="btnFullInvoices" class="ok">2. Yenilərini Yüklə</button>
   <button id="btnOpenPanel">PortalMonitor-u aç (127.0.0.1:8780)</button>
   <div id="status"></div>
-  <div class="note">ASAN İmza ilə girişi normal Chrome tabında tamamlayın, sonra buradan və ya aşağı sağdakı paneldən «Analiz et» basın.</div>
+  <div class="note">Əvvəlcə normal Chrome tabında ASAN İmza ilə e-taxes-ə daxil olun.</div>
   <script src="popup.js"></script>
 </body>
 </html>

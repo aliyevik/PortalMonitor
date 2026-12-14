@@ -98,36 +98,50 @@
     ].join(';');
     bar.innerHTML = `
       <span style="font-weight:700;">PortalMonitor</span>
-      <button id="__pmBtnFullInv" style="background:#1E7B3C;color:#fff;border:none;border-radius:6px;padding:5px 10px;cursor:pointer;font-weight:600;">Tam Qaimələri Yüklə</button>
-      <button id="__pmBtnInspect" style="background:#1565C0;color:#fff;border:none;border-radius:6px;padding:5px 10px;cursor:pointer;font-weight:600;">Səhifəni analiz et</button>
-      <button id="__pmBtnPick" style="background:#fff;color:#0B2E59;border:none;border-radius:6px;padding:5px 10px;cursor:pointer;font-weight:600;">Cədvəl seç</button>
+      <button id="__pmBtnAnalyze" style="background:#1565C0;color:#fff;border:none;border-radius:6px;padding:5px 10px;cursor:pointer;font-weight:600;">Tanıt / Analiz et</button>
+      <button id="__pmBtnFullInv" style="background:#1E7B3C;color:#fff;border:none;border-radius:6px;padding:5px 10px;cursor:pointer;font-weight:600;">Yenilərini Yüklə</button>
       <span id="__pmStatusTxt" style="opacity:0.95;"></span>
+      <button id="__pmBtnHideBar" title="Yığcamlaşdır" style="background:rgba(255,255,255,0.18);color:#fff;border:none;border-radius:6px;padding:3px 7px;cursor:pointer;font-weight:700;">–</button>
     `;
     document.body.appendChild(bar);
 
-    bar.querySelector('#__pmBtnFullInv').addEventListener('click', () => {
+    bar.querySelector('#__pmBtnAnalyze').addEventListener('click', () => {
       const st = bar.querySelector('#__pmStatusTxt');
-      st.textContent = 'Tam qaimələr oxunur...';
-      chrome.runtime.sendMessage({ type: 'PM_FETCH_FULL_INVOICES' }, (res) => {
-        if (res?.ok && res.dbStats) {
-          st.textContent = `✓ ${res.dbStats.read_count} tam qaimə yazıldı (${res.dbStats.new_count} yeni)`;
+      st.textContent = 'Analiz edilir...';
+      chrome.runtime.sendMessage({ type: 'PM_ANALYZE_INVOICES' }, (res) => {
+        if (res?.ok && res.summary) {
+          const s = res.summary;
+          st.textContent = s.toFetchCount > 0
+            ? `Bazada ${s.unchangedCount} var · Yeni: ${s.newCount}${s.changedCount ? ` (+${s.changedCount} yenilənən)` : ''}`
+            : `✓ Baza aktualdır (${s.unchangedCount} qaimə)`;
         } else {
           st.textContent = `⚠ ${res?.error || 'Serverə qoşulmadı'}`;
         }
       });
     });
 
-    bar.querySelector('#__pmBtnInspect').addEventListener('click', () => {
+    bar.querySelector('#__pmBtnFullInv').addEventListener('click', () => {
       const st = bar.querySelector('#__pmStatusTxt');
-      st.textContent = 'Oxunur...';
-      chrome.runtime.sendMessage({ type: 'PM_RUN_INSPECT' }, (res) => {
-        st.textContent = res?.ok ? `✓ ${res.tableCount ?? 0} cədvəl göndərildi` : '⚠ Serverə qoşulmadı';
+      st.textContent = 'Yeni qaimələr yoxlanılır...';
+      chrome.runtime.sendMessage({ type: 'PM_FETCH_FULL_INVOICES' }, (res) => {
+        if (res?.upToDate) {
+          st.textContent = `✓ Baza aktualdır (${res.summary?.unchangedCount || 0} qaimə)`;
+        } else if (res?.ok && res.dbStats) {
+          st.textContent = `✓ ${res.dbStats.new_count} yeni, ${res.dbStats.updated_count} yenilənən yazıldı`;
+        } else {
+          st.textContent = `⚠ ${res?.error || 'Serverə qoşulmadı'}`;
+        }
       });
     });
 
-    bar.querySelector('#__pmBtnPick').addEventListener('click', () => {
-      bar.querySelector('#__pmStatusTxt').textContent = 'Cədvələ klikləyin...';
-      startPicker('table');
+    bar.querySelector('#__pmBtnHideBar').addEventListener('click', () => {
+      const compact = bar.dataset.compact === '1';
+      bar.dataset.compact = compact ? '0' : '1';
+      ['#__pmBtnAnalyze', '#__pmBtnFullInv', '#__pmStatusTxt'].forEach((s) => {
+        const el = bar.querySelector(s);
+        if (el) el.style.display = compact ? '' : 'none';
+      });
+      bar.querySelector('#__pmBtnHideBar').textContent = compact ? '–' : '+';
     });
   }
 })();

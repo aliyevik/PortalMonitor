@@ -4,6 +4,7 @@ downloads/
 flows/
 *.db-wal
 *.db-shm
+*.legacy.db
 
 # Asılılıqlar və sistem faylları
 node_modules/

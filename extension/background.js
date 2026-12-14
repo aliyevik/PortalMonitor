@@ -28,7 +28,8 @@ async function getPortalTab(onlyEtaxes = false) {
     : ['https://*.e-taxes.gov.az/*', 'https://*.sosial.gov.az/*', 'https://*.isb.az/*'];
   const tabs = await chrome.tabs.query({ url: patterns });
   if (!tabs.length) return null;
-  return tabs.find((t) => t.active) || tabs[tabs.length - 1];
+  const sorted = [...tabs].sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
+  return sorted.find((t) => t.active) || sorted[0];
 }
 
 async function execMain(tabId, func, args = []) {
@@ -89,18 +90,43 @@ async function pageListInvoices(options) {
 
   const now = new Date();
   const pad = (n) => String(n).padStart(2, '0');
-  const dateFrom = options.dateFrom || `${now.getFullYear()}-01-01`;
-  const dateTo = options.dateTo || `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const todayIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const rawFrom = options.dateFrom ? String(options.dateFrom).slice(0, 10) : '';
+  const rawTo = options.dateTo ? String(options.dateTo).slice(0, 10) : '';
+  const hasExplicitDates = Boolean(rawFrom || rawTo);
+  const dateFrom = rawFrom || (rawTo ? '2000-01-01' : `${now.getFullYear()}-01-01`);
+  const dateTo = rawTo || todayIso;
+  if (dateFrom > dateTo) {
+    return { ok: false, error: `Başlanğıc tarix (${dateFrom}) son tarixdən (${dateTo}) böyük ola bilməz.` };
+  }
+
   const fmt = (iso, addDay) => {
     const d = new Date(`${iso}T00:00:00`);
     if (addDay) d.setDate(d.getDate() + 1);
     return `${pad(d.getDate())}-${pad(d.getMonth() + 1)}-${d.getFullYear()} 00:00`;
+  };
+  const extractIso = (item) => {
+    const cands = [
+      item?.createdAt, item?.creationDate, item?.createdDate, item?.createDate,
+      item?.sendDate, item?.sentDate, item?.issueDate, item?.docDate, item?.date,
+    ];
+    for (const c of cands) {
+      const s = String(c || '').trim();
+      let m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+      if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+      m = s.match(/^(\d{2})[.\-/](\d{2})[.\-/](\d{4})/);
+      if (m) return `${m[3]}-${m[2]}-${m[1]}`;
+    }
+    return '';
   };
   const dirs = (!options.docType || options.docType === 'both') ? ['gelen_qaime', 'geden_qaime'] : [options.docType];
 
   const targets = [];
   const seen = new Set();
   const counts = {};
+  let rawTotal = 0;
+  let filteredOutCount = 0;
+
   for (const dir of dirs) {
     const isOut = dir === 'geden_qaime';
     counts[dir] = 0;
@@ -128,7 +154,13 @@ async function pageListInvoices(options) {
       for (const inv of list) {
         if (inv.id && !seen.has(inv.id)) {
           seen.add(inv.id);
-          targets.push({ id: inv.id, sourceSystem: inv.sourceSystem || 'avis', listMeta: inv, dir });
+          rawTotal++;
+          const invDate = extractIso(inv);
+          if (invDate && (invDate < dateFrom || invDate > dateTo)) {
+            filteredOutCount++;
+            continue;
+          }
+          targets.push({ id: inv.id, sourceSystem: inv.sourceSystem || 'avis', listMeta: inv, dir, invDate });
           counts[dir]++;
         }
       }
@@ -137,7 +169,7 @@ async function pageListInvoices(options) {
     }
   }
   setStatus(`Siyahı hazırdır: ${targets.length} qaimə`);
-  return { ok: true, activeTaxpayer, targets, counts, dateFrom, dateTo };
+  return { ok: true, activeTaxpayer, targets, counts, dateFrom, dateTo, hasExplicitDates, rawTotal, filteredOutCount };
 }
 
 async function pageFetchDetails(batch, startIdx, total) {
@@ -187,55 +219,65 @@ async function pageFetchDetails(batch, startIdx, total) {
 
 let busy = false;
 
-async function runFetchFullInvoices(cmd) {
-  const tab = await getPortalTab(true);
-  if (!tab) {
-    await postApi('/api/ext/error', { message: 'Açıq e-taxes tabı tapılmadı. new.e-taxes.gov.az-ı Chrome-da açıb daxil olun.' });
-    return;
-  }
-  const lst = await execMain(tab.id, pageListInvoices, [{
-    docType: cmd.docType || 'both',
-    dateFrom: cmd.dateFrom || null,
-    dateTo: cmd.dateTo || null,
-    singleIfOpen: Boolean(cmd.singleIfOpen),
-  }]);
-  if (!lst?.ok) {
-    await postApi('/api/ext/error', { message: lst?.error || 'Siyahı oxunmadı.' });
-    return;
-  }
-  const targets = lst.targets || [];
-  if (!targets.length) {
-    await postApi('/api/ext/error', { message: `Seçilmiş dövrdə (${lst.dateFrom} – ${lst.dateTo}) qaimə tapılmadı.` });
-    return;
-  }
-
-  const jobId = `job_${Date.now()}`;
-  const BATCH = 20;
-  for (let i = 0; i < targets.length; i += BATCH) {
-    const batch = targets.slice(i, i + BATCH);
-    const det = await execMain(tab.id, pageFetchDetails, [batch, i, targets.length]);
-    const isLast = i + BATCH >= targets.length;
-    await postApi('/api/ext/save-full-invoices', {
-      jobId,
-      final: isLast,
-      companyId: cmd.companyId || null,
-      activeTaxpayer: lst.activeTaxpayer || null,
-      docType: cmd.docType || 'both',
-      invoices: det?.invoices || [],
-      errors: det?.errors || [],
-      progress: { done: Math.min(i + BATCH, targets.length), total: targets.length, counts: lst.counts || {} },
-    });
-  }
+async function setTabStatus(tabId, text) {
+  try {
+    await execMain(tabId, (txt) => {
+      const el = document.getElementById('__pmStatusTxt');
+      if (el) el.textContent = txt;
+    }, [text]);
+  } catch (_) {}
 }
 
-async function runInspect() {
-  const tab = await getPortalTab(false);
-  if (!tab) {
-    await postApi('/api/ext/error', { message: 'Açıq Vergi / ƏMAS / İSB tabı tapılmadı.' });
-    return;
+async function fetchAndSaveBatches(tabId, opts) {
+  const targets = opts.targets || [];
+  if (!targets.length) return { ok: true, dbStats: { read_count: 0, new_count: 0, updated_count: 0, unchanged_count: 0 } };
+  const jobId = `job_${Date.now()}`;
+  const BATCH = 20;
+  let lastRes = null;
+  for (let i = 0; i < targets.length; i += BATCH) {
+    if (lastRes?.abort) break;
+    const pollChk = await getApi('/api/ext/poll').catch(() => null);
+    if (pollChk?.abort) {
+      await setTabStatus(tabId, '⏹ Yükləmə dayandırıldı');
+      return lastRes || { ok: true, aborted: true };
+    }
+    const batch = targets.slice(i, i + BATCH);
+    const det = await execMain(tabId, pageFetchDetails, [batch, i, targets.length]);
+    const isLast = i + BATCH >= targets.length;
+    lastRes = await postApi('/api/ext/save-full-invoices', {
+      jobId,
+      final: isLast,
+      companyId: opts.companyId || null,
+      activeTaxpayer: opts.activeTaxpayer || null,
+      docType: opts.docType || 'both',
+      dateFrom: opts.dateFrom || null,
+      dateTo: opts.dateTo || null,
+      strictDateFilter: Boolean(opts.strictDateFilter),
+      skippedUnchanged: opts.skippedUnchanged || 0,
+      invoices: det?.invoices || [],
+      errors: det?.errors || [],
+      progress: {
+        done: Math.min(i + BATCH, targets.length),
+        total: targets.length,
+        counts: opts.counts || {},
+        skippedUnchanged: opts.skippedUnchanged || 0,
+      },
+    });
+    if (lastRes?.abort) {
+      await setTabStatus(tabId, '⏹ Yükləmə dayandırıldı');
+      return lastRes;
+    }
   }
+  const st = lastRes?.dbStats;
+  if (st) {
+    await setTabStatus(tabId, `✓ ${st.new_count} yeni, ${st.updated_count} yenilənən yazıldı`);
+  }
+  return lastRes || { ok: true };
+}
+
+async function inspectPortalFrames(tabId) {
   const execResults = await chrome.scripting.executeScript({
-    target: { tabId: tab.id, allFrames: true },
+    target: { tabId, allFrames: true },
     func: () => {
       const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
       const buildSelector = (el) => {
@@ -255,19 +297,177 @@ async function runInspect() {
         if (!headers.some(Boolean) && !rows.length) return;
         tables.push({ kind: 'table', frameUrl: location.href, index: tIdx, selector: buildSelector(tbl), headers, rowCount: rows.length, sampleRows: rows.slice(0, 5) });
       });
-      return { tables };
+
+      // Best-effort VÖEN / company detection for ƏMAS / İSB / Vergi header
+      let activeTaxpayer = null;
+      const bodyTxt = (document.body?.innerText || '').slice(0, 4000);
+      const voenMatch = bodyTxt.match(/VÖEN\s*[:№#-]?\s*(\d{10})/i);
+      if (voenMatch) {
+        activeTaxpayer = { voen: voenMatch[1], name: '' };
+      }
+      return { tables, activeTaxpayer };
     },
   });
   const allTables = [];
-  execResults.forEach((r, idx) => (r.result?.tables || []).forEach((t) => allTables.push({ ...t, frameIndex: idx })));
+  let activeTaxpayer = null;
+  execResults.forEach((r, idx) => {
+    (r.result?.tables || []).forEach((t) => allTables.push({ ...t, frameIndex: idx }));
+    if (!activeTaxpayer && r.result?.activeTaxpayer?.voen) {
+      activeTaxpayer = r.result.activeTaxpayer;
+    }
+  });
+  return { frameCount: execResults.length, tables: allTables, activeTaxpayer };
+}
+
+async function runAnalyzeInvoices(cmd, autoExecute = false) {
+  const tab = await getPortalTab(autoExecute);
+  if (!tab) {
+    const msg = autoExecute
+      ? 'Açıq e-taxes tabı tapılmadı. new.e-taxes.gov.az-ı Chrome-da açıb daxil olun.'
+      : 'Açıq portal tabı tapılmadı. Chrome-da Vergi (e-taxes), ƏMAS və ya İSB tabını açın.';
+    await postApi('/api/ext/error', { message: msg });
+    return { ok: false, error: msg };
+  }
+  const portal = detectPortal(tab.url);
+
+  if (portal !== 'vergi') {
+    await setTabStatus(tab.id, `${portal.toUpperCase()} tabı analiz edilir...`);
+    const insp = await inspectPortalFrames(tab.id);
+    const analyzed = await postApi('/api/ext/analyze-portal', {
+      portal,
+      url: tab.url,
+      title: tab.title,
+      companyId: cmd.companyId || null,
+      activeTaxpayer: insp.activeTaxpayer,
+      frameCount: insp.frameCount,
+      tables: insp.tables,
+    });
+    const s = analyzed?.summary || {};
+    await setTabStatus(tab.id, `${portal.toUpperCase()}: ${s.tablesCount || 0} cədvəl tapıldı`);
+    return { ok: true, summary: s };
+  }
+
+  await setTabStatus(tab.id, 'Portal analiz edilir...');
+  const lst = await execMain(tab.id, pageListInvoices, [{
+    docType: cmd.docType || 'both',
+    dateFrom: cmd.dateFrom || null,
+    dateTo: cmd.dateTo || null,
+    singleIfOpen: Boolean(cmd.singleIfOpen),
+  }]);
+  if (!lst?.ok) {
+    const msg = lst?.error || 'Siyahı oxunmadı.';
+    await postApi('/api/ext/error', { message: msg });
+    await setTabStatus(tab.id, `⚠ ${msg}`);
+    return { ok: false, error: msg };
+  }
+  const analyzed = await postApi('/api/ext/analyze-invoices', {
+    companyId: cmd.companyId || null,
+    activeTaxpayer: lst.activeTaxpayer || null,
+    docType: cmd.docType || 'both',
+    dateFrom: lst.dateFrom || null,
+    dateTo: lst.dateTo || null,
+    hasExplicitDates: Boolean(lst.hasExplicitDates),
+    rawTotal: lst.rawTotal ?? (lst.targets || []).length,
+    filteredOutCount: lst.filteredOutCount || 0,
+    counts: lst.counts || {},
+    targets: lst.targets || [],
+  });
+  const s = analyzed?.summary || {};
+  await setTabStatus(tab.id, s.toFetchCount > 0
+    ? `Analiz: ${s.newCount} yeni, ${s.changedCount} yenilənən (bazada ${s.unchangedCount})`
+    : (s.portalTotal ? `✓ Baza aktualdır (${s.unchangedCount} qaimə)` : 'Seçilmiş dövrdə qaimə yoxdur'));
+
+  if (autoExecute) {
+    const targets = cmd.forceAll ? (lst.targets || []) : (analyzed.incrementalTargets || []);
+    if (!targets.length) {
+      return { ok: true, upToDate: true, summary: s };
+    }
+    const res = await fetchAndSaveBatches(tab.id, {
+      companyId: s.companyId || cmd.companyId || null,
+      activeTaxpayer: lst.activeTaxpayer || null,
+      docType: cmd.docType || 'both',
+      dateFrom: lst.dateFrom || null,
+      dateTo: lst.dateTo || null,
+      strictDateFilter: Boolean(lst.hasExplicitDates),
+      targets,
+      counts: lst.counts || {},
+      skippedUnchanged: cmd.forceAll ? 0 : (s.unchangedCount || 0),
+    });
+    return { ok: true, summary: s, dbStats: res?.dbStats || null };
+  }
+  return { ok: true, summary: s };
+}
+
+async function runFetchSelectedInvoices(cmd) {
+  const tab = await getPortalTab(true);
+  if (!tab) {
+    await postApi('/api/ext/error', { message: 'Açıq e-taxes tabı tapılmadı. new.e-taxes.gov.az-ı Chrome-da açıb daxil olun.' });
+    return;
+  }
+  await fetchAndSaveBatches(tab.id, cmd);
+}
+
+async function runFetchFullInvoices(cmd) {
+  return runAnalyzeInvoices(cmd, true);
+}
+
+async function runExtractFromTab(cmd) {
+  const tab = await getPortalTab(false);
+  if (!tab) {
+    await postApi('/api/ext/error', { message: 'Açıq Vergi / ƏMAS / İSB tabı tapılmadı.' });
+    return;
+  }
+  const selector = cmd.selector || 'table';
+  const execResults = await chrome.scripting.executeScript({
+    target: { tabId: tab.id, allFrames: true },
+    args: [selector],
+    func: (sel) => {
+      const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+      const tbl = document.querySelector(sel);
+      if (!tbl) return null;
+      const trs = [...tbl.querySelectorAll('tr')];
+      const headTr = tbl.querySelector('thead tr') || trs[0];
+      const headers = headTr ? [...headTr.querySelectorAll('th,td')].map((c) => clean(c.innerText)) : [];
+      const bodyTrs = [...tbl.querySelectorAll('tbody tr')];
+      const rows = (bodyTrs.length ? bodyTrs : trs.slice(1))
+        .map((tr) => [...tr.querySelectorAll('td,th')].map((c) => clean(c.innerText)))
+        .filter((r) => r.some(Boolean));
+      return { headers, rows };
+    },
+  });
+  const found = execResults.map((r) => r.result).find((x) => x && x.rows?.length);
+  if (!found) {
+    await postApi('/api/ext/error', { message: `Cədvəl tapılmadı və ya boşdur (${selector}).` });
+    return;
+  }
+  await postApi('/api/ext/extract-result', {
+    companyId: cmd.companyId,
+    portal: cmd.portal || detectPortal(tab.url),
+    docType: cmd.docType || 'custom_table',
+    headers: found.headers,
+    rows: found.rows,
+    saveToDb: Boolean(cmd.saveToDb),
+  });
+}
+
+async function runInspect() {
+  const tab = await getPortalTab(false);
+  if (!tab) {
+    await postApi('/api/ext/error', { message: 'Açıq Vergi / ƏMAS / İSB tabı tapılmadı.' });
+    return;
+  }
+  const insp = await inspectPortalFrames(tab.id);
   await postApi('/api/ext/inspect-result', {
-    url: tab.url, title: tab.title, portal: detectPortal(tab.url), frameCount: execResults.length, tables: allTables,
+    url: tab.url, title: tab.title, portal: detectPortal(tab.url), frameCount: insp.frameCount, tables: insp.tables,
   });
 }
 
 async function runCommand(cmd) {
   if (!cmd) return;
+  if (cmd.action === 'analyze_invoices') return runAnalyzeInvoices(cmd, false);
+  if (cmd.action === 'fetch_selected_invoices') return runFetchSelectedInvoices(cmd);
   if (cmd.action === 'fetch_full_invoices') return runFetchFullInvoices(cmd);
+  if (cmd.action === 'extract') return runExtractFromTab(cmd);
   if (cmd.action === 'inspect') return runInspect();
   if (cmd.action === 'pick') {
     const tab = await getPortalTab(false);
@@ -306,14 +506,26 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     postApi('/api/ext/picked', { picked: msg.picked }).catch(() => {});
     return false;
   }
+  if (msg.type === 'PM_ANALYZE_INVOICES') {
+    if (busy) { sendResponse({ ok: false, error: 'Başqa əməliyyat davam edir.' }); return false; }
+    busy = true;
+    runAnalyzeInvoices({ docType: msg.docType || 'both', singleIfOpen: Boolean(msg.singleIfOpen) }, false)
+      .then((res) => sendResponse(res))
+      .catch((e) => sendResponse({ ok: false, error: e.message }))
+      .finally(() => { busy = false; });
+    return true;
+  }
   if (msg.type === 'PM_FETCH_FULL_INVOICES') {
     if (busy) { sendResponse({ ok: false, error: 'Başqa yükləmə davam edir.' }); return false; }
     busy = true;
     runFetchFullInvoices({ docType: msg.docType || 'both', singleIfOpen: Boolean(msg.singleIfOpen) })
-      .catch((e) => postApi('/api/ext/error', { message: e.message }).catch(() => {}))
+      .then((res) => sendResponse(res))
+      .catch((e) => {
+        postApi('/api/ext/error', { message: e.message }).catch(() => {});
+        sendResponse({ ok: false, error: e.message });
+      })
       .finally(() => { busy = false; });
-    sendResponse({ ok: true, started: true });
-    return false;
+    return true;
   }
   if (msg.type === 'PM_RUN_INSPECT') {
     runInspect().then(() => sendResponse({ ok: true })).catch((e) => sendResponse({ ok: false, error: e.message }));
