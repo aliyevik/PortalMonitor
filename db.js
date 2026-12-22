@@ -636,25 +636,21 @@ function listCompaniesWithStats() {
 }
 
 function normalizeEntityId(rawId) {
-  const s = String(rawId || '').trim().toUpperCase();
+  const s = String(rawId || '').trim();
   const digits = s.replace(/\D/g, '');
   if (digits.length === 10 && digits.length >= s.replace(/[\s-]/g, '').length) {
     return digits;
   }
-  const alnum = s.replace(/[^A-Z0-9]/g, '');
-  if (/^(?=.*\d)[A-Z0-9]{7}$/.test(alnum)) {
-    return alnum;
-  }
-  throw new Error('VÖEN (10 rəqəm) və ya FİN (7 simvol) düzgün daxil edilməlidir.');
+  throw new Error('Şirkət VÖEN-i (10 rəqəm) düzgün daxil edilməlidir.');
 }
 
 function addCompany(name, voen, opts = {}) {
   const cleanName = String(name || '').trim();
-  if (!cleanName) throw new Error('Şirkət / şəxs adı boş ola bilməz.');
+  if (!cleanName) throw new Error('Şirkət adı boş ola bilməz.');
   const cleanVoen = normalizeEntityId(voen);
 
   const existing = regDb.prepare('SELECT * FROM companies WHERE voen = ?').get(cleanVoen);
-  if (existing) throw new Error(`Bu VÖEN / FİN (${cleanVoen}) artıq bazada mövcuddur.`);
+  if (existing) throw new Error(`Bu VÖEN (${cleanVoen}) artıq bazada mövcuddur.`);
 
   const paths = storagePaths.ensureCompanyFolders(cleanVoen, cleanName);
   const phoneEnc = encryptSecret(opts.asanPhone || '');
@@ -672,7 +668,7 @@ function addCompany(name, voen, opts = {}) {
 
 function updateCompany(id, name, voen) {
   const cleanName = String(name || '').trim();
-  if (!cleanName) throw new Error('Şirkət / şəxs adı boş ola bilməz.');
+  if (!cleanName) throw new Error('Şirkət adı boş ola bilməz.');
   const cleanVoen = normalizeEntityId(voen);
   regDb.prepare('UPDATE companies SET name = ?, voen = ? WHERE id = ?').run(cleanName, cleanVoen, Number(id));
   openCompanyDbs.delete(Number(id));
@@ -686,7 +682,7 @@ function updateCompanyCredentials(id, patch = {}) {
   const vals = [];
   if (patch.name !== undefined) {
     const cleanName = String(patch.name || '').trim();
-    if (!cleanName) throw new Error('Şirkət / şəxs adı boş ola bilməz.');
+    if (!cleanName) throw new Error('Şirkət adı boş ola bilməz.');
     fields.push('name = ?');
     vals.push(cleanName);
   }

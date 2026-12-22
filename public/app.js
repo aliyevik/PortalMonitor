@@ -1190,7 +1190,7 @@ async function loadCompanies() {
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <strong style="font-size:14.5px;">${esc(c.name)}</strong>
             ${isAct ? '<span class="pill" style="background:#E5F4EA;color:#1E7B3C;border-color:#9ED4AF;padding:2px 7px;font-size:11px;">Aktiv</span>' : ''}
-            <span class="pill" style="font-size:11px;">VÖEN/FİN: <code>${esc(c.voen)}</code></span>
+            <span class="pill" style="font-size:11px;">VÖEN: <code>${esc(c.voen)}</code></span>
           </div>
           <div style="font-size:12px;color:var(--muted);margin-top:4px;">
             <strong>${c.docCount || 0}</strong> sənəd${breakdown.length ? ` (${esc(breakdown.join(' · '))})` : ''} · ${kb} KB · ${c.backupCount || 0} backup

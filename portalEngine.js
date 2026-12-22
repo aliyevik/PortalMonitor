@@ -1022,21 +1022,30 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     isb: 'https://isb.az/',
   };
 
-  async function getPortalTabOrOpen(onlyEtaxes = false, portalKey = 'vergi') {
+  async function getPortalTabOrOpen(mustMatchPortal = false, portalKey = 'vergi', allowLocalMock = false) {
     if (!portalWin || portalWin.isDestroyed()) {
       openPortal(PORTAL_URLS[portalKey] || PORTAL_URLS.vergi);
       return null;
     }
     const curUrl = portalWin.webContents.getURL() || '';
-    if (onlyEtaxes && !curUrl.toLowerCase().includes('e-taxes.gov.az')) {
-      return null;
+    const low = curUrl.toLowerCase();
+    if (isAuthPortalUrl(curUrl)) return null;
+    if (mustMatchPortal) {
+      if (allowLocalMock && /^https?:\/\/127\.0\.0\.1[:/]/i.test(curUrl)) {
+        return portalWin;
+      }
+      const detected = detectPortal(curUrl);
+      if (portalKey === 'vergi' && !low.includes('e-taxes.gov.az')) return null;
+      if (portalKey === 'emas' && detected !== 'emas') return null;
+      if (portalKey === 'isb' && detected !== 'isb') return null;
+      if (portalKey !== 'vergi' && portalKey !== 'emas' && portalKey !== 'isb' && detected === 'other') return null;
     }
     return portalWin;
   }
 
   async function runAnalyzeInvoices(cmd, autoExecute = false) {
     const requestedPortal = cmd.portal || 'vergi';
-    const win = await getPortalTabOrOpen(autoExecute, requestedPortal);
+    const win = await getPortalTabOrOpen(autoExecute, requestedPortal, Boolean(cmd._fromAutoSync));
     if (!win) {
       const msg = 'Portal pəncərəsi açıldı. Zəhmət olmasa daxil olduqdan sonra düyməni yenidən basın.';
       await apiReq('POST', '/api/ext/error', { message: msg }).catch(() => {});
@@ -1567,19 +1576,65 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       const host = location.hostname.toLowerCase();
       const isAuthHost = /mygovid\\.gov\\.az|digital\\.login\\.gov\\.az|asanlogin\\.my\\.gov\\.az|imza\\.e-social\\.gov\\.az/i.test(host);
 
-      if (!isAuthHost && cfg.portalKey === 'vergi' && host.includes('e-taxes.gov.az')) {
+      if (!isAuthHost && cfg.portalKey === 'vergi' && (host.includes('e-taxes.gov.az') || host === '127.0.0.1')) {
+        const setNativeValQuick = (el, val) => {
+          el.focus();
+          if (el._valueTracker) el._valueTracker.setValue('__pm_reset__');
+          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+          if (setter) setter.call(el, val);
+          else el.value = val;
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        };
+
+        const certNodes = [...document.querySelectorAll('.certificate, .ant-list-item')].filter(vis);
+        const hasPickerHeading = /təmsil etdiyiniz|vergi ödəyicisini seç|ödəyicisini seçin|profil seç/.test(txt);
+        if (hasPickerHeading || certNodes.length > 0) {
+          const voen = String(cfg.targetVoen || '').replace(/\\D/g, '').trim();
+          if (document.querySelector('.ant-spin-spinning') || (window.__pmPickedVoenKey === voen && Date.now() - (window.__pmPickedVoenAt || 0) < 6000)) {
+            return { state: 'selecting_company', voen };
+          }
+          const candPool = certNodes.length
+            ? certNodes
+            : [...document.querySelectorAll('button, a, tr, [role="option"], [role="button"], .card, li, div')].filter(vis);
+          const isVoenCard = (el) => {
+            const t = foldAz(el.innerText || '');
+            if (!voen || !t.includes(voen)) return false;
+            if (/\\bfin\\b/.test(t) && !/\\bvöen\\b|\\bvoen\\b/.test(t)) return false;
+            return true;
+          };
+          const matches = candPool
+            .filter(isVoenCard)
+            .sort((a, b) => {
+              const aCert = a.classList.contains('certificate') || a.classList.contains('ant-list-item') ? 0 : 1;
+              const bCert = b.classList.contains('certificate') || b.classList.contains('ant-list-item') ? 0 : 1;
+              if (aCert !== bCert) return aCert - bCert;
+              if (a !== b && a.contains(b)) return 1;
+              if (a !== b && b.contains(a)) return -1;
+              return (a.innerText || '').trim().length - (b.innerText || '').trim().length;
+            });
+          const pick = matches[0] || null;
+          if (pick) {
+            if (pick.classList.contains('not-allowed') || /giriş icazəsi yoxdur/.test(foldAz(pick.innerText || ''))) {
+              return { state: 'auth_error', error: 'VÖEN ' + voen + ' üçün Vergi şəxsi kabinetinə giriş icazəsi yoxdur.' };
+            }
+            window.__pmPickedVoenKey = voen;
+            window.__pmPickedVoenAt = Date.now();
+            pick.click();
+            return { state: 'selecting_company', voen };
+          }
+          const searchInp = [...document.querySelectorAll('input')].find((el) => vis(el) && /axtar|search/.test(foldAz(el.placeholder || '')));
+          if (voen && searchInp && window.__pmVoenSearched !== voen) {
+            window.__pmVoenSearched = voen;
+            setNativeValQuick(searchInp, voen);
+            return { state: 'searching_voen', voen };
+          }
+          return { state: 'need_company_pick' };
+        }
+
         const jwt = localStorage.getItem('aztax-jwt') || '';
         const onLoginPath = /\\/eportal\\/login/i.test(location.pathname);
-        if (jwt && !onLoginPath) {
-          if (/təmsil etdiyiniz|vergi ödəyicisini seç|profil seç/.test(txt)) {
-            const voen = String(cfg.targetVoen || '').trim();
-            if (voen) {
-              const cand = [...document.querySelectorAll('button, a, tr, [role="option"], [role="button"], .card, li')]
-                .find((el) => vis(el) && String(el.innerText || '').includes(voen));
-              if (cand) { cand.click(); return { state: 'selecting_company' }; }
-            }
-            return { state: 'need_company_pick' };
-          }
+        if (jwt && !onLoginPath && !document.querySelector('#loginPageSignInButton')) {
           return { state: 'authenticated' };
         }
       }
@@ -1661,28 +1716,11 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         }
       }
 
-      ({ prefixSel, phoneInp, uidInp } = findInputs());
-      if (phoneInp && uidInp) {
-        if (!cfg.phone || !cfg.userId) return { state: 'missing_creds' };
-        const fillKey = cfg.phone + ':' + cfg.userId + ':' + location.href.slice(0, 60);
-        const errEl = [...document.querySelectorAll('.ant-alert-error, .ant-alert[role="alert"], .swal2-popup .swal2-html-container, .swal2-popup, .ant-message-error, .ant-notification-notice-error, .ant-form-item-explain-error, .input-error, [class*="error-msg"], .alert-danger')]
-          .find((el) => vis(el) && (el.innerText || '').trim().length > 2);
-        if (window.__pmAsanFilledKey === fillKey) {
-          if (errEl) return { state: 'auth_error', error: (errEl.innerText || '').replace(/\\bOldu\\b/g, '').trim().slice(0, 180) };
-          const isLoading = Boolean(document.querySelector('#loginPageSignInButton.ant-btn-loading, button.ant-btn-loading'));
-          if (isLoading) return { state: 'submitting_asan' };
-          if (rawTxt && /yoxlama\\s*kodu|təsdiq\\s*kodu|verification\\s*code|pin1/i.test(foldAz(rawTxt))) {
-            const fallbackCode = (rawTxt.match(/\\b\\d{4}\\b/g) || []).find((n) => !/^(202[0-9]|19[0-9]{2}|0\\d{3})$/.test(n)) || '';
-            return { state: 'waiting_pin1', code: fallbackCode };
-          }
-          return { state: 'submitting_asan' };
-        }
-        if (!cfg.allowFill) return { state: 'needs_login' };
-
+      const applyCredentialsToForm = () => {
         const rawDigits = String(cfg.phone).replace(/\\D/g, '');
         const short9 = rawDigits.length >= 9 ? rawDigits.slice(-9) : rawDigits;
         if (short9.length !== 9) {
-          return { state: 'auth_error', error: 'ASAN İmza nömrəsi 9 rəqəmdən ibarət olmalıdır (məs: +994501234567).' };
+          return { ok: false, error: 'ASAN İmza nömrəsi 9 rəqəmdən ibarət olmalıdır (məs: +994501234567).' };
         }
         const prefix2 = short9.slice(0, 2);
         const rest7 = short9.slice(2);
@@ -1706,7 +1744,10 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           if (prefixSel) {
             const opt = [...prefixSel.options].find((o) => o.value === prefix2 || o.value === ('0' + prefix2) || o.textContent.trim() === ('0' + prefix2));
             if (opt) {
-              prefixSel.value = opt.value;
+              opt.selected = true;
+              const selSetter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
+              if (selSetter) selSetter.call(prefixSel, opt.value);
+              else prefixSel.value = opt.value;
               prefixSel.dispatchEvent(new Event('input', { bubbles: true }));
               prefixSel.dispatchEvent(new Event('change', { bubbles: true }));
               prefixSel.dispatchEvent(new Event('blur', { bubbles: true }));
@@ -1720,20 +1761,117 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
 
         setNativeVal(phoneInp, phoneVal);
         setNativeVal(uidInp, String(cfg.userId).trim());
-        window.__pmAsanFilledKey = fillKey;
-
+        return { ok: true };
+      };
+      const findSubmitBtn = () => {
         const submitCands = [...document.querySelectorAll('#loginPageSignInButton, .submit-button, button, input[type="submit"], [role="button"], [class*="submit-btn"]')]
           .filter((el) => vis(el) && !el.disabled && !el.classList.contains('gov-toggle-btn') && !el.classList.contains('tab-btn'));
-        const submitBtn = submitCands.find((el) => el.id === 'loginPageSignInButton' || el.classList.contains('submit-button'))
+        return submitCands.find((el) => el.id === 'loginPageSignInButton' || el.classList.contains('submit-button'))
           || submitCands.find((el) => /daxil\\s*ol|giriş|irəli|təsdiq|login|continue/.test(foldAz(el.innerText || el.value || '')))
-          || submitCands.find((el) => el.type === 'submit');
+          || submitCands.find((el) => el.type === 'submit')
+          || null;
+      };
+      const clickSubmitBtn = (btn) => {
+        if (!btn) return;
+        try {
+          btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+          btn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+          btn.click();
+        } catch (_) {}
+      };
+
+      ({ prefixSel, phoneInp, uidInp } = findInputs());
+      if (phoneInp && uidInp) {
+        if (!cfg.phone || !cfg.userId) return { state: 'missing_creds' };
+        const fillKey = cfg.phone + ':' + cfg.userId + ':' + location.href.slice(0, 60);
+        const errEl = [...document.querySelectorAll('.ant-alert-error, .ant-alert[role="alert"], .swal2-popup .swal2-html-container, .swal2-popup, .ant-message-error, .ant-notification-notice-error, .ant-form-item-explain-error, #toast-container .toast-error, .toast-error, ngb-alert.alert-danger, .input-error, [class*="error-msg"], .alert-danger')]
+          .find((el) => vis(el) && (el.innerText || '').trim().length > 2);
+        if (window.__pmAsanFilledKey === fillKey) {
+          if (errEl) return { state: 'auth_error', error: (errEl.innerText || '').replace(/\\bOldu\\b/g, '').trim().slice(0, 180) };
+          const isLoading = Boolean(document.querySelector('#loginPageSignInButton.ant-btn-loading, button.ant-btn-loading, .ant-spin-spinning, img.loadingGif, .loadingGif'));
+          if (isLoading) return { state: 'submitting_asan' };
+          const fourDigitEl = document.querySelector('.four-digit-info');
+          const fourDigitTxt = fourDigitEl && vis(fourDigitEl) ? String(fourDigitEl.innerText || '').trim() : '';
+          const fourDigitCode = fourDigitTxt ? ((fourDigitTxt.match(/\\b\\d{4}\\b/) || [])[0] || '') : '';
+          if (fourDigitCode || (rawTxt && /yoxlama\\s*kodu|təsdiq\\s*kodu|verification\\s*code|pin1|sorğunu\\s*təsdiqlə/.test(foldAz(rawTxt)))) {
+            const fallbackCode = fourDigitCode || ((rawTxt.match(/\\b\\d{4}\\b/g) || []).find((n) => !/^(202[0-9]|19[0-9]{2}|0\\d{3})$/.test(n)) || '');
+            return { state: 'waiting_pin1', code: fallbackCode };
+          }
+          // Retry submit on Angular/reCAPTCHA v3 mount lag (mygovid.gov.az ignores click before recaptchaToken resolves)
+          const retryBtn = findSubmitBtn();
+          const elapsed = Date.now() - (window.__pmAsanSubmitAt || 0);
+          const retries = window.__pmAsanSubmitRetries || 0;
+          if (retryBtn && elapsed >= 1500 && retries < 8 && !document.querySelector('[class*="countdown"], [class*="timer"]')) {
+            if (!phoneInp.value || !uidInp.value || (prefixSel && !prefixSel.value)) applyCredentialsToForm();
+            window.__pmAsanSubmitAt = Date.now();
+            window.__pmAsanSubmitRetries = retries + 1;
+            setTimeout(() => clickSubmitBtn(findSubmitBtn() || retryBtn), 80);
+          }
+          return { state: 'submitting_asan' };
+        }
+        if (!cfg.allowFill) return { state: 'needs_login' };
+
+        const applied = applyCredentialsToForm();
+        if (!applied.ok) return { state: 'auth_error', error: applied.error };
+        window.__pmAsanFilledKey = fillKey;
+        window.__pmAsanSubmitAt = Date.now();
+        window.__pmAsanSubmitRetries = 0;
+
+        const submitBtn = findSubmitBtn();
         if (submitBtn) {
-          setTimeout(() => { try { submitBtn.click(); } catch (_) {} }, 120);
+          setTimeout(() => clickSubmitBtn(findSubmitBtn() || submitBtn), 120);
           return { state: 'submitted_asan' };
         }
       }
       return { state: 'pending' };
     })(${JSON.stringify({ phone: cred.phone, userId: cred.userId, portalKey, targetVoen, allowFill })})`;
+  }
+
+  async function dismissPortalModals(win, expectedLocalGen = localSyncGen) {
+    if (!win || win.isDestroyed()) return 0;
+    let totalClosed = 0;
+    for (let pass = 0; pass < 3; pass++) {
+      let closedInPass = 0;
+      for (const f of win.webContents.mainFrame.framesInSubtree) {
+        try {
+          const n = await f.executeJavaScript(`(() => {
+            const vis = (el) => {
+              if (!el) return false;
+              const st = getComputedStyle(el);
+              const r = el.getBoundingClientRect();
+              return st.visibility !== 'hidden' && st.display !== 'none' && st.opacity !== '0' && r.width > 12 && r.height > 12;
+            };
+            const foldAz = (s) => String(s || '').replace(/İ/g, 'i').toLowerCase().replace(/\\u0307/g, '').replace(/\\s+/g, ' ').trim();
+            if (location.hostname.includes('e-taxes.gov.az') || location.hostname === '127.0.0.1') {
+              try { localStorage.setItem('surveyModal', 'finished'); } catch (_) {}
+            }
+            let clicked = 0;
+            const modalSel = '.ant-modal-wrap, .ant-modal, .modal.show, .modal-dialog, [role="dialog"], .swal2-container, [class*="notification-modal"], [class*="promo-modal"], [class*="announcement-modal"]';
+            const modals = [...document.querySelectorAll(modalSel)].filter(vis);
+            for (const m of modals) {
+              const txt = foldAz(m.innerText || '');
+              if (m.querySelector('input[type="password"], input[name*="pin"], input[name*="phone"], select[name="prefix"], [class*="certificate"]')) continue;
+              if (/vergi ödəyicisini seç|şəxsi kabinetə daxil ol|asan imza|silməyə əminsiniz|ləğv etməyə əminsiniz|imzalamağa/.test(txt)) continue;
+              const closeIcon = [...m.querySelectorAll('.ant-modal-close, .modal-notification__close-icon, .btn-close, button.close, .swal2-close, [aria-label="Close"], [aria-label="Bağla"]')].find(vis);
+              if (closeIcon) { closeIcon.click(); clicked++; continue; }
+              const safeBtn = [...m.querySelectorAll('button, a, [role="button"]')].filter(vis).find((b) => {
+                const bt = foldAz(b.innerText || b.getAttribute('aria-label') || '');
+                return /^(bağla|tanış oldum|sonra|ötür|anladım|imtina|xeyr|yox|oldu|ok|close|skip|later|dismiss|got it)$/.test(bt);
+              });
+              if (safeBtn) { safeBtn.click(); clicked++; continue; }
+            }
+            const bannerClose = [...document.querySelectorAll('.ant-notification-notice-close, .modal-notification__close-icon, [class*="promo"] .close, [class*="banner"] [class*="close"]')].filter(vis);
+            for (const bc of bannerClose.slice(0, 3)) { bc.click(); clicked++; }
+            return clicked;
+          })()`).catch(() => 0);
+          closedInPass += Number(n || 0);
+        } catch (_) {}
+      }
+      totalClosed += closedInPass;
+      if (!closedInPass) break;
+      if (!(await sleepInterruptible(260, expectedLocalGen))) break;
+    }
+    return totalClosed;
   }
 
   async function ensurePortalAuthenticated(win, comp, portalKey, targetUrl, skipInitialNav = false, expectedLocalGen = localSyncGen) {
@@ -1770,6 +1908,20 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         return { ok: true };
       }
 
+      if (res?.state === 'selecting_company' || res?.state === 'searching_voen') {
+        const stepMsg = res.state === 'searching_voen'
+          ? `VÖEN (${comp.voen}) axtarılır...`
+          : `VÖEN (${comp.voen}) seçilir...`;
+        if (lastStepNote !== res.state) {
+          lastStepNote = res.state;
+          await syncReport({ status: 'running', verificationCode: '', steps: { auth: stepMsg }, message: `${comp.name}: ${stepMsg}`, logLine: `${portalKey.toUpperCase()}: ${stepMsg}` });
+        }
+        if (!(await sleepInterruptible(850, expectedLocalGen))) {
+          return { ok: false, aborted: expectedLocalGen === localSyncGen, superseded: expectedLocalGen !== localSyncGen };
+        }
+        continue;
+      }
+
       if (res?.state === 'switched_asan_tab' || res?.state === 'opened_other_methods' || res?.state === 'navigating_auth') {
         if (lastStepNote !== res.state) {
           lastStepNote = res.state;
@@ -1791,7 +1943,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       if (res?.state === 'submitting_asan') {
         const postErr = await win.webContents.executeJavaScript(`(() => {
           const vis = (el) => { if (!el) return false; const st = getComputedStyle(el); const r = el.getBoundingClientRect(); return st.visibility !== 'hidden' && st.display !== 'none' && r.width > 0 && r.height > 0; };
-          const e = [...document.querySelectorAll('.ant-alert-error, .ant-alert[role="alert"], .swal2-popup .swal2-html-container, .swal2-popup, .ant-message-error, .ant-form-item-explain-error')].find((x) => vis(x) && (x.innerText||'').trim().length > 2);
+          const e = [...document.querySelectorAll('.ant-alert-error, .ant-alert[role="alert"], .swal2-popup .swal2-html-container, .swal2-popup, .ant-message-error, #toast-container .toast-error, .toast-error, ngb-alert.alert-danger, .input-error, .ant-form-item-explain-error')].find((x) => vis(x) && (x.innerText||'').trim().length > 2);
           return e ? e.innerText.replace(/\\bOldu\\b/g, '').trim().slice(0, 180) : null;
         })()`).catch(() => null);
         if (postErr) {
@@ -1925,8 +2077,27 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         if (authRes.superseded || myGen !== localSyncGen) return;
         if (authRes.aborted) { await syncReport({ status: 'stopped', verificationCode: '' }); return; }
         if (authRes.ok) {
+          await dismissPortalModals(win, myGen);
+          const curVergiUrl = win && !win.isDestroyed() ? (win.webContents.getURL() || '') : '';
+          if ((!cmd.portalUrls?.vergi || cmd.portalUrls.vergi.includes('/eportal/')) && !curVergiUrl.includes('/eportal/invoice')) {
+            const invRouteUrl = curVergiUrl.startsWith('http://127.0.0.1')
+              ? new URL('/eportal/invoice', curVergiUrl).href
+              : 'https://new.e-taxes.gov.az/eportal/invoice';
+            await syncReport({ portal: 'vergi', steps: { vergi: 'Gələn qaimələrə keçilir...' }, logLine: 'Vergi: Reklam/bildirişlər bağlanır və Gələn qaimələr bölməsinə keçilir...' });
+            await loadAndWait(win, invRouteUrl, 12000).catch(() => false);
+            await sleepInterruptible(650, myGen);
+            await dismissPortalModals(win, myGen);
+            await win.webContents.executeJavaScript(`(() => {
+              const foldAz = (s) => String(s || '').replace(/İ/g, 'i').toLowerCase().replace(/\\u0307/g, '').replace(/\\s+/g, ' ').trim();
+              const vis = (el) => { if (!el) return false; const st = getComputedStyle(el); const r = el.getBoundingClientRect(); return st.visibility !== 'hidden' && st.display !== 'none' && r.width > 0 && r.height > 0; };
+              const incBtn = [...document.querySelectorAll('button, [role="tab"], label, a')].filter(vis).find((el) => /^(gələnlər|gələn\\s*qaimələr)$/.test(foldAz(el.innerText || '')));
+              if (incBtn) { incBtn.click(); return true; }
+              return false;
+            })()`).catch(() => false);
+            await sleepInterruptible(400, myGen);
+          }
           await syncReport({ portal: 'vergi', steps: { vergi: 'Qaimələr oxunur...' }, logLine: 'Vergi qaimələri yoxlanılır...' });
-          const invRes = await runAnalyzeInvoices({ companyId: comp.id, portal: 'vergi', docType: 'both' }, true).catch((e) => ({ ok: false, error: e.message }));
+          const invRes = await runAnalyzeInvoices({ companyId: comp.id, portal: 'vergi', docType: 'both', _fromAutoSync: true }, true).catch((e) => ({ ok: false, error: e.message }));
           const vOk = Boolean(invRes?.ok || invRes?.dbStats || invRes?.upToDate);
           const vMsg = invRes?.dbStats
             ? `+${invRes.dbStats.new_count} yeni, ${invRes.dbStats.updated_count} yenilənən`
@@ -1975,6 +2146,22 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         if (authRes.superseded || myGen !== localSyncGen) return;
         if (authRes.aborted) { await syncReport({ status: 'stopped', verificationCode: '' }); return; }
         if (authRes.ok) {
+          await dismissPortalModals(win, myGen);
+          if (!cmd.portalUrls?.emas && !emasSteps.reportId && !emasSteps.url) {
+            const clickedEmas = await win.webContents.executeJavaScript(`(() => {
+              const foldAz = (s) => String(s || '').replace(/İ/g, 'i').toLowerCase().replace(/\\u0307/g, '').replace(/\\s+/g, ' ').trim();
+              const vis = (el) => { if (!el) return false; const st = getComputedStyle(el); const r = el.getBoundingClientRect(); return st.visibility !== 'hidden' && st.display !== 'none' && r.width > 0 && r.height > 0; };
+              if (document.querySelector('[id*="grid"], table tbody tr')) return false;
+              const nav = [...document.querySelectorAll('a, [role="menuitem"], li, button')].filter(vis)
+                .find((el) => /əmas|əmək\\s*müqavil/.test(foldAz(el.innerText || '')) && (el.innerText || '').trim().length < 60);
+              if (nav) { nav.click(); return true; }
+              return false;
+            })()`).catch(() => false);
+            if (clickedEmas) {
+              await sleepInterruptible(1200, myGen);
+              await dismissPortalModals(win, myGen);
+            }
+          }
           await syncReport({ portal: 'emas', steps: { emas: 'Müqavilələr oxunur...' }, logLine: 'ƏMAS müqavilələri yoxlanılır...' });
           const emRes = await runAnalyzeInvoices({
             companyId: comp.id,
@@ -1982,6 +2169,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             docType: 'emas_auto',
             reportId: emasSteps.reportId || '',
             attributes: emasSteps.attributes || {},
+            _fromAutoSync: true,
           }, true).catch((e) => ({ ok: false, error: e.message }));
           const eMsg = emRes?.dbStats
             ? `+${emRes.dbStats.new_count} yeni, ${emRes.dbStats.updated_count} yenilənən`
@@ -2015,6 +2203,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         if (authRes.superseded || myGen !== localSyncGen) return;
         if (authRes.aborted) { await syncReport({ status: 'stopped', verificationCode: '' }); return; }
         if (authRes.ok) {
+          await dismissPortalModals(win, myGen);
           let ran = 0;
           for (const fl of isbFlows) {
             let st = {};
