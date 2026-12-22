@@ -67,6 +67,21 @@ const extState = {
   activeJobs: new Map(),
   pendingPlans: new Map(),
   seq: 0,
+  bgSync: {
+    status: 'idle',
+    companyId: 0,
+    companyName: '',
+    voen: '',
+    portal: '',
+    verificationCode: '',
+    message: '',
+    steps: { auth: '—', vergi: '—', emas: '—', isb: '—' },
+    windowVisible: false,
+    desiredVisible: false,
+    resumeSeq: 0,
+    logs: [],
+    updatedAt: '',
+  },
 };
 
 function wakePollWaiters() {
@@ -315,7 +330,28 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && p === '/api/companies') {
       const b = await readJsonBody(req);
-      return sendJson(res, 200, { ok: true, company: db.addCompany(b.name, b.voen) });
+      return sendJson(res, 200, {
+        ok: true,
+        company: db.addCompany(b.name, b.voen, {
+          asanPhone: b.asanPhone,
+          asanUserId: b.asanUserId,
+          syncPortals: b.syncPortals,
+        }),
+      });
+    }
+    if ((req.method === 'PATCH' && p === '/api/companies') || (req.method === 'POST' && p === '/api/companies/credentials')) {
+      const b = await readJsonBody(req);
+      const id = Number(b.id || b.companyId || 0);
+      if (!id) throw new Error('Şirkət ID tələb olunur.');
+      const updated = db.updateCompanyCredentials(id, {
+        name: b.name,
+        voen: b.voen,
+        asanPhone: b.asanPhone,
+        asanUserId: b.asanUserId,
+        syncPortals: b.syncPortals,
+      });
+      rpa.log(`Şirkət ayarları yeniləndi: ${updated.name} (${updated.voen})`);
+      return sendJson(res, 200, { ok: true, company: updated });
     }
     if (req.method === 'DELETE' && p === '/api/companies') {
       const id = Number(u.searchParams.get('id'));
@@ -462,8 +498,112 @@ const server = http.createServer(async (req, res) => {
         lastExtract: extState.lastExtract,
         lastError: extState.lastError,
         lastPicked: rpa.lastPicked,
+        bgSync: extState.bgSync,
         logs: rpa.logs.slice(0, 25),
       });
+    }
+    if (req.method === 'GET' && p === '/api/sync/state') {
+      return sendJson(res, 200, { ok: true, bgSync: extState.bgSync });
+    }
+    if (req.method === 'POST' && p === '/api/sync/start') {
+      const b = await readJsonBody(req);
+      const rawIds = Array.isArray(b.companyIds) ? b.companyIds : (b.companyId ? [b.companyId] : []);
+      const targets = rawIds.map((cid) => db.getCompanyRow(Number(cid))).filter(Boolean);
+      if (!targets.length) throw new Error('Yeniləmək üçün şirkət bazası tapılmadı.');
+      const showWindow = Boolean(b.showWindow);
+      extState.abortRequested = false;
+      extState.lastError = null;
+      extState.bgSync = {
+        status: 'running',
+        companyId: targets[0].id,
+        companyName: targets[0].name,
+        voen: targets[0].voen,
+        portal: '',
+        verificationCode: '',
+        message: `Başladılır (${targets.length} baza)...`,
+        steps: { auth: '—', vergi: '—', emas: '—', isb: '—' },
+        windowVisible: showWindow,
+        desiredVisible: showWindow,
+        resumeSeq: extState.bgSync.resumeSeq || 0,
+        logs: [`[${new Date().toTimeString().slice(0, 8)}] Növbəyə alındı: ${targets.map((c) => c.name).join(', ')}`],
+        updatedAt: new Date().toISOString(),
+      };
+      extState.pendingCommand = {
+        action: 'auto_sync_companies',
+        companyIds: targets.map((c) => c.id),
+        showWindow,
+      };
+      extState.seq++;
+      wakePollWaiters();
+      return sendJson(res, 200, { ok: true, bgSync: extState.bgSync });
+    }
+    if (req.method === 'POST' && p === '/api/sync/toggle-window') {
+      const b = await readJsonBody(req);
+      const visible = Boolean(b.visible);
+      extState.bgSync.desiredVisible = visible;
+      extState.bgSync.updatedAt = new Date().toISOString();
+      extState.seq++;
+      return sendJson(res, 200, { ok: true, bgSync: extState.bgSync });
+    }
+    if (req.method === 'POST' && p === '/api/sync/resume') {
+      extState.bgSync.resumeSeq = (extState.bgSync.resumeSeq || 0) + 1;
+      extState.bgSync.status = 'running';
+      extState.bgSync.message = 'İstifadəçi təsdiqindən sonra davam edilir...';
+      extState.bgSync.updatedAt = new Date().toISOString();
+      extState.seq++;
+      return sendJson(res, 200, { ok: true, bgSync: extState.bgSync });
+    }
+    if (req.method === 'POST' && p === '/api/sync/stop') {
+      extState.abortRequested = true;
+      extState.pendingCommand = null;
+      extState.bgSync.status = 'stopped';
+      extState.bgSync.message = 'İstifadəçi tərəfindən dayandırıldı.';
+      extState.bgSync.updatedAt = new Date().toISOString();
+      extState.seq++;
+      wakePollWaiters();
+      return sendJson(res, 200, { ok: true, bgSync: extState.bgSync });
+    }
+    if (req.method === 'GET' && p === '/api/ext/sync-control') {
+      extState.lastSeenAt = Date.now();
+      return sendJson(res, 200, {
+        ok: true,
+        abort: Boolean(extState.abortRequested),
+        desiredVisible: Boolean(extState.bgSync.desiredVisible),
+        resumeSeq: Number(extState.bgSync.resumeSeq || 0),
+      });
+    }
+    if (req.method === 'POST' && p === '/api/ext/sync-state') {
+      extState.lastSeenAt = Date.now();
+      const b = await readJsonBody(req);
+      const curLogs = Array.isArray(extState.bgSync.logs) ? [...extState.bgSync.logs] : [];
+      if (b.logLine) {
+        curLogs.unshift(`[${new Date().toTimeString().slice(0, 8)}] ${b.logLine}`);
+        if (curLogs.length > 60) curLogs.length = 60;
+      }
+      extState.bgSync = {
+        ...extState.bgSync,
+        ...(b.status !== undefined ? { status: b.status } : {}),
+        ...(b.companyId !== undefined ? { companyId: Number(b.companyId) } : {}),
+        ...(b.companyName !== undefined ? { companyName: b.companyName } : {}),
+        ...(b.voen !== undefined ? { voen: b.voen } : {}),
+        ...(b.portal !== undefined ? { portal: b.portal } : {}),
+        ...(b.verificationCode !== undefined ? { verificationCode: b.verificationCode } : {}),
+        ...(b.message !== undefined ? { message: b.message } : {}),
+        ...(b.steps ? { steps: { ...extState.bgSync.steps, ...b.steps } } : {}),
+        ...(b.windowVisible !== undefined ? { windowVisible: Boolean(b.windowVisible) } : {}),
+        logs: curLogs,
+        updatedAt: new Date().toISOString(),
+      };
+      if (b.companyDone && b.companyDone.id) {
+        try {
+          db.updateCompanyCredentials(b.companyDone.id, {
+            lastSyncAt: new Date().toISOString(),
+            lastSyncSummary: String(b.companyDone.summary || ''),
+          });
+        } catch (_) {}
+      }
+      extState.seq++;
+      return sendJson(res, 200, { ok: true });
     }
     if (req.method === 'POST' && p === '/api/ext/command') {
       const b = await readJsonBody(req);
@@ -816,6 +956,26 @@ const server = http.createServer(async (req, res) => {
       extState.lastError = null;
       extState.lastExtract = null;
       extState.seq++;
+      if (b.reportId) {
+        try {
+          const existingFlow = db.listFlows('emas').find((f) => f.is_active && f.doc_type === 'emas_auto');
+          let exSteps = {};
+          try { exSteps = JSON.parse(existingFlow?.steps_json || '{}'); } catch (_) {}
+          if (exSteps.reportId !== b.reportId || (b.pageUrl && exSteps.url !== b.pageUrl)) {
+            db.saveFlow({
+              portal: 'emas',
+              doc_type: 'emas_auto',
+              title: b.pageTitle || 'ƏMAS · Müqavilə / Dəyişiklik / Xitam',
+              steps: {
+                mode: 'emas-report',
+                reportId: b.reportId,
+                url: b.pageUrl || 'https://eroom.e-social.gov.az/core.dashboard',
+                attributes: b.reportAttrs || {},
+              },
+            });
+          }
+        } catch (_) {}
+      }
       rpa.log(`ƏMAS Analiz (${company?.name || voen}): cəmi ${incoming.length} (Müqavilə: ${countsByCat.emas_muqavile}, Dəyişiklik: ${countsByCat.emas_deyisiklik}, Xitam: ${countsByCat.emas_xitam}), bazada tam ${unchangedCount}, yüklənəcək ${incrementalTargets.length}.`);
       return sendJson(res, 200, { ok: true, summary, incrementalTargets });
     }
@@ -1076,30 +1236,47 @@ const server = http.createServer(async (req, res) => {
       const groups = new Map();
       const previewRows = [];
 
+      const existingMap = new Map();
+      if (list.some((x) => !x.editForm)) {
+        for (const row of db.listDocuments(companyId, 'emas', null, 5000)) {
+          if (row.doc_no) existingMap.set(row.doc_no, row);
+          if (row.external_id) existingMap.set(row.external_id, row);
+        }
+      }
       for (const entry of list) {
         const cat = ['emas_muqavile', 'emas_deyisiklik', 'emas_xitam'].includes(entry.category) ? entry.category : 'emas_muqavile';
         const contEnt = entry.editForm?.EmasContractsEnt?.[0] || {};
         const contDet = entry.editForm?.EmasContractDetailsEnt?.[0] || {};
         const iamas = entry.person?.iamasBean || {};
+        const docNo = String(entry.docNo || entry.docMain?.docNo || entry.docOid || '').trim();
+        let existingPld = null;
+        if (!entry.editForm && (docNo || entry.docOid)) {
+          const hit = existingMap.get(docNo) || existingMap.get(String(entry.docOid || ''));
+          if (hit) {
+            try { existingPld = JSON.parse(hit.payload_json || '{}'); } catch (_) {}
+          }
+        }
         const fullName = String(
           entry.fullName
           || [iamas.surname, iamas.name, iamas.fatherName].filter(Boolean).join(' ')
+          || existingPld?.fullName
           || ''
         ).trim();
-        const employer = String(entry.employer || contEnt.employerName || '').trim();
+        const employer = String(entry.employer || contEnt.employerName || existingPld?.employer || '').trim();
         const cp = (fullName && employer && fullName !== employer) ? `${fullName} · ${employer}` : (fullName || employer);
-        const salary = entry.salary || contDet.monthlySalary || contDet.salary || '';
-        const position = entry.position || contDet.workPositionText || '';
-        const docNo = String(entry.docNo || entry.docMain?.docNo || entry.docOid || '').trim();
+        const salary = entry.salary || contDet.monthlySalary || contDet.salary || existingPld?.salary || '';
+        const position = entry.position || contDet.workPositionText || existingPld?.position || '';
         const docDate = String(entry.docDate || entry.docMain?.docDate || contDet.beginDate || '').trim();
 
-        const norm = {
-          external_id: String(entry.docOid || docNo),
-          doc_no: docNo,
-          doc_date: docDate,
-          counterparty: cp,
-          status: String(entry.status || ''),
-          raw: {
+        const rawMerged = existingPld
+          ? {
+            ...existingPld,
+            fullEmas: true,
+            docHtml: String(entry.docHtml || existingPld.docHtml || ''),
+            docText: String(entry.docText || existingPld.docText || ''),
+            attachments: Array.isArray(entry.attachments) && entry.attachments.length ? entry.attachments : (existingPld.attachments || []),
+          }
+          : {
             fullEmas: true,
             docOid: String(entry.docOid || ''),
             rawDocType: String(entry.rawDocType || entry.docMain?.docType || ''),
@@ -1115,7 +1292,18 @@ const server = http.createServer(async (req, res) => {
             person: entry.person || null,
             contractInfo: entry.contractInfo || null,
             lookupLabels: entry.lookupLabels || {},
-          },
+            docHtml: String(entry.docHtml || ''),
+            docText: String(entry.docText || ''),
+            attachments: Array.isArray(entry.attachments) ? entry.attachments : [],
+          };
+
+        const norm = {
+          external_id: String(existingPld?.docOid || entry.docOid || docNo),
+          doc_no: docNo,
+          doc_date: docDate,
+          counterparty: cp,
+          status: String(entry.status || ''),
+          raw: rawMerged,
         };
         if (!groups.has(cat)) groups.set(cat, []);
         groups.get(cat).push(norm);

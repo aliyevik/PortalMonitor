@@ -1,8 +1,9 @@
-const { app, BrowserWindow, Tray, Menu, nativeImage, shell, dialog, ipcMain } = require('electron');
+const { app, BrowserWindow, Tray, Menu, nativeImage, shell, dialog, ipcMain, safeStorage } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
+const crypto = require('crypto');
 const { fork, execFileSync, spawn } = require('child_process');
 const storagePaths = require('./storagePaths');
 const { createPortalEngine } = require('./portalEngine');
@@ -92,11 +93,29 @@ function waitForServer(url, retries = 45) {
   });
 }
 
+function getOrCreateCredKeyHex() {
+  try {
+    const keyFile = path.join(app.getPath('userData'), 'pm_cred.dpapi');
+    if (safeStorage && safeStorage.isEncryptionAvailable()) {
+      if (fs.existsSync(keyFile)) {
+        const dec = safeStorage.decryptString(fs.readFileSync(keyFile));
+        if (/^[0-9a-f]{64}$/i.test(dec)) return dec;
+      }
+      const secretHex = crypto.randomBytes(32).toString('hex');
+      fs.mkdirSync(path.dirname(keyFile), { recursive: true });
+      fs.writeFileSync(keyFile, safeStorage.encryptString(secretHex));
+      return secretHex;
+    }
+  } catch (_) {}
+  return '';
+}
+
 async function startBackend() {
   const alreadyUp = await probeServer(APP_URL);
   if (alreadyUp) return;
 
   const extDir = path.join(__dirname, 'extension');
+  const credKeyHex = getOrCreateCredKeyHex();
   serverProcess = fork(path.join(__dirname, 'server.js'), [], {
     cwd: __dirname,
     env: {
@@ -105,6 +124,7 @@ async function startBackend() {
       ELECTRON_MODE: '1',
       PM_PACKAGED: app.isPackaged ? '1' : '0',
       PM_EXT_DIR: extDir,
+      PM_CRED_KEY: credKeyHex,
       PORT: String(PORT),
     },
     silent: true,

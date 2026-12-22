@@ -1,5 +1,6 @@
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const crypto = require('crypto');
 const zlib = require('zlib');
 const { DatabaseSync } = require('node:sqlite');
@@ -139,6 +140,62 @@ regDb.exec(`
   );
 `);
 
+const COMPANY_EXTRA_COLS = [
+  ['asan_phone_enc', "TEXT NOT NULL DEFAULT ''"],
+  ['asan_user_id_enc', "TEXT NOT NULL DEFAULT ''"],
+  ['sync_portals_json', 'TEXT NOT NULL DEFAULT \'{"vergi":true,"emas":true,"isb":false}\''],
+  ['last_sync_at', "TEXT NOT NULL DEFAULT ''"],
+  ['last_sync_summary', "TEXT NOT NULL DEFAULT ''"],
+];
+const existingCompanyCols = new Set(regDb.prepare('PRAGMA table_info(companies)').all().map((r) => r.name));
+for (const [col, def] of COMPANY_EXTRA_COLS) {
+  if (!existingCompanyCols.has(col)) {
+    regDb.exec(`ALTER TABLE companies ADD COLUMN ${col} ${def}`);
+  }
+}
+
+function getCredCipherKey() {
+  const raw = process.env.PM_CRED_KEY || `${os.homedir()}|${os.hostname()}|PortalMonitor-Local-V3`;
+  return crypto.createHash('sha256').update(String(raw)).digest();
+}
+
+function encryptSecret(plain) {
+  const text = String(plain || '').trim();
+  if (!text) return '';
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', getCredCipherKey(), iv);
+  const enc = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `v3:${iv.toString('hex')}:${tag.toString('hex')}:${enc.toString('hex')}`;
+}
+
+function decryptSecret(token) {
+  const raw = String(token || '').trim();
+  if (!raw) return '';
+  if (!raw.startsWith('v3:')) return raw;
+  try {
+    const [, ivHex, tagHex, ctHex] = raw.split(':');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', getCredCipherKey(), Buffer.from(ivHex, 'hex'));
+    decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+    return Buffer.concat([decipher.update(Buffer.from(ctHex, 'hex')), decipher.final()]).toString('utf8');
+  } catch (_) {
+    return '';
+  }
+}
+
+function normalizeSyncPortals(raw) {
+  try {
+    const p = typeof raw === 'string' ? JSON.parse(raw || '{}') : (raw || {});
+    return {
+      vergi: p.vergi !== false,
+      emas: p.emas !== false,
+      isb: Boolean(p.isb),
+    };
+  } catch (_) {
+    return { vergi: true, emas: true, isb: false };
+  }
+}
+
 function nowIso() {
   return new Date().toISOString();
 }
@@ -238,10 +295,27 @@ function getCompanyRow(companyId) {
     regDb.prepare('UPDATE companies SET folder_name = ?, db_dir = ? WHERE id = ?')
       .run(paths.folderName, paths.companyDir, row.id);
   }
+  const { asan_phone_enc: phoneEnc, asan_user_id_enc: uidEnc, sync_portals_json: portalsRaw, ...cleanRow } = row;
+  const asanPhone = decryptSecret(phoneEnc);
+  const asanUserId = decryptSecret(uidEnc);
+  const syncPortals = normalizeSyncPortals(portalsRaw);
+  const normDigits = asanPhone.replace(/\D/g, '').slice(-9);
+  const cleanUid = asanUserId.trim();
+  const sessionKey = (normDigits && cleanUid)
+    ? `asan_${sha256({ p: normDigits, u: cleanUid }).slice(0, 12)}`
+    : 'default';
+
   return {
-    ...row,
+    ...cleanRow,
     folder_name: paths.folderName,
     db_dir: paths.companyDir,
+    asanPhone,
+    asanUserId,
+    hasAsanCreds: Boolean(normDigits && cleanUid),
+    syncPortals,
+    sessionKey,
+    lastSyncAt: row.last_sync_at || '',
+    lastSyncSummary: row.last_sync_summary || '',
     vergiDir: paths.vergiDir,
     vergiInbox: paths.vergiInbox,
     vergiOutbox: paths.vergiOutbox,
@@ -574,7 +648,7 @@ function normalizeEntityId(rawId) {
   throw new Error('VÖEN (10 rəqəm) və ya FİN (7 simvol) düzgün daxil edilməlidir.');
 }
 
-function addCompany(name, voen) {
+function addCompany(name, voen, opts = {}) {
   const cleanName = String(name || '').trim();
   if (!cleanName) throw new Error('Şirkət / şəxs adı boş ola bilməz.');
   const cleanVoen = normalizeEntityId(voen);
@@ -583,9 +657,12 @@ function addCompany(name, voen) {
   if (existing) throw new Error(`Bu VÖEN / FİN (${cleanVoen}) artıq bazada mövcuddur.`);
 
   const paths = storagePaths.ensureCompanyFolders(cleanVoen, cleanName);
+  const phoneEnc = encryptSecret(opts.asanPhone || '');
+  const uidEnc = encryptSecret(opts.asanUserId || '');
+  const portalsJson = JSON.stringify(normalizeSyncPortals(opts.syncPortals));
   const info = regDb.prepare(
-    'INSERT INTO companies (name, voen, folder_name, db_dir, created_at) VALUES (?, ?, ?, ?, ?)'
-  ).run(cleanName, cleanVoen, paths.folderName, paths.companyDir, nowIso());
+    'INSERT INTO companies (name, voen, folder_name, db_dir, created_at, asan_phone_enc, asan_user_id_enc, sync_portals_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+  ).run(cleanName, cleanVoen, paths.folderName, paths.companyDir, nowIso(), phoneEnc, uidEnc, portalsJson);
 
   const id = Number(info.lastInsertRowid);
   const ctx = getCompanyCtx(id);
@@ -598,6 +675,54 @@ function updateCompany(id, name, voen) {
   if (!cleanName) throw new Error('Şirkət / şəxs adı boş ola bilməz.');
   const cleanVoen = normalizeEntityId(voen);
   regDb.prepare('UPDATE companies SET name = ?, voen = ? WHERE id = ?').run(cleanName, cleanVoen, Number(id));
+  openCompanyDbs.delete(Number(id));
+  return getCompanyRow(id);
+}
+
+function updateCompanyCredentials(id, patch = {}) {
+  const comp = regDb.prepare('SELECT * FROM companies WHERE id = ?').get(Number(id));
+  if (!comp) throw new Error('Şirkət bazası tapılmadı.');
+  const fields = [];
+  const vals = [];
+  if (patch.name !== undefined) {
+    const cleanName = String(patch.name || '').trim();
+    if (!cleanName) throw new Error('Şirkət / şəxs adı boş ola bilməz.');
+    fields.push('name = ?');
+    vals.push(cleanName);
+  }
+  if (patch.voen !== undefined) {
+    fields.push('voen = ?');
+    vals.push(normalizeEntityId(patch.voen));
+  }
+  if (patch.asanPhone !== undefined) {
+    fields.push('asan_phone_enc = ?');
+    vals.push(encryptSecret(patch.asanPhone));
+  }
+  if (patch.asanUserId !== undefined) {
+    fields.push('asan_user_id_enc = ?');
+    vals.push(encryptSecret(patch.asanUserId));
+  }
+  if (patch.syncPortals !== undefined) {
+    fields.push('sync_portals_json = ?');
+    vals.push(JSON.stringify(normalizeSyncPortals(patch.syncPortals)));
+  }
+  if (patch.lastSyncAt !== undefined) {
+    fields.push('last_sync_at = ?');
+    vals.push(String(patch.lastSyncAt || ''));
+  }
+  if (patch.lastSyncSummary !== undefined) {
+    fields.push('last_sync_summary = ?');
+    vals.push(String(patch.lastSyncSummary || ''));
+  }
+  if (fields.length) {
+    vals.push(Number(id));
+    regDb.prepare(`UPDATE companies SET ${fields.join(', ')} WHERE id = ?`).run(...vals);
+  }
+  const cached = openCompanyDbs.get(Number(id));
+  if (cached) {
+    try { cached.db.close(); } catch (_) {}
+    openCompanyDbs.delete(Number(id));
+  }
   return getCompanyRow(id);
 }
 
@@ -1022,6 +1147,7 @@ module.exports = {
   listCompaniesWithStats,
   addCompany,
   updateCompany,
+  updateCompanyCredentials,
   deleteCompany,
   closeCompanyDb,
   closeAllDbs,

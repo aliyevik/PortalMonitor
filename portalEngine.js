@@ -306,8 +306,61 @@ function buildListEmasCode(options) {
 
     const tbl = findMagusBiTable();
     const sp = new URLSearchParams(location.search);
-    const reportId = (tbl && tbl.reportId) || sp.get('reportId') || '';
+    const reportId = (tbl && tbl.reportId) || sp.get('reportId') || options?.reportId || '';
     if (!tbl && !reportId) {
+      // Check if user opened a single contract/order view (e.g. "2C54SSR000700 - Əmək müqaviləsi" -> "Sənəd" tab)
+      const bodyTxt = String(document.body?.innerText || '').trim();
+      const hdrMatch = bodyTxt.match(/([A-Z0-9]{6,22})\\s*[-–]\\s*(Əmək müqaviləsi[^\\n]*|Xitam əmri[^\\n]*|Əmək müqaviləsinə dəyişiklik[^\\n]*)/i);
+      const docKeywords = /əməyin mühafizəsi|işçi əmək funksiyasını|əmək haqqı:|mükafat verilir/i.test(bodyTxt);
+      if (window.magus?.callApi && (hdrMatch || docKeywords)) {
+        const pickDocContainerHtml = () => {
+          const iframes = [...document.querySelectorAll('iframe')];
+          for (const ifr of iframes) {
+            try {
+              const idoc = ifr.contentDocument;
+              if (idoc?.body && String(idoc.body.innerText || '').trim().length > 150) {
+                const cl = idoc.body.cloneNode(true);
+                cl.querySelectorAll('script, style').forEach((s) => s.remove());
+                return { html: cl.innerHTML, text: String(idoc.body.innerText || '').trim() };
+              }
+            } catch (_) {}
+          }
+          const cands = [...document.querySelectorAll('.tab-pane.active, [role="tabpanel"]:not([hidden]), .document-content, .doc-body, main, .card-body, .container-fluid')]
+            .filter((el) => !el.closest('#__pmFloatingBar') && String(el.innerText || '').length > 180)
+            .sort((a, b) => a.innerHTML.length - b.innerHTML.length);
+          const best = cands.find((el) => /əməyin mühafizəsi|əmək funksiyasını|əmək haqqı:|4\\.3\\.|4\\.4\\./i.test(el.innerText || '')) || cands[0];
+          if (!best) return { html: '', text: '' };
+          const cl = best.cloneNode(true);
+          cl.querySelectorAll('#__pmFloatingBar, script, button').forEach((x) => x.remove());
+          return { html: cl.innerHTML, text: String(cl.innerText || '').trim() };
+        };
+        const docContent = pickDocContainerHtml();
+        let docOid = sp.get('docOid') || '';
+        if (!docOid) {
+          for (const el of document.querySelectorAll('*')) {
+            const d = el.__vue__?.$data || el.__vue__;
+            if (d && (d.docOid || d.selectedDocOid)) { docOid = String(d.docOid || d.selectedDocOid); break; }
+          }
+        }
+        const docNo = hdrMatch ? hdrMatch[1].trim() : (docOid || 'OPEN_DOC');
+        const docTitle = hdrMatch ? hdrMatch[2].trim() : 'Əmək müqaviləsi';
+        const cat = /xitam/i.test(docTitle) ? 'emas_xitam' : (/dəyiş/i.test(docTitle) ? 'emas_deyisiklik' : 'emas_muqavile');
+        return {
+          ok: true,
+          hasMagus: true,
+          activeTaxpayer: detectTaxpayer(),
+          singleDocCaptured: {
+            docOid: docOid || docNo,
+            docNo,
+            kindLbl: docTitle,
+            category: cat,
+            docHtml: docContent.html.slice(0, 120000),
+            docText: docContent.text.slice(0, 60000),
+          },
+          counts: { [cat]: 1 },
+          targets: [{ docOid: docOid || docNo, docNo, kindLbl: docTitle, category: cat }],
+        };
+      }
       return { ok: true, hasMagus: false };
     }
 
@@ -335,8 +388,8 @@ function buildListEmasCode(options) {
     } catch (_) {}
 
     let rawRows = [];
+    const attrs = (tbl && tbl.currentInput && tbl.currentInput.attributes) ? tbl.currentInput.attributes : (options?.attributes || {});
     if (reportId && window.magus?.callApi) {
-      const attrs = (tbl && tbl.currentInput && tbl.currentInput.attributes) ? tbl.currentInput.attributes : {};
       for (let page = 0; page < 20; page++) {
         setStatus('ƏMAS siyahısı oxunur (səhifə ' + (page + 1) + ')...');
         try {
@@ -440,6 +493,7 @@ function buildListEmasCode(options) {
       hasMagus: true,
       activeTaxpayer: detectTaxpayer(),
       reportId,
+      reportAttrs: attrs,
       pageTitle: document.title || '',
       pageUrl: location.href,
       counts,
@@ -487,6 +541,7 @@ function buildFetchEmasDetailsCode(batch, startIdx, total) {
           'contractTemplateType', 'personelCategory', 'contractPeriodType', 'workModeType',
           'currencyType', 'workChargedType', 'specialityDegree', 'stateSpecialityDegree',
           'workplaceSector', 'trialDurationCycle', 'contractDurationCycle',
+          'employmentClassification', 'economicActivity', 'salaryPaymentType', 'positionType', 'staffType',
         ],
       });
       if (lk && lk.dataList) window.__pmEmasLookups = lk.dataList;
@@ -506,12 +561,14 @@ function buildFetchEmasDetailsCode(batch, startIdx, total) {
       const t = batch[i];
       setStatus('İçərisi oxunur: ' + (startIdx + i + 1) + ' / ' + total + ' (' + (t.docNo || t.docOid) + ')');
       const isOrder = t.category === 'emas_xitam' || t.rawDocType === 'docType_5';
-      const appName = isOrder ? 'AppEmpContractTerminate' : 'AppEmploymentContractOnline';
+      const defaultAppName = isOrder ? 'AppEmpContractTerminate' : 'AppEmploymentContractOnline';
       try {
-        const [editRes, mainRes] = await Promise.all([
-          safeSvc('eroom.getEditForm', { serviceName: appName, docOid: t.docOid }),
-          safeSvc('eroom.getDocMainData', { docOid: t.docOid }),
-        ]);
+        const mainRes = await safeSvc('eroom.getDocMainData', { docOid: t.docOid });
+        const svcName = mainRes?.appName || mainRes?.serviceName || defaultAppName;
+        let editRes = await safeSvc('eroom.getEditForm', { serviceName: svcName, docOid: t.docOid });
+        if ((!editRes || !editRes.resultData) && svcName !== defaultAppName) {
+          editRes = await safeSvc('eroom.getEditForm', { serviceName: defaultAppName, docOid: t.docOid });
+        }
         const rd = editRes?.resultData || {};
         const contEnt = rd.EmasContractsEnt?.[0] || null;
         const contDet = rd.EmasContractDetailsEnt?.[0] || null;
@@ -534,13 +591,25 @@ function buildFetchEmasDetailsCode(batch, startIdx, total) {
           contractPeriodType: findLookup('contractPeriodType', contDet?.contractPeriodType),
           workModeType: findLookup('workModeType', contDet?.workModeType),
           currencyType: findLookup('currencyType', contDet?.currencyType),
-          paymentType: findLookup('monthlyWagePaymentType', contDet?.paymentType),
-          workConditions: findLookup('workConditions', contDet?.badCondId),
+          paymentType: findLookup('monthlyWagePaymentType', contDet?.paymentType || contDet?.salaryPaymentType),
+          workConditions: findLookup('workConditions', contDet?.badCondId || contDet?.workingConditionId),
           education: findLookup('educationLevel', contDet?.education),
           contractTemplateType: findLookup('contractTemplateType', contDet?.contractTemplateType),
           personelCategory: findLookup('personelCategory', contDet?.personelCategory),
           workChargedType: findLookup('workChargedType', contDet?.workChargedType),
+          workplaceSector: findLookup('workplaceSector', contDet?.workplaceSector),
+          trialDurationCycle: findLookup('trialDurationCycle', contDet?.trialDurationCycle),
+          contractDurationCycle: findLookup('contractDurationCycle', contDet?.contractDurationCycle),
+          employmentClassification: findLookup('employmentClassification', contDet?.employmentClassification || contDet?.employmentClassId),
+          economicActivity: findLookup('economicActivity', contDet?.economicActivityId || contEnt?.economicActivityId),
         } : {};
+        const docHtml = String(mainRes?.docHtml || mainRes?.html || mainRes?.htmlContent || mainRes?.docContent || '').slice(0, 120000);
+        const docText = String(mainRes?.docText || mainRes?.textContent || '').slice(0, 60000);
+        const rawAttachments = [
+          ...(Array.isArray(mainRes?.attachments) ? mainRes.attachments : []),
+          ...(Array.isArray(mainRes?.files) ? mainRes.files : []),
+          ...(Array.isArray(rd?.attachments) ? rd.attachments : []),
+        ].filter(Boolean).slice(0, 20);
 
         items.push({
           docOid: t.docOid,
@@ -561,6 +630,9 @@ function buildFetchEmasDetailsCode(batch, startIdx, total) {
           person: stripHeavy(personRes),
           contractInfo: stripHeavy(contractInfo),
           lookupLabels,
+          docHtml,
+          docText,
+          attachments: stripHeavy(rawAttachments),
         });
       } catch (err) {
         errors.push((t.docNo || t.docOid) + ': ' + err.message);
@@ -765,12 +837,19 @@ function buildPickerCode(mode) {
 function createPortalEngine({ port, iconPath, getMainWindow }) {
   let portalWin = null;
   let activePortalIntent = 'vergi';
+  let currentPartition = PARTITION;
+  let currentVisible = true;
   let cmdBusy = false;
   let polling = false;
   let pollAbort = null;
   let stopped = false;
 
   const baseUrl = `http://127.0.0.1:${port}`;
+
+  function partitionForSessionKey(sessionKey) {
+    const clean = String(sessionKey || '').replace(/[^a-zA-Z0-9_-]/g, '');
+    return clean && clean !== 'default' ? `persist:pm_${clean}` : PARTITION;
+  }
 
   function apiReq(method, p, body) {
     return new Promise((resolve, reject) => {
@@ -794,47 +873,80 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     });
   }
 
-  function getCleanUserAgent() {
-    const raw = session.fromPartition(PARTITION).getUserAgent();
+  function getCleanUserAgent(part = currentPartition) {
+    const raw = session.fromPartition(part).getUserAgent();
     return raw.replace(/\s*Electron\/[^\s]+/gi, '').replace(/\s*PortalMonitor\/[^\s]+/gi, '').replace(/\s*portal-monitor\/[^\s]+/gi, '');
   }
 
-  function openPortal(targetUrl = 'https://new.e-taxes.gov.az/eportal/login') {
+  function setVisible(visible) {
+    currentVisible = Boolean(visible);
+    if (portalWin && !portalWin.isDestroyed()) {
+      if (currentVisible) {
+        if (portalWin.isMinimized()) portalWin.restore();
+        portalWin.show();
+        portalWin.focus();
+      } else {
+        portalWin.hide();
+      }
+    }
+    apiReq('POST', '/api/ext/sync-state', { windowVisible: currentVisible }).catch(() => {});
+    return { ok: true, visible: currentVisible };
+  }
+
+  function openPortal(targetUrl = 'https://new.e-taxes.gov.az/eportal/login', opts = {}) {
     const url = String(targetUrl || PORTAL_URLS[activePortalIntent] || 'https://new.e-taxes.gov.az/eportal/login').trim();
     const reqPortal = detectPortal(url);
     const prevIntent = activePortalIntent;
     if (reqPortal !== 'other') activePortalIntent = reqPortal;
 
+    const wantShow = opts.show !== undefined ? Boolean(opts.show) : true;
+    const targetPart = opts.partition ? String(opts.partition) : (currentPartition || PARTITION);
+
+    if (portalWin && !portalWin.isDestroyed() && targetPart !== currentPartition) {
+      try { portalWin.destroy(); } catch (_) {}
+      portalWin = null;
+    }
+    currentPartition = targetPart;
+
     if (portalWin && !portalWin.isDestroyed()) {
-      if (portalWin.isMinimized()) portalWin.restore();
-      portalWin.show();
-      portalWin.focus();
+      currentVisible = wantShow;
+      if (wantShow) {
+        if (portalWin.isMinimized()) portalWin.restore();
+        portalWin.show();
+        portalWin.focus();
+      } else {
+        portalWin.hide();
+      }
       const cur = portalWin.webContents.getURL() || '';
       const curPortal = detectPortal(cur);
       const switchedIntent = reqPortal !== 'other' && curPortal === 'other' && prevIntent !== reqPortal;
       const switchedSite = reqPortal !== 'other' && curPortal !== 'other' && curPortal !== reqPortal;
-      if (!cur || cur === 'about:blank' || switchedSite || switchedIntent) {
+      if (opts.forceReload || !cur || cur === 'about:blank' || switchedSite || switchedIntent) {
         portalWin.loadURL(url);
       }
       return portalWin;
     }
 
-    const pSession = session.fromPartition(PARTITION);
-    pSession.setUserAgent(getCleanUserAgent());
+    const pSession = session.fromPartition(currentPartition);
+    pSession.setUserAgent(getCleanUserAgent(currentPartition));
+    currentVisible = wantShow;
 
     portalWin = new BrowserWindow({
       width: 1240,
       height: 820,
       minWidth: 960,
       minHeight: 640,
+      show: wantShow,
       title: 'PortalMonitor · Daxili Portal Brauzeri',
       icon: iconPath,
       autoHideMenuBar: false,
       webPreferences: {
-        partition: PARTITION,
+        partition: currentPartition,
         preload: path.join(__dirname, 'portalPreload.js'),
         contextIsolation: true,
         nodeIntegration: false,
+        backgroundThrottling: false,
+        paintWhenInitiallyHidden: true,
       },
     });
     portalWin.setMenuBarVisibility(false);
@@ -846,8 +958,16 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           overrideBrowserWindowOptions: {
             width: 1000,
             height: 760,
+            show: currentVisible,
             icon: iconPath,
-            webPreferences: { partition: PARTITION, preload: path.join(__dirname, 'portalPreload.js'), contextIsolation: true, nodeIntegration: false },
+            webPreferences: {
+              partition: currentPartition,
+              preload: path.join(__dirname, 'portalPreload.js'),
+              contextIsolation: true,
+              nodeIntegration: false,
+              backgroundThrottling: false,
+              paintWhenInitiallyHidden: true,
+            },
           },
         };
       }
@@ -929,12 +1049,29 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     const portal = detected !== 'other' ? detected : (requestedPortal || activePortalIntent || 'vergi');
     if (portal === 'emas') {
       await setOverlayStatus('ƏMAS siyahısı yoxlanılır...');
-      const lst = await win.webContents.executeJavaScript(buildListEmasCode({ docType: cmd.docType || 'emas_auto' })).catch(() => null);
+      const lst = await win.webContents.executeJavaScript(buildListEmasCode({
+        docType: cmd.docType || 'emas_auto',
+        reportId: cmd.reportId || '',
+        attributes: cmd.attributes || {},
+      })).catch(() => null);
+      if (lst?.singleDocCaptured) {
+        const cap = lst.singleDocCaptured;
+        const saved = await apiReq('POST', '/api/ext/save-emas-batch', {
+          companyId: cmd.companyId || null,
+          activeTaxpayer: lst.activeTaxpayer || null,
+          items: [cap],
+          final: true,
+          skippedUnchanged: 0,
+        }).catch(() => null);
+        await setOverlayStatus(`✓ Müqavilə sənədi (${cap.docNo}) bazaya yazıldı`);
+        return { ok: true, summary: { mode: 'emas_single_doc', docNo: cap.docNo, companyId: saved?.companyId || cmd.companyId }, dbStats: saved?.dbStats || null };
+      }
       if (lst?.ok && lst.hasMagus && lst.targets?.length) {
         const analyzed = await apiReq('POST', '/api/ext/analyze-emas', {
           companyId: cmd.companyId || null,
           activeTaxpayer: lst.activeTaxpayer || null,
           reportId: lst.reportId || '',
+          reportAttrs: lst.reportAttrs || {},
           pageTitle: lst.pageTitle || '',
           pageUrl: lst.pageUrl || '',
           counts: lst.counts || {},
@@ -1310,8 +1447,378 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     });
   }
 
+  async function syncReport(patch) {
+    return apiReq('POST', '/api/ext/sync-state', patch).catch(() => null);
+  }
+
+  async function pullSyncControl() {
+    const ctrl = await apiReq('GET', '/api/ext/sync-control').catch(() => null);
+    if (ctrl && typeof ctrl.desiredVisible === 'boolean' && ctrl.desiredVisible !== currentVisible) {
+      setVisible(ctrl.desiredVisible);
+    }
+    return ctrl;
+  }
+
+  async function sleepInterruptible(ms) {
+    const step = 450;
+    let left = ms;
+    while (left > 0 && !stopped) {
+      const ctrl = await pullSyncControl();
+      if (ctrl?.abort) return false;
+      const chunk = Math.min(step, left);
+      await new Promise((r) => setTimeout(r, chunk));
+      left -= chunk;
+    }
+    return !stopped;
+  }
+
+  async function loadAndWait(win, targetUrl, timeoutMs = 15000) {
+    if (!win || win.isDestroyed()) return false;
+    await new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(t);
+        win.webContents.removeListener('did-finish-load', done);
+        resolve();
+      };
+      const t = setTimeout(done, timeoutMs);
+      win.webContents.once('did-finish-load', done);
+      win.loadURL(targetUrl).catch(() => done());
+    });
+    return sleepInterruptible(900);
+  }
+
+  function buildProbeAndFillAsanScript(cred, portalKey, targetVoen, allowFill) {
+    return `((cfg) => {
+      const txt = String(document.body?.innerText || '').trim();
+      const vis = (el) => Boolean(el && el.offsetParent !== null && (el.getBoundingClientRect().width > 0 || el.getBoundingClientRect().height > 0));
+      const captchaEl = [...document.querySelectorAll('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="turnstile"], .g-recaptcha, [id*="captcha" i]:not([type="hidden"]), img[src*="captcha" i]')].find(vis);
+      if (captchaEl) return { state: 'captcha' };
+
+      const host = location.hostname.toLowerCase();
+      const isAuthHost = /mygovid\\.gov\\.az|digital\\.login\\.gov\\.az|asanlogin\\.my\\.gov\\.az|imza\\.e-social\\.gov\\.az/i.test(host);
+
+      if (!isAuthHost && cfg.portalKey === 'vergi' && host.includes('e-taxes.gov.az')) {
+        const jwt = localStorage.getItem('aztax-jwt') || '';
+        const onLoginPath = /\\/eportal\\/login/i.test(location.pathname);
+        if (jwt && !onLoginPath) {
+          if (/təmsil etdiyiniz|vergi ödəyicisini seç|profil seç/i.test(txt)) {
+            const voen = String(cfg.targetVoen || '').trim();
+            if (voen) {
+              const cand = [...document.querySelectorAll('button, a, tr, [role="option"], [role="button"], .card, li')]
+                .find((el) => vis(el) && String(el.innerText || '').includes(voen));
+              if (cand) { cand.click(); return { state: 'selecting_company' }; }
+            }
+            return { state: 'need_company_pick' };
+          }
+          return { state: 'authenticated' };
+        }
+      }
+
+      if (!isAuthHost && cfg.portalKey === 'emas' && (host.includes('e-social.gov.az') || host.includes('sosial.gov.az'))) {
+        if (typeof window.magus?.callApi === 'function' || document.querySelector('#documentListTable, .magus-sidebar, [class*="dashboard"]')) {
+          return { state: 'authenticated' };
+        }
+      }
+
+      if (!isAuthHost && cfg.portalKey === 'isb' && host.includes('isb.az')) {
+        const loginLink = [...document.querySelectorAll('a, button')].find((el) => vis(el) && /daxil ol|mygov|asan/i.test(el.innerText || '') && !/çıxış/i.test(el.innerText || ''));
+        if (!loginLink) return { state: 'authenticated' };
+        if (cfg.allowFill) { loginLink.click(); return { state: 'navigating_auth' }; }
+      }
+
+      // Check for waiting PIN1 4-digit code screen
+      const codeContextMatch = txt.match(/(?:yoxlama\\s*kodu|təsdiq\\s*kodu|verification\\s*code|təhlükəsizlik\\s*kodu)[\\s:\\-]*([0-9]{4})/i);
+      if (codeContextMatch) {
+        return { state: 'waiting_pin1', code: codeContextMatch[1] };
+      }
+
+      // If on login screen and ASAN İmza tab not yet open, click it cleanly
+      const findInputs = () => {
+        const inputs = [...document.querySelectorAll('input')].filter((el) => vis(el) && !['hidden', 'checkbox', 'radio', 'submit', 'button'].includes(el.type));
+        const labelOf = (el) => {
+          const id = el.id ? document.querySelector('label[for="' + CSS.escape(el.id) + '"]')?.innerText : '';
+          const wrap = el.closest('.form-group, .field, .ant-form-item, .el-form-item, .v-input, mat-form-field, div')?.innerText || '';
+          return [id, el.name, el.id, el.placeholder, el.getAttribute('aria-label'), el.getAttribute('formcontrolname'), wrap].filter(Boolean).join(' ');
+        };
+        const phoneInp = inputs.find((el) => /mobil|telefon|phone|tel|nömrə|nomre/i.test(labelOf(el)) || el.type === 'tel');
+        const uidInp = inputs.find((el) => el !== phoneInp && /user\\s*id|userid|istifadəçi\\s*id|asan\\s*id|fərdi\\s*id|şəxsi\\s*id|id/i.test(labelOf(el)));
+        return { inputs, phoneInp, uidInp, labelOf };
+      };
+
+      let { phoneInp, uidInp } = findInputs();
+      if (!phoneInp || !uidInp) {
+        const asanTab = [...document.querySelectorAll('button, a, [role="tab"], li, div.tab, span')]
+          .filter(vis)
+          .find((el) => /asan\\s*imza/i.test(String(el.innerText || '')) || el.querySelector('img[alt*="asan" i]'));
+        if (asanTab && cfg.allowFill) {
+          asanTab.click();
+          return { state: 'switched_asan_tab' };
+        }
+      }
+
+      ({ phoneInp, uidInp } = findInputs());
+      if (phoneInp && uidInp) {
+        if (!cfg.phone || !cfg.userId) return { state: 'missing_creds' };
+        const fillKey = cfg.phone + ':' + cfg.userId + ':' + location.href.slice(0, 60);
+        if (window.__pmAsanFilledKey === fillKey) {
+          const fallbackCode = (txt.match(/\\b\\d{4}\\b/g) || []).find((n) => !/^(202[0-9]|19[0-9]{2}|0\\d{3})$/.test(n)) || '';
+          return { state: 'waiting_pin1', code: fallbackCode };
+        }
+        if (!cfg.allowFill) return { state: 'needs_login' };
+
+        const rawDigits = String(cfg.phone).replace(/\\D/g, '');
+        const short9 = rawDigits.length >= 9 ? rawDigits.slice(-9) : rawDigits;
+        const maxLen = Number(phoneInp.getAttribute('maxlength') || 0);
+        const ph = String(phoneInp.placeholder || '');
+        const siblingTxt = String(phoneInp.parentElement?.innerText || '');
+        const wants9Only = (maxLen > 0 && maxLen <= 12) || siblingTxt.includes('+994') || /^\\(?5[015]|\\(?7[07]/.test(ph);
+        const phoneVal = wants9Only ? short9 : ('+994' + short9);
+
+        const setNativeVal = (el, val) => {
+          el.focus();
+          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+          if (setter) setter.call(el, val);
+          else el.value = val;
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+          el.dispatchEvent(new Event('blur', { bubbles: true }));
+        };
+        setNativeVal(phoneInp, phoneVal);
+        setNativeVal(uidInp, String(cfg.userId).trim());
+        window.__pmAsanFilledKey = fillKey;
+
+        const submitBtn = [...document.querySelectorAll('button, input[type="submit"], [role="button"]')]
+          .filter((el) => vis(el) && !el.disabled)
+          .find((el) => el.type === 'submit' || /daxil ol|giriş|irəli|təsdiq|login|continue/i.test(String(el.innerText || el.value || '')));
+        if (submitBtn) {
+          submitBtn.click();
+          return { state: 'submitted_asan' };
+        }
+      }
+      return { state: 'pending' };
+    })(${JSON.stringify({ phone: cred.phone, userId: cred.userId, portalKey, targetVoen, allowFill })})`;
+  }
+
+  async function ensurePortalAuthenticated(win, comp, portalKey, targetUrl) {
+    await syncReport({ status: 'running', portal: portalKey, steps: { auth: 'Yoxlanılır...' }, logLine: `${comp.name}: ${portalKey.toUpperCase()} portalına keçilir...` });
+    const okLoad = await loadAndWait(win, targetUrl, 16000);
+    if (!okLoad) return { ok: false, aborted: true };
+
+    const cred = { phone: comp.asanPhone || '', userId: comp.asanUserId || '' };
+    const startedAt = Date.now();
+    let lastPausedSeq = -1;
+    let filledOnce = false;
+
+    while (Date.now() - startedAt < 180000 && !stopped) {
+      const ctrl = await pullSyncControl();
+      if (ctrl?.abort) return { ok: false, aborted: true };
+
+      let res = null;
+      for (const f of win.webContents.mainFrame.framesInSubtree) {
+        try {
+          const r = await f.executeJavaScript(buildProbeAndFillAsanScript(cred, portalKey, comp.voen, !filledOnce));
+          if (r && r.state && r.state !== 'pending') { res = r; break; }
+        } catch (_) {}
+      }
+
+      if (res?.state === 'authenticated') {
+        await syncReport({ status: 'running', verificationCode: '', steps: { auth: '✓ Aktivdir' }, logLine: `${portalKey.toUpperCase()} sessiyası hazırdır.` });
+        return { ok: true };
+      }
+
+      if (res?.state === 'submitted_asan') {
+        filledOnce = true;
+        await syncReport({ status: 'running', steps: { auth: 'ASAN göndərildi...' }, logLine: `ASAN İmza göndərildi (${cred.phone} / İD: ${cred.userId}).` });
+      } else if (res?.state === 'waiting_pin1') {
+        await syncReport({
+          status: 'waiting_pin1',
+          portal: portalKey,
+          verificationCode: res.code || '',
+          steps: { auth: 'PIN1 gözlənilir...' },
+          message: `${comp.name}: Telefonunuzda ASAN İmza PIN1 təsdiqini verin${res.code ? ` (Kod: ${res.code})` : ''}.`,
+        });
+      } else if (res?.state === 'captcha' || res?.state === 'missing_creds' || res?.state === 'need_company_pick') {
+        const msg = res.state === 'captcha'
+          ? `${comp.name}: Portal CAPTCHA / əlavə təsdiq tələb edir — alt-fonda gözlənilir.`
+          : (res.state === 'missing_creds'
+            ? `${comp.name}: ASAN İmza nömrəsi və ya İD saxlanmayıb — «Pəncərəni göstər» ilə daxil olun.`
+            : `${comp.name}: Portalda VÖEN (${comp.voen}) seçimi tələb olunur — «Pəncərəni göstər» ilə seçin.`);
+        await syncReport({
+          status: 'paused_verify',
+          portal: portalKey,
+          steps: { auth: '⚠ Təsdiq gözləyir' },
+          message: msg,
+          logLine: msg,
+        });
+        const curSeq = ctrl?.resumeSeq || 0;
+        if (lastPausedSeq === -1) lastPausedSeq = curSeq;
+        while (!stopped) {
+          const c2 = await pullSyncControl();
+          if (c2?.abort) return { ok: false, aborted: true };
+          if ((c2?.resumeSeq || 0) > lastPausedSeq) {
+            lastPausedSeq = c2.resumeSeq;
+            filledOnce = false;
+            break;
+          }
+          // Also auto-resume if user already logged in inside shown window!
+          let chk = null;
+          try { chk = await win.webContents.executeJavaScript(buildProbeAndFillAsanScript(cred, portalKey, comp.voen, false)); } catch (_) {}
+          if (chk?.state === 'authenticated') {
+            await syncReport({ status: 'running', verificationCode: '', steps: { auth: '✓ Aktivdir' } });
+            return { ok: true };
+          }
+          if (!(await sleepInterruptible(1200))) return { ok: false, aborted: true };
+        }
+      }
+
+      if (!(await sleepInterruptible(1300))) return { ok: false, aborted: true };
+    }
+    return { ok: false, error: `${portalKey.toUpperCase()} giriş vaxtı bitdi (PIN1 təsdiqlənmədi).` };
+  }
+
+  async function runAutoSyncCompanies(cmd) {
+    const compData = await apiReq('GET', '/api/companies').catch(() => null);
+    const allComps = compData?.companies || [];
+    const targetIds = Array.isArray(cmd.companyIds) && cmd.companyIds.length ? cmd.companyIds.map(Number) : [];
+    const queue = targetIds.length ? targetIds.map((id) => allComps.find((c) => c.id === id)).filter(Boolean) : allComps;
+    if (!queue.length) {
+      await syncReport({ status: 'error', message: 'Yeniləmək üçün şirkət bazası tapılmadı.' });
+      return;
+    }
+    const flowsResp = await apiReq('GET', '/api/flows').catch(() => null);
+    const activeFlows = (flowsResp?.flows || []).filter((f) => f.is_active);
+    const initShow = Boolean(cmd.showWindow);
+
+    for (const comp of queue) {
+      const ctrl0 = await pullSyncControl();
+      if (ctrl0?.abort || stopped) {
+        await syncReport({ status: 'stopped', message: 'Yeniləmə dayandırıldı.' });
+        return;
+      }
+
+      const part = partitionForSessionKey(comp.sessionKey);
+      const wantShow = ctrl0 ? Boolean(ctrl0.desiredVisible) : initShow;
+      const portals = comp.syncPortals || { vergi: true, emas: true, isb: false };
+
+      await syncReport({
+        status: 'running',
+        companyId: comp.id,
+        companyName: comp.name,
+        voen: comp.voen,
+        verificationCode: '',
+        steps: { auth: 'Hazırlanır', vergi: portals.vergi ? 'Növbədə' : 'Seçilməyib', emas: portals.emas ? 'Növbədə' : 'Seçilməyib', isb: portals.isb ? 'Növbədə' : 'Seçilməyib' },
+        message: `${comp.name} yenilənir...`,
+        logLine: `Başladıldı: ${comp.name} (${comp.voen})`,
+      });
+
+      const win = openPortal(PORTAL_URLS.vergi, { show: wantShow, partition: part, forceReload: false });
+      const compNotes = [];
+
+      // 1. VERGI
+      if (portals.vergi) {
+        const authRes = await ensurePortalAuthenticated(win, comp, 'vergi', PORTAL_URLS.vergi);
+        if (authRes.aborted) { await syncReport({ status: 'stopped' }); return; }
+        if (authRes.ok) {
+          await syncReport({ portal: 'vergi', steps: { vergi: 'Qaimələr oxunur...' }, logLine: 'Vergi qaimələri yoxlanılır...' });
+          const invRes = await runAnalyzeInvoices({ companyId: comp.id, portal: 'vergi', docType: 'both' }, true).catch((e) => ({ ok: false, error: e.message }));
+          const vMsg = invRes?.dbStats
+            ? `+${invRes.dbStats.new_count} yeni, ${invRes.dbStats.updated_count} yenilənən`
+            : (invRes?.upToDate ? 'aktual' : (invRes?.error || 'xəta'));
+          // Run any saved custom Vergi table flows (e.g. vergi_evezlesen, edv_depozit)
+          const extraFlows = activeFlows.filter((f) => f.portal === 'vergi' && !['gelen_qaime', 'geden_qaime'].includes(f.doc_type));
+          for (const fl of extraFlows) {
+            let st = {};
+            try { st = JSON.parse(fl.steps_json || '{}'); } catch (_) {}
+            if (st.url && st.selector) {
+              await syncReport({ steps: { vergi: `${fl.title || fl.doc_type}...` } });
+              await loadAndWait(win, st.url, 14000);
+              await sleepInterruptible(1600);
+              await runExtract({ companyId: comp.id, portal: 'vergi', docType: fl.doc_type, frameIndex: Number(st.frameIndex || 0), selector: st.selector, saveToDb: true }).catch(() => {});
+            }
+          }
+          await syncReport({ steps: { vergi: `✓ ${vMsg}` }, logLine: `Vergi: ${vMsg}` });
+          compNotes.push(`Vergi: ${vMsg}`);
+        } else {
+          await syncReport({ steps: { vergi: `⚠ ${authRes.error || 'Giriş alınmadı'}` }, logLine: `Vergi xətası: ${authRes.error}` });
+          compNotes.push('Vergi: xəta');
+        }
+      }
+
+      // 2. EMAS
+      if (portals.emas) {
+        const ctrlE = await pullSyncControl();
+        if (ctrlE?.abort) { await syncReport({ status: 'stopped' }); return; }
+        const emasFlow = activeFlows.find((f) => f.portal === 'emas');
+        let emasSteps = {};
+        try { emasSteps = JSON.parse(emasFlow?.steps_json || '{}'); } catch (_) {}
+        const emasUrl = emasSteps.url || PORTAL_URLS.emas;
+        const authRes = await ensurePortalAuthenticated(win, comp, 'emas', emasUrl);
+        if (authRes.aborted) { await syncReport({ status: 'stopped' }); return; }
+        if (authRes.ok) {
+          await syncReport({ portal: 'emas', steps: { emas: 'Müqavilələr oxunur...' }, logLine: 'ƏMAS müqavilələri yoxlanılır...' });
+          const emRes = await runAnalyzeInvoices({
+            companyId: comp.id,
+            portal: 'emas',
+            docType: 'emas_auto',
+            reportId: emasSteps.reportId || '',
+            attributes: emasSteps.attributes || {},
+          }, true).catch((e) => ({ ok: false, error: e.message }));
+          const eMsg = emRes?.dbStats
+            ? `+${emRes.dbStats.new_count} yeni, ${emRes.dbStats.updated_count} yenilənən`
+            : (emRes?.upToDate ? 'aktual' : (emRes?.ok ? 'oxundu' : 'yol seçilməyib'));
+          await syncReport({ steps: { emas: emRes?.ok ? `✓ ${eMsg}` : `⚠ ${eMsg}` }, logLine: `ƏMAS: ${eMsg}` });
+          compNotes.push(`ƏMAS: ${eMsg}`);
+        } else {
+          await syncReport({ steps: { emas: `⚠ ${authRes.error || 'Giriş alınmadı'}` }, logLine: `ƏMAS xətası: ${authRes.error}` });
+          compNotes.push('ƏMAS: xəta');
+        }
+      }
+
+      // 3. ISB
+      if (portals.isb) {
+        const isbFlows = activeFlows.filter((f) => f.portal === 'isb');
+        let isbSteps = {};
+        try { isbSteps = JSON.parse(isbFlows[0]?.steps_json || '{}'); } catch (_) {}
+        const isbUrl = isbSteps.url || PORTAL_URLS.isb;
+        const authRes = await ensurePortalAuthenticated(win, comp, 'isb', isbUrl);
+        if (authRes.aborted) { await syncReport({ status: 'stopped' }); return; }
+        if (authRes.ok) {
+          let ran = 0;
+          for (const fl of isbFlows) {
+            let st = {};
+            try { st = JSON.parse(fl.steps_json || '{}'); } catch (_) {}
+            if (st.selector) {
+              if (st.url) { await loadAndWait(win, st.url, 14000); await sleepInterruptible(1400); }
+              await runExtract({ companyId: comp.id, portal: 'isb', docType: fl.doc_type, frameIndex: Number(st.frameIndex || 0), selector: st.selector, saveToDb: true }).catch(() => {});
+              ran++;
+            }
+          }
+          const iMsg = ran ? `${ran} cədvəl yeniləndi` : 'yol yoxdur';
+          await syncReport({ steps: { isb: ran ? `✓ ${iMsg}` : `⚠ ${iMsg}` }, logLine: `İSB: ${iMsg}` });
+          compNotes.push(`İSB: ${iMsg}`);
+        } else {
+          await syncReport({ steps: { isb: '⚠ Giriş alınmadı' }, logLine: `İSB xətası: ${authRes.error}` });
+          compNotes.push('İSB: xəta');
+        }
+      }
+
+      await syncReport({ companyDone: { id: comp.id, summary: compNotes.join(' · ') || 'Yoxlandı' } });
+    }
+
+    await syncReport({
+      status: 'done',
+      verificationCode: '',
+      message: `Tamamlandı (${queue.length} baza yeniləndi) ✓`,
+      logLine: `Bütün seçilmiş bazalar tamamlandı (${queue.length}).`,
+    });
+  }
+
   async function runCommand(cmd) {
     if (!cmd) return;
+    if (cmd.action === 'auto_sync_companies') return runAutoSyncCompanies(cmd);
     if (cmd.action === 'analyze_invoices') return runAnalyzeInvoices(cmd, false);
     if (cmd.action === 'fetch_selected_invoices') {
       const win = await getPortalTabOrOpen(true);
@@ -1364,11 +1871,12 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     }
   }
 
-  async function clearSession() {
-    const pSession = session.fromPartition(PARTITION);
+  async function clearSession(sessionKey = null) {
+    const targetPart = sessionKey ? partitionForSessionKey(sessionKey) : currentPartition;
+    const pSession = session.fromPartition(targetPart);
     await pSession.clearStorageData();
     await pSession.clearCache();
-    if (portalWin && !portalWin.isDestroyed()) {
+    if (portalWin && !portalWin.isDestroyed() && targetPart === currentPartition) {
       portalWin.reload();
     }
     return { ok: true };
@@ -1394,13 +1902,15 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       try { return await runAnalyzeInvoices({ docType: 'both', singleIfOpen: false }, true); }
       finally { cmdBusy = false; }
     });
-    ipcMain.handle('pm-desktop:open-portal', (_e, url) => {
-      openPortal(url);
+    ipcMain.handle('pm-desktop:open-portal', (_e, url, opts) => {
+      openPortal(url, opts || {});
       return { ok: true };
     });
-    ipcMain.handle('pm-desktop:clear-portal-session', async () => clearSession());
+    ipcMain.handle('pm-desktop:set-portal-visible', (_e, visible) => setVisible(Boolean(visible)));
+    ipcMain.handle('pm-desktop:clear-portal-session', async (_e, sessionKey) => clearSession(sessionKey));
     ipcMain.handle('pm-desktop:get-portal-status', () => ({
       open: Boolean(portalWin && !portalWin.isDestroyed()),
+      visible: currentVisible && Boolean(portalWin && !portalWin.isDestroyed()),
       url: portalWin && !portalWin.isDestroyed() ? portalWin.webContents.getURL() : '',
     }));
   }
@@ -1415,10 +1925,12 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     registerHandlers,
     startBridgeLoop,
     openPortal,
+    setVisible,
     clearSession,
     stop,
     getStatus: () => ({
       open: Boolean(portalWin && !portalWin.isDestroyed()),
+      visible: currentVisible && Boolean(portalWin && !portalWin.isDestroyed()),
       url: portalWin && !portalWin.isDestroyed() ? portalWin.webContents.getURL() : '',
     }),
     baseUrl,

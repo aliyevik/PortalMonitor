@@ -70,9 +70,9 @@ async function api(url, opts = {}) {
 }
 
 const TAB_TITLES = {
-  pilot: 'Qaimə Yükləmə',
+  companies: 'Bazalar & Avto-Yeniləmə',
+  pilot: 'Əl ilə Oxuma & Yol Öyrət',
   dashboard: 'Dashboard',
-  companies: 'Şirkətlər',
   docs: 'Toplanmış Məlumatlar',
   flows: 'Öyrədilmiş Yollar',
   backups: 'Backup & Baza',
@@ -85,6 +85,8 @@ let storageMeta = { dataRoot: '', companiesDir: '' };
 let appInfoMeta = null;
 let extConnected = false;
 let lastExtSeq = 0;
+let lastInspectUrl = '';
+let lastBgSyncStatus = 'idle';
 let currentPlan = null;
 let currentModalInvoice = null;
 
@@ -293,6 +295,46 @@ function buildPrintableInvoiceHtml(doc, pld, pdfMode = false) {
 </html>`;
 }
 
+const EMAS_FIELD_LABELS = {
+  workPositionText: 'Vəzifənin adı',
+  monthlySalary: 'Aylıq əmək haqqı',
+  rewardAmount: 'Mükafat məbləği',
+  salaryPaymentDay: 'Əməkhaqqı ödənilmə günü',
+  wagePaymentDay: 'Əməkhaqqı ödənilmə günü',
+  badCondAddPayment: 'Əlverişsiz iş şəraiti əlavəsi',
+  trialDuration: 'Sınaq müddəti',
+  contractDuration: 'Müqavilə müddəti',
+  staffNumber: 'Ştat vahidi',
+  economicActivityName: 'İqtisadi fəaliyyət sahəsi',
+  workPlaceAddress: 'İş yerinin faktiki ünvanı',
+  workPlacePhone: 'İş yerinin telefonu',
+  mainContractBeginDate: 'Əsas müqavilə başlama tarixi',
+  beginDate: 'Müqavilənin bağlanma tarixi',
+  empJobStartDate: 'İşçinin işə başlama tarixi',
+  endDate: 'Müqavilənin bitmə tarixi',
+  vacGenDur: 'Ümumi məzuniyyət günü',
+  vacAddDurOne: 'Əlavə məzuniyət günü',
+};
+
+function sanitizeCapturedHtml(rawHtml) {
+  const s = String(rawHtml || '').trim();
+  if (!s) return '';
+  try {
+    const doc = new DOMParser().parseFromString(s, 'text/html');
+    doc.querySelectorAll('script, style, link, iframe, object, embed, meta').forEach((el) => el.remove());
+    doc.querySelectorAll('*').forEach((el) => {
+      for (const attr of [...el.attributes]) {
+        if (/^on/i.test(attr.name) || (/^(href|src)$/i.test(attr.name) && /^javascript:/i.test(attr.value.trim()))) {
+          el.removeAttribute(attr.name);
+        }
+      }
+    });
+    return doc.body ? doc.body.innerHTML : '';
+  } catch (_) {
+    return esc(s);
+  }
+}
+
 function getEmasViewFields(doc, pld) {
   const rd = pld.editForm || {};
   const contEnt = rd.EmasContractsEnt?.[0] || {};
@@ -337,28 +379,72 @@ function getEmasViewFields(doc, pld) {
     foodSupplements: contTxt.foodSupplements || '',
     protectionTools: contTxt.protectionTools || '',
     vacSpecific: contTxt.vacSpecificMeasures || '',
+    workplaceSector: lk.workplaceSector || '',
+    employmentClassification: lk.employmentClassification || contDet.employmentClassName || '',
+    economicActivity: lk.economicActivity || contDet.economicActivityName || contEnt.economicActivityName || '',
+    contractTemplateType: lk.contractTemplateType || '',
+    personelCategory: lk.personelCategory || '',
+    rewardAmount: contDet.rewardAmount ?? contTxt.rewardAmount ?? '',
+    wagePayDay: contDet.wagePaymentDay || contDet.salaryPaymentDay || contTxt.salaryPaymentDay || '',
+    badCondPay: contDet.badCondAddPayment ?? '',
+    trialDur: contDet.trialDuration ? `${contDet.trialDuration} ${lk.trialDurationCycle || ''}`.trim() : '',
     termDate: pld.contractInfo?.editTermDate || pickS(/xitam tarixi/i),
     termReason: pld.contractInfo?.terminateReason
       ? [pld.contractInfo.terminateReason.item, pld.contractInfo.terminateReason.subItem, pld.contractInfo.terminateReason.value].filter(Boolean).join(' · ')
       : '',
     edList: Array.isArray(rd.EmasEducationInfosEnt) ? rd.EmasEducationInfosEnt : [],
     addItems: Array.isArray(rd.EmasContractAdditionalItemsEnt) ? rd.EmasContractAdditionalItemsEnt : [],
+    docHtml: pld.docHtml || '',
+    docText: pld.docText || '',
+    attachments: Array.isArray(pld.attachments) ? pld.attachments : [],
     rawEditForm: rd,
+    docMain: pld.docMain || null,
+    contractInfo: pld.contractInfo || null,
     summary: sum,
   };
 }
 
 function extractEmasTermPairs(rawEditForm) {
-  if (!rawEditForm || rawEditForm.EmasContractsEnt) return [];
-  return Object.entries(rawEditForm).flatMap(([k, v]) => {
-    if (v == null || v === '') return [];
-    if (typeof v !== 'object') return [[k, String(v)]];
+  if (!rawEditForm || typeof rawEditForm !== 'object') return [];
+  const skipEnt = new Set(['EmasEducationInfosEnt', 'EmasContractAdditionalItemsEnt']);
+  const pairs = [];
+  for (const [k, v] of Object.entries(rawEditForm)) {
+    if (v == null || v === '' || skipEnt.has(k)) continue;
+    if (typeof v !== 'object') {
+      pairs.push([EMAS_FIELD_LABELS[k] || k, String(v)]);
+      continue;
+    }
     const first = Array.isArray(v) ? v[0] : v;
-    if (!first || typeof first !== 'object') return [];
-    return Object.entries(first)
-      .filter(([, sv]) => sv != null && typeof sv !== 'object' && String(sv).trim() !== '')
-      .map(([sk, sv]) => [`${k}.${sk}`, String(sv)]);
-  });
+    if (!first || typeof first !== 'object') continue;
+    for (const [sk, sv] of Object.entries(first)) {
+      if (sv == null || typeof sv === 'object' || String(sv).trim() === '') continue;
+      if (/^(oid|entity|docOid|contractId|status|createDate|updateDate|insertUser|updateUser|isDeleted)$/i.test(sk)) continue;
+      pairs.push([EMAS_FIELD_LABELS[sk] || `${k}.${sk}`, String(sv)]);
+    }
+  }
+  return pairs;
+}
+
+function buildEmasContractSheetHtml(doc, pld, f) {
+  if (f.docHtml) {
+    return `<div class="emas-doc-sheet">${sanitizeCapturedHtml(f.docHtml)}</div>`;
+  }
+  const titleAz = DOC_LABELS[doc.doc_type] || 'Əmək müqaviləsi';
+  return `<div class="emas-doc-sheet">
+    <div style="text-align:center; border-bottom:1.5px solid #0B2E59; padding-bottom:8px; margin-bottom:12px;">
+      <div style="font-weight:700; font-size:15px; color:#0B2E59;">${esc(doc.doc_no || '')} — ${esc(titleAz)}</div>
+      <div style="font-size:12px; color:#4A5A6E;">Tarix: ${esc(fmtAzDate(doc.doc_date))} · Status: ${esc(fmtStatus(doc.status))}</div>
+    </div>
+    <p><strong>1. Tərəflər:</strong> İşəgötürən <strong>${esc(f.employer || '—')}</strong>${f.employerTin ? ` (VÖEN: <code>${esc(f.employerTin)}</code>)` : ''} və İşçi <strong>${esc(f.fullName || '—')}</strong>${f.pin ? ` (FİN: <code>${esc(f.pin)}</code>)` : ''}${f.docNum ? ` (Vəsiqə: ${esc(f.docNum)})` : ''} arasında bağlanmış əmək sənədi.</p>
+    <p><strong>2. Vəzifə və İş Şəraiti:</strong> Vəzifə — <strong>${esc(f.position || '—')}</strong>${f.dept ? ` (${esc(f.dept)})` : ''}; İş yeri — ${esc(f.workplaceType || 'Əsas')}${f.workConditions ? `; Əmək şəraiti — ${esc(f.workConditions)}` : ''}${f.workMode ? `; İş rejimi — ${esc(f.workMode)}` : ''}${f.employmentClassification ? `; Məşğulluq təsnifatı — ${esc(f.employmentClassification)}` : ''}.</p>
+    <p><strong>3. Müqavilə Müddəti və Tarixlər:</strong> Növü — ${esc(f.periodType || '—')}; Bağlanma tarixi — ${esc(f.beginDate || fmtAzDate(doc.doc_date))}; İşə başlama — ${esc(f.empStartDate || '—')}${f.endDate ? `; Bitmə — ${esc(f.endDate)}` : ''}${f.trialDur ? `; Sınaq müddəti — ${esc(f.trialDur)}` : ''}.</p>
+    <p><strong>4. Əmək Haqqı və Mükafat:</strong> Aylıq əmək haqqı — <strong>${esc(f.salary ? `${f.salary} ${f.currency}` : '—')}</strong>${f.rewardAmount !== '' ? `; Mükafat — ${esc(f.rewardAmount)} manat` : ''}${f.badCondPay !== '' ? `; Əlavə ödəniş — ${esc(f.badCondPay)} manat` : ''}${f.wagePayDay ? `; Ödənilmə günü — ayın ${esc(f.wagePayDay)}-i` : ''}${f.paymentOtherCond ? `; Digər ödəniş şərtləri: ${esc(f.paymentOtherCond)}` : ''}.</p>
+    ${f.labourFunction ? `<p><strong>5. Əmək funksiyası:</strong> ${esc(f.labourFunction)}</p>` : ''}
+    ${(f.vacGen || f.vacAdd || f.vacSpecific) ? `<p><strong>6. Məzuniyyət və Təminatlar:</strong> Ümumi məzuniyyət — ${esc(f.vacGen || '—')} gün${f.vacAdd ? `, əlavə — ${esc(f.vacAdd)} gün` : ''}${f.vacSpecific ? `; Tədbirlər: ${esc(f.vacSpecific)}` : ''}${f.foodSupplements ? `; Qida əlavələri: ${esc(f.foodSupplements)}` : ''}${f.protectionTools ? `; Mühafizə vasitələri: ${esc(f.protectionTools)}` : ''}.</p>` : ''}
+    ${f.addItems.length ? `<div><strong>7. Əlavə Maddələr:</strong><ul>${f.addItems.map((a) => `<li><strong>${esc(a.item || '')}:</strong> ${esc(a.value || '')}</li>`).join('')}</ul></div>` : ''}
+    ${f.termDate || f.termReason ? `<p style="color:#9a3412;"><strong>Xitam Məlumatı:</strong> Tarix — ${esc(f.termDate || '—')}; Əsas — ${esc(f.termReason || '—')}</p>` : ''}
+    <div class="notice" style="margin-top:10px; margin-bottom:0; font-size:12px;">Bu mətn bazaya yığılmış ƏMAS məlumatları əsasında tərtib olunub. Portalda sənədin birbaşa «Sənəd» tabını açıb «Yenilərini Yüklə» etdikdə orijinal HTML görünüşü də saxlanılır.</div>
+  </div>`;
 }
 
 const SKIP_GENERIC_KEYS = new Set([
@@ -686,11 +772,12 @@ function triggerHtmlPrint(html, titleSlug = 'portalmonitor_cap') {
 function buildPrintableEmasHtml(doc, pld, pdfMode = false) {
   const f = getEmasViewFields(doc, pld);
   const titleAz = DOC_LABELS[doc.doc_type] || 'ƏMAS Sənədi';
-  const row = (lbl, val) => val ? `<tr><th style="width:36%;background:#F4F8FD;">${esc(lbl)}</th><td>${esc(val)}</td></tr>` : '';
+  const row = (lbl, val) => (val !== '' && val != null) ? `<tr><th style="width:36%;background:#F4F8FD;">${esc(lbl)}</th><td>${esc(val)}</td></tr>` : '';
   const termEntries = extractEmasTermPairs(f.rawEditForm);
   const termHtml = termEntries.length
-    ? `<h3>Xitam Əmri Detalları</h3><table><tbody>${termEntries.map(([k, v]) => row(k, v)).join('')}</tbody></table>`
+    ? `<h3>Müqavilə / Sənədin Digər Bəndləri</h3><table><tbody>${termEntries.map(([k, v]) => row(k, v)).join('')}</tbody></table>`
     : '';
+  const docBodyHtml = buildEmasContractSheetHtml(doc, pld, f);
   const edHtml = f.edList.length
     ? `<h3>Təhsil Məlumatları</h3><table><thead><tr><th>Təhsil müəssisəsi</th><th>İxtisas</th><th>Diplom</th></tr></thead><tbody>${f.edList.map((e) => `<tr><td>${esc(e.university || '')}</td><td>${esc(e.qualification || '')}</td><td>${esc([e.diplomaSeries, e.diplomaNumber, e.diplomaOrderDate].filter(Boolean).join(' · '))}</td></tr>`).join('')}</tbody></table>`
     : '';
@@ -723,6 +810,8 @@ function buildPrintableEmasHtml(doc, pld, pdfMode = false) {
   </div>
   <h1>${esc(titleAz)} · ${esc(doc.doc_no || '')}</h1>
   <div style="color:#4A5A6E; margin:4px 0 12px;">Tarix: ${esc(fmtAzDate(doc.doc_date))} · Status: <strong>${esc(fmtStatus(doc.status))}</strong></div>
+  <h3>Sənəd (Müqavilə Mətni)</h3>
+  ${docBodyHtml}
   <h3>İşçi Haqqında</h3>
   <table><tbody>
     ${row('Tam adı', f.fullName)}${row('FİN', f.pin)}${row('Şəxsiyyət vəsiqəsi', f.docNum)}${row('Doğum tarixi', f.birthDate)}${row('Vətəndaşlıq', f.citizenship)}${row('SSN', f.ssn)}${row('Ünvan', f.address)}${row('Təhsil səviyyəsi', f.educationLabel)}
@@ -1081,7 +1170,7 @@ async function loadCompanies() {
     if ($('#kpiBackupCount')) $('#kpiBackupCount').textContent = String(curComp.backupCount || 0);
   }
 
-  let html = '<table><thead><tr><th>Şirkət / VÖEN</th><th>Müstəqil Baza Papkası</th><th>Sənədlər</th><th>Həcm / Backup</th><th>Əməliyyat</th></tr></thead><tbody>';
+  let html = '';
   companies.forEach((c) => {
     const isAct = c.id === activeCompanyId;
     const kb = ((c.dbSizeBytes || 0) / 1024).toFixed(0);
@@ -1089,25 +1178,57 @@ async function loadCompanies() {
     if (c.byPortal?.vergi) breakdown.push(`Vergi: ${c.byPortal.vergi}`);
     if (c.byPortal?.emas) breakdown.push(`ƏMAS: ${c.byPortal.emas}`);
     if (c.byPortal?.isb) breakdown.push(`İSB: ${c.byPortal.isb}`);
-    html += `<tr>
-      <td>
-        <strong>${esc(c.name)}</strong> ${isAct ? '<span class="pill" style="background:#E5F4EA;color:#1E7B3C;border-color:#9ED4AF;padding:2px 7px;font-size:11px;">Aktiv</span>' : ''}
-        <div style="font-size:12px;color:var(--muted);">VÖEN: <code>${esc(c.voen)}</code></div>
-      </td>
-      <td style="font-size:12px;word-break:break-all;"><code>${esc(c.db_dir)}</code></td>
-      <td>
-        <strong>${c.docCount || 0}</strong> sənəd
-        ${breakdown.length ? `<div style="font-size:11.5px;color:var(--muted);">${esc(breakdown.join(' · '))}</div>` : ''}
-      </td>
-      <td style="font-size:12px;">${kb} KB · ${c.backupCount || 0} backup</td>
-      <td style="white-space:nowrap;">
-        <button class="btn primary sm" data-switch-comp="${c.id}" ${isAct ? 'disabled' : ''}>${isAct ? 'Seçilib' : 'Keçid et'}</button>
-        <button class="btn sm" data-open-folder="${c.id}">Papkanı Aç</button>
-        <button class="btn warn sm" data-del-comp="${c.id}">Bazanı sil</button>
-      </td>
-    </tr>`;
+    const sp = c.syncPortals || { vergi: true, emas: true, isb: false };
+    const syncInfo = c.lastSyncSummary
+      ? `<span style="color:#16a34a;">✓ ${esc(c.lastSyncSummary)}</span>${c.lastSyncAt ? ` (${esc(fmtAzDate(c.lastSyncAt))})` : ''}`
+      : '<span style="color:var(--muted);">Hələ avto-yenilənməyib</span>';
+    html += `<div class="comp-v3-card ${isAct ? 'active-card' : ''}" data-comp-card="${c.id}">
+      <div class="comp-v3-head">
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <strong style="font-size:14.5px;">${esc(c.name)}</strong>
+            ${isAct ? '<span class="pill" style="background:#E5F4EA;color:#1E7B3C;border-color:#9ED4AF;padding:2px 7px;font-size:11px;">Aktiv</span>' : ''}
+            <span class="pill" style="font-size:11px;">VÖEN/FİN: <code>${esc(c.voen)}</code></span>
+          </div>
+          <div style="font-size:12px;color:var(--muted);margin-top:4px;">
+            <strong>${c.docCount || 0}</strong> sənəd${breakdown.length ? ` (${esc(breakdown.join(' · '))})` : ''} · ${kb} KB · ${c.backupCount || 0} backup
+          </div>
+          <div style="font-size:11.5px;margin-top:2px;">Son yeniləmə: ${syncInfo}</div>
+        </div>
+        <div class="row" style="gap:6px;align-items:center;">
+          <button class="btn ok sm" data-sync-comp="${c.id}" type="button" title="Bu bazanı alt-fonda yenilə">↻ Yenilə</button>
+          <button class="btn primary sm" data-switch-comp="${c.id}" ${isAct ? 'disabled' : ''}>${isAct ? 'Seçilib' : 'Keçid et'}</button>
+        </div>
+      </div>
+
+      <div class="comp-v3-fields">
+        <div class="field" style="gap:3px;">
+          <label style="font-size:11.5px;">ASAN İmza Mobil</label>
+          <input type="text" data-asan-phone="${c.id}" value="${esc(c.asanPhone || '')}" placeholder="+99450..." style="padding:5px 8px;font-size:12.5px;" />
+        </div>
+        <div class="field" style="gap:3px;">
+          <label style="font-size:11.5px;">ASAN İstifadəçi İD</label>
+          <div style="display:flex;gap:4px;">
+            <input type="password" data-asan-uid="${c.id}" value="${esc(c.asanUserId || '')}" placeholder="123456" style="padding:5px 8px;font-size:12.5px;flex:1;min-width:85px;" />
+            <button class="btn sm" data-toggle-uid="${c.id}" type="button" title="Göstər / Gizlət">👁️</button>
+          </div>
+        </div>
+        <div class="field" style="gap:3px;">
+          <label style="font-size:11.5px;">Avto-Yeniləmə Portalları</label>
+          <div class="row" style="gap:8px;padding:4px 0;font-size:12px;">
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" data-sync-portal="${c.id}:vergi" ${sp.vergi ? 'checked' : ''} /> Vergi</label>
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" data-sync-portal="${c.id}:emas" ${sp.emas ? 'checked' : ''} /> ƏMAS</label>
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" data-sync-portal="${c.id}:isb" ${sp.isb ? 'checked' : ''} /> İSB</label>
+          </div>
+        </div>
+        <div class="row" style="gap:5px;justify-content:flex-end;">
+          <button class="btn sm" data-save-creds="${c.id}" type="button" title="ASAN məlumatlarını şifrəli saxla">💾 Saxla</button>
+          <button class="btn sm" data-open-folder="${c.id}" type="button">📁 Papka</button>
+          <button class="btn warn sm" data-del-comp="${c.id}" type="button">🗑</button>
+        </div>
+      </div>
+    </div>`;
   });
-  html += '</tbody></table>';
   $('#companiesWrap').innerHTML = html;
 }
 
@@ -1636,6 +1757,72 @@ async function loadBackups() {
   $('#backupsWrap').innerHTML = html;
 }
 
+function renderBgSyncState(bg) {
+  if (!bg) return;
+  const badge = $('#bgSyncBadge');
+  const statusLabels = {
+    idle: 'Hazır',
+    running: 'Alt-fonda işləyir...',
+    waiting_pin1: 'PIN1 Gözlənilir',
+    paused_verify: 'Təsdiq Gözləyir',
+    done: 'Tamamlandı ✓',
+    stopped: 'Dayandırıldı',
+    error: 'Xəta',
+  };
+  if (badge) {
+    badge.textContent = statusLabels[bg.status] || bg.status || 'Hazır';
+    badge.style.background = bg.status === 'done' ? '#E5F4EA' : (bg.status === 'paused_verify' || bg.status === 'waiting_pin1' ? '#FFF8E6' : '');
+  }
+  const active = ['running', 'waiting_pin1', 'paused_verify'].includes(bg.status);
+  $('#btnStopBgSync')?.classList.toggle('hidden', !active);
+  $('#bgSyncActiveInfo')?.classList.toggle('hidden', !bg.companyName);
+  if ($('#bgSyncCompName')) $('#bgSyncCompName').textContent = bg.companyName || '';
+  if ($('#bgSyncStatusMsg')) $('#bgSyncStatusMsg').textContent = bg.message ? `· ${bg.message}` : '';
+
+  const pinBox = $('#bgSyncPinBox');
+  if (pinBox) {
+    const showPin = bg.status === 'waiting_pin1';
+    pinBox.classList.toggle('hidden', !showPin);
+    if (showPin) {
+      if ($('#bgSyncPinCode')) {
+        $('#bgSyncPinCode').textContent = bg.verificationCode ? `Kod: ${bg.verificationCode}` : 'PIN1 tələb olunur';
+      }
+      if ($('#bgSyncPinMsg')) $('#bgSyncPinMsg').textContent = bg.message || 'Telefonunuza gələn ASAN İmza sorğusunu təsdiqləyin.';
+    }
+  }
+
+  const pauseBox = $('#bgSyncPausedBox');
+  if (pauseBox) {
+    const showPause = bg.status === 'paused_verify';
+    pauseBox.classList.toggle('hidden', !showPause);
+    if (showPause && $('#bgSyncPausedMsg')) {
+      $('#bgSyncPausedMsg').textContent = bg.message || 'Portal əlavə təsdiq tələb edir — alt-fonda gözlənilir.';
+    }
+  }
+
+  if (bg.steps) {
+    if ($('#bgStepAuth')) $('#bgStepAuth').textContent = bg.steps.auth || '—';
+    if ($('#bgStepVergi')) $('#bgStepVergi').textContent = bg.steps.vergi || '—';
+    if ($('#bgStepEmas')) $('#bgStepEmas').textContent = bg.steps.emas || '—';
+    if ($('#bgStepIsb')) $('#bgStepIsb').textContent = bg.steps.isb || '—';
+  }
+  const togBtn = $('#btnToggleBgWindowInline');
+  if (togBtn) togBtn.textContent = bg.windowVisible ? '🙈 Pəncərəni Gizlət' : '👁️ Pəncərəni Göstər';
+  if ($('#bgSyncLogs') && Array.isArray(bg.logs) && bg.logs.length) {
+    $('#bgSyncLogs').innerHTML = bg.logs.map((l) => `<div>${esc(l)}</div>`).join('');
+  }
+  if (lastBgSyncStatus !== bg.status) {
+    const prev = lastBgSyncStatus;
+    lastBgSyncStatus = bg.status;
+    if (bg.status === 'done' && ['running', 'waiting_pin1', 'paused_verify'].includes(prev)) {
+      loadCompanies();
+      loadDashboard();
+      loadDocuments();
+      loadBackups();
+    }
+  }
+}
+
 async function pollRpaStatus() {
   try {
     const [rpaRes, extRes] = await Promise.all([api('/api/rpa/status'), api('/api/ext/state')]);
@@ -1670,6 +1857,7 @@ async function pollRpaStatus() {
 
     const logs = extRes.logs?.length ? extRes.logs : status.logs;
     $('#rpaLogs').innerHTML = logs.length ? logs.map((l) => `<div>${esc(l)}</div>`).join('') : 'Hələ əməliyyat yoxdur.';
+    if (extRes.bgSync) renderBgSyncState(extRes.bgSync);
 
     if (extRes.seq && extRes.seq !== lastExtSeq) {
       lastExtSeq = extRes.seq;
@@ -1694,6 +1882,7 @@ async function pollRpaStatus() {
 }
 
 function renderInspectResult(d) {
+  lastInspectUrl = d.url || lastInspectUrl || '';
   const adv = $('#advancedSection');
   if (adv && !adv.open) adv.open = true;
 
@@ -2056,14 +2245,78 @@ document.addEventListener('DOMContentLoaded', async () => {
     } catch (e) { notice(e.message, 'err'); }
   });
 
+  const readCardCredsPayload = (cid) => {
+    const phone = $(`[data-asan-phone="${cid}"]`)?.value ?? '';
+    const uid = $(`[data-asan-uid="${cid}"]`)?.value ?? '';
+    const portals = {
+      vergi: $(`[data-sync-portal="${cid}:vergi"]`)?.checked !== false,
+      emas: $(`[data-sync-portal="${cid}:emas"]`)?.checked !== false,
+      isb: Boolean($(`[data-sync-portal="${cid}:isb"]`)?.checked),
+    };
+    return { id: Number(cid), asanPhone: phone.trim(), asanUserId: uid.trim(), syncPortals: portals };
+  };
+
+  const startBgSync = async (companyIds) => {
+    try {
+      for (const cid of companyIds) {
+        if ($(`[data-comp-card="${cid}"]`)) {
+          await api('/api/companies', { method: 'PATCH', body: JSON.stringify(readCardCredsPayload(cid)) });
+        }
+      }
+      if (companyIds.length === 1) await persistActiveCompany(companyIds[0]);
+      const showWindow = !($('#chkBgSyncMode')?.checked !== false);
+      const res = await api('/api/sync/start', {
+        method: 'POST',
+        body: JSON.stringify({ companyIds, showWindow }),
+      });
+      renderBgSyncState(res.bgSync);
+      await loadCompanies();
+      notice(showWindow ? 'Yeniləmə pəncərədə başladıldı.' : 'Alt-fonda avto-yeniləmə başladıldı...', 'info');
+    } catch (e) { notice(e.message, 'err'); }
+  };
+
+  $('#btnSyncAllCompanies')?.addEventListener('click', () => {
+    const ids = companies.map((c) => c.id);
+    if (!ids.length) { notice('Əvvəlcə şirkət bazası əlavə edin.', 'err'); return; }
+    startBgSync(ids);
+  });
+  $('#btnShowBgWindow')?.addEventListener('click', async () => {
+    if (window.pmDesktop?.setPortalVisible) await window.pmDesktop.setPortalVisible(true);
+    const res = await api('/api/sync/toggle-window', { method: 'POST', body: JSON.stringify({ visible: true }) });
+    renderBgSyncState(res.bgSync);
+  });
+  $('#btnToggleBgWindowInline')?.addEventListener('click', async () => {
+    const currentlyShown = ($('#btnToggleBgWindowInline')?.textContent || '').includes('Gizlət');
+    const nextVis = !currentlyShown;
+    if (window.pmDesktop?.setPortalVisible) await window.pmDesktop.setPortalVisible(nextVis);
+    const res = await api('/api/sync/toggle-window', { method: 'POST', body: JSON.stringify({ visible: nextVis }) });
+    renderBgSyncState(res.bgSync);
+  });
+  $('#btnResumeBgSync')?.addEventListener('click', async () => {
+    const res = await api('/api/sync/resume', { method: 'POST', body: '{}' });
+    renderBgSyncState(res.bgSync);
+  });
+  $('#btnStopBgSync')?.addEventListener('click', async () => {
+    const res = await api('/api/sync/stop', { method: 'POST', body: '{}' });
+    renderBgSyncState(res.bgSync);
+  });
+
   $('#btnAddCompany').addEventListener('click', async () => {
     try {
       const res = await api('/api/companies', {
         method: 'POST',
-        body: JSON.stringify({ name: $('#newCompName').value, voen: $('#newCompVoen').value }),
+        body: JSON.stringify({
+          name: $('#newCompName').value,
+          voen: $('#newCompVoen').value,
+          asanPhone: $('#newCompPhone')?.value || '',
+          asanUserId: $('#newCompAsanId')?.value || '',
+        }),
       });
       $('#newCompName').value = '';
       $('#newCompVoen').value = '';
+      if ($('#newCompPhone')) $('#newCompPhone').value = '';
+      if ($('#newCompAsanId')) $('#newCompAsanId').value = '';
+      if ($('#addCompanyBox')) $('#addCompanyBox').open = false;
       if (res.company?.id) {
         await persistActiveCompany(res.company.id);
       }
@@ -2315,7 +2568,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             portal,
             doc_type: docType,
             title: DOC_LABELS[docType] || docType,
-            steps: { mode: 'dom-table', frameIndex: Number(fi || 0), selector: sel },
+            steps: { mode: 'dom-table', frameIndex: Number(fi || 0), selector: sel, url: lastInspectUrl },
           }),
         }).then(() => loadFlows()).catch(() => {});
         wakeExtension();
@@ -2367,6 +2620,37 @@ document.addEventListener('DOMContentLoaded', async () => {
       return;
     }
 
+    const toggleUidBtn = e.target.closest('[data-toggle-uid]');
+    if (toggleUidBtn) {
+      const inp = $(`[data-asan-uid="${toggleUidBtn.dataset.toggleUid}"]`);
+      if (inp) inp.type = inp.type === 'password' ? 'text' : 'password';
+      return;
+    }
+
+    const saveCredsBtn = e.target.closest('[data-save-creds]');
+    if (saveCredsBtn) {
+      try {
+        await api('/api/companies', { method: 'PATCH', body: JSON.stringify(readCardCredsPayload(saveCredsBtn.dataset.saveCreds)) });
+        await loadCompanies();
+        notice('ASAN İmza məlumatları və portallar yadda saxlanıldı.', 'ok');
+      } catch (err) { notice(err.message, 'err'); }
+      return;
+    }
+
+    const syncCompBtn = e.target.closest('[data-sync-comp]');
+    if (syncCompBtn) {
+      await startBgSync([Number(syncCompBtn.dataset.syncComp)]);
+      return;
+    }
+
+    const emasTabBtn = e.target.closest('[data-emas-tab]');
+    if (emasTabBtn) {
+      const tgt = emasTabBtn.dataset.emasTab;
+      $$('[data-emas-tab]').forEach((b) => b.classList.toggle('active', b === emasTabBtn));
+      $$('[data-emas-pane]').forEach((p) => p.classList.toggle('hidden', p.dataset.emasPane !== tgt));
+      return;
+    }
+
     const viewEmasBtn = e.target.closest('[data-view-emas]');
     if (viewEmasBtn) {
       const doc = loadedDocsCache.find((x) => String(x.id) === viewEmasBtn.dataset.viewEmas);
@@ -2374,12 +2658,13 @@ document.addEventListener('DOMContentLoaded', async () => {
         let pld = {};
         try { pld = JSON.parse(doc.payload_json || '{}'); } catch (_) {}
         const f = getEmasViewFields(doc, pld);
-        const mkRows = (pairs) => pairs.filter(([, v]) => v).map(([l, v]) => `<tr><th style="width:36%;background:#F4F8FD;">${esc(l)}</th><td>${esc(v)}</td></tr>`).join('');
+        const mkRows = (pairs) => pairs.filter(([, v]) => v !== '' && v != null).map(([l, v]) => `<tr><th style="width:36%;background:#F4F8FD;">${esc(l)}</th><td>${esc(v)}</td></tr>`).join('');
         const extraKeys = Object.entries(f.summary || {}).filter(
           ([k, v]) => v != null && typeof v !== 'object' && String(v).trim() !== ''
-            && !/^(oid|doc_oid|docOid|doc_type|rawDocType|entity|fullEmas|summary|docMain|editForm|person|contractInfo|lookupLabels)$/i.test(k)
+            && !/^(oid|doc_oid|docOid|doc_type|rawDocType|entity|fullEmas|summary|docMain|editForm|person|contractInfo|lookupLabels|docHtml|docText|attachments)$/i.test(k)
         );
         const termEntries = extractEmasTermPairs(f.rawEditForm);
+        const sheetHtml = buildEmasContractSheetHtml(doc, pld, f);
 
         const html = `
           <div class="card" style="background:#F4F8FD;">
@@ -2394,11 +2679,20 @@ document.addEventListener('DOMContentLoaded', async () => {
             ${f.employer ? `<div style="margin-top:6px;"><strong>İşəgötürən:</strong> ${esc(f.employer)} ${f.employerTin ? `(VÖEN: <code>${esc(f.employerTin)}</code>)` : ''}</div>` : ''}
             ${f.salary || f.position ? `<div style="margin-top:6px; font-weight:700; color:#0B2E59;">Vəzifə: ${esc(f.position || '—')} · Aylıq əmək haqqı: ${esc(f.salary || '—')} ${esc(f.currency)}</div>` : ''}
           </div>
-          ${!pld.fullEmas ? '<div class="notice">Bu qeyd köhnə qısa oxumadandır. Tam içərisini (əmək funksiyası, təhsil, əlavə şərtlər) gətirmək üçün ƏMAS səhifəsində «ƏMAS Səhifəsini Analiz Et» → «✓ OK — İçləri ilə Yüklə» basın.</div>' : ''}
+          ${!pld.fullEmas ? '<div class="notice">Bu qeyd köhnə qısa oxumadandır. Tam içərisini və müqavilə sənədini gətirmək üçün ƏMAS-da «Yenilə» basın.</div>' : ''}
+          <div class="modal-subtabs">
+            <button class="modal-subtab-btn active" type="button" data-emas-tab="doc">📄 Sənəd (Müqavilə Mətni)</button>
+            <button class="modal-subtab-btn" type="button" data-emas-tab="details">👤 Əməkdaş &amp; Əmək Müqaviləsi</button>
+            <button class="modal-subtab-btn" type="button" data-emas-tab="extra">📎 Bütün Sahələr (${termEntries.length + extraKeys.length + f.attachments.length})</button>
+          </div>
+          <div data-emas-pane="doc">${sheetHtml}</div>
+          <div data-emas-pane="details" class="hidden">
           <div class="table-wrap"><table><tbody>
             ${mkRows([
               ['Şəxsiyyət vəsiqəsi', f.docNum], ['Doğum tarixi', f.birthDate], ['Vətəndaşlıq', f.citizenship], ['SSN', f.ssn], ['Ünvan', f.address], ['Təhsil səviyyəsi', f.educationLabel],
-              ['Struktur bölmə', f.dept], ['İş yeri növü', f.workplaceType], ['Müqavilə müddəti', f.periodType], ['İş rejimi', f.workMode], ['İş şəraiti', f.workConditions],
+              ['Struktur bölmə', f.dept], ['Məşğulluq təsnifatı', f.employmentClassification], ['İqtisadi fəaliyyət', f.economicActivity], ['İş yeri növü', f.workplaceType],
+              ['Müqavilə şablonu', f.contractTemplateType], ['Müqavilə müddəti', f.periodType], ['Sınaq müddəti', f.trialDur], ['İş rejimi', f.workMode], ['İş şəraiti', f.workConditions],
+              ['Mükafat məbləği', f.rewardAmount !== '' ? `${f.rewardAmount} manat` : ''], ['Əməkhaqqı ödənilmə günü', f.wagePayDay], ['Əlverişsiz şərait əlavəsi', f.badCondPay !== '' ? `${f.badCondPay} manat` : ''],
               ['Əsas müqavilə başlama', f.mainBeginDate], ['Bağlanma tarixi', f.beginDate], ['İşə başlama tarixi', f.empStartDate], ['Bitmə tarixi', f.endDate],
               ['Ümumi məzuniyyət', f.vacGen], ['Əlavə məzuniyyət', f.vacAdd], ['Xitam tarixi', f.termDate], ['Xitam əsası', f.termReason],
               ['Əmək funksiyası', f.labourFunction], ['Ödəniş şərtləri', f.paymentOtherCond], ['Qida əlavələri', f.foodSupplements], ['Mühafizə vasitələri', f.protectionTools],
@@ -2406,8 +2700,12 @@ document.addEventListener('DOMContentLoaded', async () => {
           </tbody></table></div>
           ${f.addItems.length ? `<h4>Əlavə Maddələr / Şərtlər</h4><table><thead><tr><th>Maddə</th><th>Məzmun</th></tr></thead><tbody>${f.addItems.map((a) => `<tr><td>${esc(a.item || '—')}</td><td>${esc(a.value || '')}</td></tr>`).join('')}</tbody></table>` : ''}
           ${f.edList.length ? `<h4>Təhsil</h4><table><thead><tr><th>Müəssisə</th><th>İxtisas</th><th>Diplom</th></tr></thead><tbody>${f.edList.map((ed) => `<tr><td>${esc(ed.university || '')}</td><td>${esc(ed.qualification || '')}</td><td>${esc([ed.diplomaSeries, ed.diplomaNumber].filter(Boolean).join(' · '))}</td></tr>`).join('')}</tbody></table>` : ''}
-          ${termEntries.length ? `<h4>Xitam Əmri Detalları</h4><table><tbody>${termEntries.map(([k, v]) => `<tr><th style="width:36%;background:#F4F8FD;">${esc(k)}</th><td>${esc(v)}</td></tr>`).join('')}</tbody></table>` : ''}
-          ${(!f.labourFunction && !termEntries.length && extraKeys.length) ? `<h4>Siyahı Məlumatları</h4><table><tbody>${extraKeys.map(([k, v]) => `<tr><th style="width:36%;background:#F4F8FD;">${esc(k)}</th><td>${esc(v)}</td></tr>`).join('')}</tbody></table>` : ''}
+          </div>
+          <div data-emas-pane="extra" class="hidden">
+            ${f.attachments.length ? `<h4>Qoşma Fayllar</h4><ul>${f.attachments.map((at) => `<li>${esc(at.fileName || at.name || at.fileOid || JSON.stringify(at))}</li>`).join('')}</ul>` : ''}
+            ${termEntries.length ? `<h4>Əmək Müqaviləsi / Xitam Texniki Sahələri</h4><table><tbody>${termEntries.map(([k, v]) => `<tr><th style="width:36%;background:#F4F8FD;">${esc(k)}</th><td>${esc(v)}</td></tr>`).join('')}</tbody></table>` : ''}
+            ${extraKeys.length ? `<h4>Siyahı Məlumatları</h4><table><tbody>${extraKeys.map(([k, v]) => `<tr><th style="width:36%;background:#F4F8FD;">${esc(k)}</th><td>${esc(v)}</td></tr>`).join('')}</tbody></table>` : ''}
+          </div>
         `;
         openModal({
           title: `${DOC_LABELS[doc.doc_type] || 'ƏMAS Sənədi'} · ${doc.doc_no || ''}`,
@@ -2543,14 +2841,14 @@ document.addEventListener('DOMContentLoaded', async () => {
       const [portal, docType, flowId] = runFlowBtn.dataset.runFlow.split('|');
       if (portal === 'vergi' && (docType === 'gelen_qaime' || docType === 'geden_qaime')) {
         $('#invDirSelect').value = docType;
-        $$('.nav-item')[0]?.click();
+        switchTab('pilot');
         $('#btnAnalyzeInvoices')?.click();
         return;
       }
       if (portal === 'emas' && docType === 'emas_auto') {
         $('#pilotPortal').value = 'emas';
         syncPortalContext('emas');
-        $$('.nav-item')[0]?.click();
+        switchTab('pilot');
         $('#btnAnalyzeInvoices')?.click();
         return;
       }
@@ -2558,7 +2856,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       let st = {};
       try { st = JSON.parse(flow?.steps_json || '{}'); } catch (_) {}
       if ($('#selDocType')) $('#selDocType').value = docType;
-      $$('.nav-item')[0]?.click();
+      switchTab('pilot');
       if ($('#advancedSection')) $('#advancedSection').open = true;
       if (st.selector) {
         await api('/api/ext/command', {

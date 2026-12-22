@@ -13,13 +13,14 @@
       <div class="sidebar-scroll">
         <div class="sidebar-brand">
           <div class="brand-title">PortalMonitor</div>
-          <div class="brand-sub">v2.2.0 · Desktop App</div>
+          <div class="brand-sub">v3.0.0 · Desktop App</div>
         </div>
         <nav>
           <div class="nav-group">
             <button class="nav-group-title" type="button"><span>Əsas İşlər</span><span class="nav-chev">▾</span></button>
             <div class="nav-group-items">
-              <button class="nav-item active" data-tab="pilot" type="button"><span class="nav-item-label">⚡ Qaimə Yükləmə</span></button>
+              <button class="nav-item active" data-tab="companies" type="button"><span class="nav-item-label">🏢 Bazalar &amp; Yeniləmə</span></button>
+              <button class="nav-item" data-tab="pilot" type="button"><span class="nav-item-label">⚡ Əl ilə Oxuma &amp; Yol Öyrət</span></button>
               <button class="nav-item" data-tab="dashboard" type="button"><span class="nav-item-label">📊 Dashboard</span></button>
             </div>
           </div>
@@ -85,7 +86,6 @@
           <div class="nav-group">
             <button class="nav-group-title" type="button"><span>Sistem &amp; Baza</span><span class="nav-chev">▾</span></button>
             <div class="nav-group-items">
-              <button class="nav-item" data-tab="companies" type="button"><span class="nav-item-label">🏢 Şirkətlər</span></button>
               <button class="nav-item" data-tab="flows" type="button"><span class="nav-item-label">🧭 Öyrədilmiş Yollar</span></button>
               <button class="nav-item" data-tab="backups" type="button"><span class="nav-item-label">💾 Backup &amp; Baza</span></button>
               <button class="nav-item" data-tab="settings" type="button"><span class="nav-item-label">⚙️ Sazlamalar</span></button>
@@ -107,7 +107,7 @@
     <div class="content-shell">
       <header class="topbar">
         <div class="topbar-left">
-          <span class="topbar-page-title" id="topbarTitle">Qaimə Yükləmə</span>
+          <span class="topbar-page-title" id="topbarTitle">Bazalar &amp; Avto-Yeniləmə</span>
           <span id="rpaStagePill" class="pill">Hazır</span>
         </div>
         <div class="topbar-right">
@@ -135,8 +135,8 @@
           </div>
         </div>
 
-        <!-- TAB 1: QAİMƏ YÜKLƏMƏ -->
-        <section id="tab-pilot" class="tab-panel">
+        <!-- TAB 1: QAİMƏ YÜKLƏMƏ (Əl ilə & Yol Öyrət) -->
+        <section id="tab-pilot" class="tab-panel hidden">
           <!-- 4 KPI KARTI -->
           <div class="kpi-grid">
             <div class="kpi" id="kpiCardTotalDocs">
@@ -295,28 +295,96 @@
           </div>
         </section>
 
-        <!-- TAB 3: ŞİRKƏTLƏR -->
-        <section id="tab-companies" class="tab-panel hidden">
-          <div class="card">
-            <h2 class="card-title">Yeni Şirkət Əlavə Et</h2>
-            <div class="row">
-              <div class="field" style="flex:1; min-width:220px;">
-                <label for="newCompName">Şirkətin adı</label>
-                <input id="newCompName" type="text" placeholder="Məs: FMC LOGİSTİKA MMC" />
+        <!-- TAB 3: ŞİRKƏT BAZALARI & ALT-FON AVTO-YENİLƏMƏ -->
+        <section id="tab-companies" class="tab-panel">
+          <div class="card" style="padding:14px 16px;">
+            <div class="row" style="justify-content:space-between; align-items:center; gap:12px;">
+              <div>
+                <h2 class="card-title" style="margin:0 0 2px;">Şirkət Bazaları, ASAN İmza &amp; Avtomatik Yeniləmə</h2>
+                <span id="companiesRootInfo" style="font-size:12px; color:var(--muted);"></span>
               </div>
-              <div class="field">
-                <label for="newCompVoen">VÖEN (10 rəqəm) və ya FİN (7 simvol)</label>
-                <input id="newCompVoen" type="text" maxlength="10" placeholder="1400000000 və ya 2C54SSR" />
+              <div class="row" style="align-items:center; gap:10px;">
+                <label style="display:inline-flex; align-items:center; gap:6px; font-size:12.5px; cursor:pointer; background:#f4f8fd; border:1px solid var(--border); padding:6px 10px; border-radius:6px;">
+                  <input id="chkBgSyncMode" type="checkbox" checked />
+                  <span>🔇 Alt fonda işlət (gizli)</span>
+                </label>
+                <button id="btnSyncAllCompanies" class="btn ok" type="button">⚡ Hamısını Yenilə</button>
               </div>
-              <button id="btnAddCompany" class="btn primary" type="button">Şirkət əlavə et</button>
             </div>
           </div>
-          <div class="card">
-            <div class="row" style="justify-content:space-between; align-items:center; margin-bottom:10px;">
-              <h2 class="card-title" style="margin:0;">Şirkət Bazaları Siyahısı</h2>
-              <span id="companiesRootInfo" style="font-size:12.5px; color:var(--muted);"></span>
+
+          <div class="v3-hub-grid">
+            <div>
+              <div id="companiesWrap"></div>
+
+              <details id="addCompanyBox" class="adv-details" style="margin-top:8px;">
+                <summary>➕ Yeni Şirkət / Şəxs Bazası Əlavə Et</summary>
+                <div class="card" style="margin-top:8px;">
+                  <div class="row" style="align-items:flex-end;">
+                    <div class="field" style="flex:1; min-width:200px;">
+                      <label for="newCompName">Şirkətin və ya şəxsin adı</label>
+                      <input id="newCompName" type="text" placeholder="Məs: FMC LOGİSTİKA MMC" />
+                    </div>
+                    <div class="field">
+                      <label for="newCompVoen">VÖEN (10 rəqəm) / FİN (7 simvol)</label>
+                      <input id="newCompVoen" type="text" maxlength="10" placeholder="1400000000" />
+                    </div>
+                    <div class="field">
+                      <label for="newCompPhone">ASAN İmza Mobil (istəyə bağlı)</label>
+                      <input id="newCompPhone" type="text" placeholder="+99450..." />
+                    </div>
+                    <div class="field">
+                      <label for="newCompAsanId">ASAN İstifadəçi İD</label>
+                      <input id="newCompAsanId" type="text" maxlength="12" placeholder="123456" />
+                    </div>
+                    <button id="btnAddCompany" class="btn primary" type="button">Baza Yarat</button>
+                  </div>
+                </div>
+              </details>
             </div>
-            <div id="companiesWrap" class="table-wrap"></div>
+
+            <aside id="bgSyncPanel" class="card" style="margin-bottom:0; position:sticky; top:12px;">
+              <div class="row" style="justify-content:space-between; align-items:center; margin-bottom:10px;">
+                <h3 class="card-title" style="margin:0; font-size:14.5px;">Alt-Fon Sinxronizasiya</h3>
+                <span id="bgSyncBadge" class="pill">Hazır</span>
+              </div>
+
+              <div id="bgSyncActiveInfo" class="hidden" style="margin-bottom:10px; font-size:12.5px;">
+                <strong id="bgSyncCompName"></strong> <span id="bgSyncStatusMsg" style="color:var(--muted);"></span>
+              </div>
+
+              <!-- PIN1 gözləmə bildirişi -->
+              <div id="bgSyncPinBox" class="note-banner hidden" style="margin-top:0; margin-bottom:10px;">
+                <div class="row" style="justify-content:space-between; align-items:center;">
+                  <strong>📱 Telefonda PIN1 Təsdiqi Gözlənilir</strong>
+                  <span id="bgSyncPinCode" class="pill" style="background:var(--navy);color:#fff;font-family:Consolas,monospace;"></span>
+                </div>
+                <div id="bgSyncPinMsg" style="margin-top:6px;"></div>
+              </div>
+
+              <!-- CAPTCHA / əlavə təsdiq xəbərdarlığı (pəncərə gizli qalır!) -->
+              <div id="bgSyncPausedBox" class="notice hidden" style="margin-bottom:10px; background:#fff3cd; border-color:#e0a800; color:#664d03;">
+                <div id="bgSyncPausedMsg" style="font-weight:600; margin-bottom:8px;"></div>
+                <div class="row" style="gap:6px;">
+                  <button id="btnShowBgWindow" class="btn primary sm" type="button">👁️ Pəncərəni Göstər</button>
+                  <button id="btnResumeBgSync" class="btn ok sm" type="button">▶ Təsdiqlədim, Davam Et</button>
+                </div>
+              </div>
+
+              <div id="bgSyncSteps">
+                <div class="bg-step-item"><span>1. ASAN İmza / Sessiya</span><strong id="bgStepAuth">—</strong></div>
+                <div class="bg-step-item"><span>2. Vergi (Qaimə &amp; Cədvəllər)</span><strong id="bgStepVergi">—</strong></div>
+                <div class="bg-step-item"><span>3. ƏMAS (Müqavilələr &amp; İçərisi)</span><strong id="bgStepEmas">—</strong></div>
+                <div class="bg-step-item"><span>4. İSB (Sığorta &amp; Fakturalar)</span><strong id="bgStepIsb">—</strong></div>
+              </div>
+
+              <div class="row" style="justify-content:space-between; margin:10px 0 8px;">
+                <button id="btnToggleBgWindowInline" class="btn sm" type="button">👁️ Portal Pəncərəsi</button>
+                <button id="btnStopBgSync" class="btn warn sm hidden" type="button">⏹ Dayandır</button>
+              </div>
+
+              <div id="bgSyncLogs" class="log-box" style="max-height:190px; font-size:11.5px;">Hər hansı bazanın yanında «↻ Yenilə» düyməsini sıxın.</div>
+            </aside>
           </div>
         </section>
 
