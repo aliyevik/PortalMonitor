@@ -2,24 +2,28 @@ const PORTAL_DEFAULT_URLS = {
   vergi: 'https://new.e-taxes.gov.az/eportal/login',
   emas: 'https://eroom.e-social.gov.az/core.dashboard',
   isb: 'https://isb.az/',
+  gomruk: 'https://e.customs.gov.az/',
 };
 
 const PORTAL_BTN_LABELS = {
   vergi: '🌐 Vergi Portalını Aç',
   emas: '🌐 ƏMAS Portalını Aç',
   isb: '🌐 İSB Portalını Aç',
+  gomruk: '🌐 Gömrük Portalını Aç',
 };
 
 const PORTAL_ANALYZE_LABELS = {
   vergi: '1. Tanıt / Analiz et',
   emas: '🔍 ƏMAS Səhifəsini Analiz Et',
   isb: '🔍 İSB Səhifəsini Analiz Et',
+  gomruk: '🔍 Gömrük Səhifəsini Analiz Et',
 };
 
 const DEFAULT_DOCTYPE_BY_PORTAL = {
   vergi: 'vergi_evezlesen',
   emas: 'emas_auto',
   isb: 'isb_muqavile',
+  gomruk: 'gomruk_beyanname',
 };
 
 const DOC_LABELS = {
@@ -35,12 +39,17 @@ const DOC_LABELS = {
   emas_xitam: 'Etibarlı xitam əmrləri',
   isb_muqavile: 'Sığorta müqavilələri',
   isb_faktura: 'Hesab-fakturalar',
+  gomruk_beyanname: 'Gömrük bəyannamələri (YGB)',
+  gomruk_idxal: 'Gömrük · İdxal əməliyyatları',
+  gomruk_ixrac: 'Gömrük · İxrac əməliyyatları',
+  gomruk_odenis: 'Gömrük · Rüsum və ödənişlər',
 };
 
 function portalFromDocType(docType, fallback = 'vergi') {
   const dt = String(docType || '');
   if (dt.startsWith('emas_')) return 'emas';
   if (dt.startsWith('isb_')) return 'isb';
+  if (dt.startsWith('gomruk_')) return 'gomruk';
   if (dt.startsWith('vergi_') || dt === 'gelen_qaime' || dt === 'geden_qaime' || dt === 'edv_depozit') return 'vergi';
   return fallback;
 }
@@ -70,9 +79,9 @@ async function api(url, opts = {}) {
 }
 
 const TAB_TITLES = {
-  companies: 'Bazalar & Avto-Yeniləmə',
+  companies: 'Komanda Mərkəzi',
   pilot: 'Əl ilə Oxuma & Yol Öyrət',
-  dashboard: 'Dashboard',
+  dashboard: 'Detallı Dashboard',
   docs: 'Toplanmış Məlumatlar',
   flows: 'Öyrədilmiş Yollar',
   backups: 'Backup & Baza',
@@ -119,7 +128,7 @@ async function loadAppInfo() {
     if ($('#settingsExtDir')) $('#settingsExtDir').textContent = info.extDir || '';
     if ($('#settingsAppVersion') && info.version) $('#settingsAppVersion').textContent = `v${info.version}`;
     if ($('.brand-sub') && info.version) $('.brand-sub').textContent = `v${info.version} · Desktop App`;
-    if (info.version) document.title = `PortalMonitor v${info.version} · Vergi / ƏMAS / İSB`;
+    if (info.version) document.title = `PortalMonitor v${info.version} · Vergi / ƏMAS / İSB / Gömrük`;
   } catch (_) {}
 }
 
@@ -1139,7 +1148,10 @@ async function loadCompanies() {
   if ($('#sidebarDriveBadge') && data.driveLabel) $('#sidebarDriveBadge').textContent = data.driveLabel;
   if ($('#kpiDbDriveSub') && data.dataRoot) $('#kpiDbDriveSub').textContent = data.dataRoot;
   if ($('#companiesRootInfo') && data.companiesDir) {
-    $('#companiesRootInfo').innerHTML = `Avtomatik baza kökü (${esc(data.driveLabel || '')}): <code>${esc(data.companiesDir)}</code>`;
+    $('#companiesRootInfo').innerHTML = `Kök (${esc(data.driveLabel || '')}): <code>${esc(data.companiesDir)}</code>`;
+  }
+  if ($('#hubCompCountPill')) {
+    $('#hubCompCountPill').textContent = `${companies.length} baza`;
   }
 
   const sel = $('#companySelect');
@@ -1147,10 +1159,11 @@ async function loadCompanies() {
     activeCompanyId = 0;
     localStorage.removeItem('pm_active_company_id');
     sel.innerHTML = '<option value="0">(Şirkət bazası yoxdur)</option>';
-    $('#companiesWrap').innerHTML = '<div style="padding:14px;color:var(--muted);">Hələ şirkət bazası yaradılmayıb. Portala ASAN İmza ilə daxil olub «1. Tanıt / Analiz et» basdıqda və ya yuxarıdan əlavə etdikdə avtomatik papka yaranacaq.</div>';
+    $('#companiesWrap').innerHTML = '<div style="padding:12px;color:var(--muted);font-size:12.5px;">Hələ şirkət bazası yaradılmayıb. Aşağıdan yeni şirkət əlavə edin və ya portala daxil olub «Analiz et» basın.</div>';
     if ($('#kpiTotalDocs')) $('#kpiTotalDocs').textContent = '0';
     if ($('#kpiDbSize')) $('#kpiDbSize').textContent = '0 KB';
     if ($('#kpiBackupCount')) $('#kpiBackupCount').textContent = '0';
+    if ($('#hubKpiSize')) $('#hubKpiSize').textContent = '0 KB';
     return;
   }
 
@@ -1166,7 +1179,9 @@ async function loadCompanies() {
     if ($('#kpiTotalDocs')) $('#kpiTotalDocs').textContent = String(curComp.docCount || 0);
     if ($('#kpiTotalDocsSub')) $('#kpiTotalDocsSub').textContent = curComp.name || 'Aktiv şirkət';
     const sizeKb = Math.round((curComp.dbSizeBytes || 0) / 1024);
-    if ($('#kpiDbSize')) $('#kpiDbSize').textContent = sizeKb >= 1024 ? `${(sizeKb / 1024).toFixed(1)} MB` : `${sizeKb} KB`;
+    const sizeStr = sizeKb >= 1024 ? `${(sizeKb / 1024).toFixed(1)} MB` : `${sizeKb} KB`;
+    if ($('#kpiDbSize')) $('#kpiDbSize').textContent = sizeStr;
+    if ($('#hubKpiSize')) $('#hubKpiSize').textContent = sizeStr;
     if ($('#kpiBackupCount')) $('#kpiBackupCount').textContent = String(curComp.backupCount || 0);
   }
 
@@ -1178,57 +1193,65 @@ async function loadCompanies() {
     if (c.byPortal?.vergi) breakdown.push(`Vergi: ${c.byPortal.vergi}`);
     if (c.byPortal?.emas) breakdown.push(`ƏMAS: ${c.byPortal.emas}`);
     if (c.byPortal?.isb) breakdown.push(`İSB: ${c.byPortal.isb}`);
-    const sp = c.syncPortals || { vergi: true, emas: true, isb: false };
+    if (c.byPortal?.gomruk) breakdown.push(`Gömrük: ${c.byPortal.gomruk}`);
+    const sp = c.syncPortals || { vergi: true, emas: true, isb: false, gomruk: false };
     const syncInfo = c.lastSyncSummary
       ? (c.lastSyncSummary.startsWith('⚠')
-        ? `<span style="color:#b45309;">${esc(c.lastSyncSummary)}</span>${c.lastSyncAt ? ` (${esc(fmtAzDate(c.lastSyncAt))})` : ''}`
-        : `<span style="color:#16a34a;">✓ ${esc(c.lastSyncSummary)}</span>${c.lastSyncAt ? ` (${esc(fmtAzDate(c.lastSyncAt))})` : ''}`)
+        ? `<span style="color:#d97706;">${esc(c.lastSyncSummary)}</span>${c.lastSyncAt ? ` (${esc(fmtAzDate(c.lastSyncAt))})` : ''}`
+        : `<span style="color:var(--ok);">✓ ${esc(c.lastSyncSummary)}</span>${c.lastSyncAt ? ` (${esc(fmtAzDate(c.lastSyncAt))})` : ''}`)
       : '<span style="color:var(--muted);">Hələ avto-yenilənməyib</span>';
+    const asanLabel = c.hasAsanCreds
+      ? `🔐 ASAN İmza & Portallar (Saxlanılıb · ${esc(c.asanPhone || '')})`
+      : '🔐 ASAN İmza & Portalları təyin et';
     html += `<div class="comp-v3-card ${isAct ? 'active-card' : ''}" data-comp-card="${c.id}">
       <div class="comp-v3-head">
-        <div>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <strong style="font-size:14.5px;">${esc(c.name)}</strong>
-            ${isAct ? '<span class="pill" style="background:#E5F4EA;color:#1E7B3C;border-color:#9ED4AF;padding:2px 7px;font-size:11px;">Aktiv</span>' : ''}
-            <span class="pill" style="font-size:11px;">VÖEN: <code>${esc(c.voen)}</code></span>
+        <div style="min-width:0;flex:1;">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <strong style="font-size:13.5px;">${esc(c.name)}</strong>
+            ${isAct ? '<span class="pill" style="background:var(--ok-bg);color:var(--ok);border-color:var(--ok-border);padding:1px 7px;font-size:10.5px;">Aktiv</span>' : ''}
+            <span class="pill" style="padding:1px 7px;font-size:10.5px;">VÖEN: <code>${esc(c.voen)}</code></span>
           </div>
-          <div style="font-size:12px;color:var(--muted);margin-top:4px;">
+          <div style="font-size:11.5px;color:var(--muted);margin-top:4px;">
             <strong>${c.docCount || 0}</strong> sənəd${breakdown.length ? ` (${esc(breakdown.join(' · '))})` : ''} · ${kb} KB · ${c.backupCount || 0} backup
           </div>
           <div style="font-size:11.5px;margin-top:2px;">Son yeniləmə: ${syncInfo}</div>
         </div>
-        <div class="row" style="gap:6px;align-items:center;">
+        <div class="row" style="gap:5px;align-items:center;">
           <button class="btn ok sm" data-sync-comp="${c.id}" type="button" title="Bu bazanı alt-fonda yenilə">↻ Yenilə</button>
-          <button class="btn primary sm" data-switch-comp="${c.id}" ${isAct ? 'disabled' : ''}>${isAct ? 'Seçilib' : 'Keçid et'}</button>
+          <button class="btn primary sm" data-switch-comp="${c.id}" ${isAct ? 'disabled' : ''}>${isAct ? 'Seçilib' : 'Keç'}</button>
         </div>
       </div>
 
-      <div class="comp-v3-fields">
-        <div class="field" style="gap:3px;">
-          <label style="font-size:11.5px;">ASAN İmza Mobil</label>
-          <input type="text" data-asan-phone="${c.id}" value="${esc(c.asanPhone || '')}" placeholder="+99450..." style="padding:5px 8px;font-size:12.5px;" />
-        </div>
-        <div class="field" style="gap:3px;">
-          <label style="font-size:11.5px;">ASAN İstifadəçi İD</label>
-          <div style="display:flex;gap:4px;">
-            <input type="password" data-asan-uid="${c.id}" value="${esc(c.asanUserId || '')}" placeholder="123456" style="padding:5px 8px;font-size:12.5px;flex:1;min-width:85px;" />
-            <button class="btn sm" data-toggle-uid="${c.id}" type="button" title="Göstər / Gizlət">👁️</button>
+      <details class="comp-creds-details">
+        <summary>${asanLabel}</summary>
+        <div class="comp-v3-fields">
+          <div class="field" style="gap:3px;">
+            <label style="font-size:11px;">ASAN İmza Mobil</label>
+            <input type="text" data-asan-phone="${c.id}" value="${esc(c.asanPhone || '')}" placeholder="+99450..." style="padding:5px 8px;font-size:12px;" />
+          </div>
+          <div class="field" style="gap:3px;">
+            <label style="font-size:11px;">ASAN İstifadəçi İD</label>
+            <div style="display:flex;gap:4px;">
+              <input type="password" data-asan-uid="${c.id}" value="${esc(c.asanUserId || '')}" placeholder="123456" style="padding:5px 8px;font-size:12px;flex:1;min-width:80px;" />
+              <button class="btn sm" data-toggle-uid="${c.id}" type="button" title="Göstər / Gizlət">👁️</button>
+            </div>
+          </div>
+          <div class="field" style="gap:3px;grid-column:1 / -1;">
+            <label style="font-size:11px;">Avto-Yeniləmə Portalları</label>
+            <div class="row" style="gap:10px;padding:3px 0;font-size:12px;">
+              <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" data-sync-portal="${c.id}:vergi" ${sp.vergi ? 'checked' : ''} /> Vergi</label>
+              <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" data-sync-portal="${c.id}:emas" ${sp.emas ? 'checked' : ''} /> ƏMAS</label>
+              <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" data-sync-portal="${c.id}:isb" ${sp.isb ? 'checked' : ''} /> İSB</label>
+              <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" data-sync-portal="${c.id}:gomruk" ${sp.gomruk ? 'checked' : ''} /> Gömrük</label>
+            </div>
+          </div>
+          <div class="row" style="gap:5px;justify-content:flex-end;grid-column:1 / -1;">
+            <button class="btn primary sm" data-save-creds="${c.id}" type="button" title="ASAN məlumatlarını şifrəli saxla">💾 Saxla</button>
+            <button class="btn sm" data-open-folder="${c.id}" type="button">📁 Papka</button>
+            <button class="btn warn sm" data-del-comp="${c.id}" type="button">🗑 Sil</button>
           </div>
         </div>
-        <div class="field" style="gap:3px;">
-          <label style="font-size:11.5px;">Avto-Yeniləmə Portalları</label>
-          <div class="row" style="gap:8px;padding:4px 0;font-size:12px;">
-            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" data-sync-portal="${c.id}:vergi" ${sp.vergi ? 'checked' : ''} /> Vergi</label>
-            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" data-sync-portal="${c.id}:emas" ${sp.emas ? 'checked' : ''} /> ƏMAS</label>
-            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" data-sync-portal="${c.id}:isb" ${sp.isb ? 'checked' : ''} /> İSB</label>
-          </div>
-        </div>
-        <div class="row" style="gap:5px;justify-content:flex-end;">
-          <button class="btn sm" data-save-creds="${c.id}" type="button" title="ASAN məlumatlarını şifrəli saxla">💾 Saxla</button>
-          <button class="btn sm" data-open-folder="${c.id}" type="button">📁 Papka</button>
-          <button class="btn warn sm" data-del-comp="${c.id}" type="button">🗑</button>
-        </div>
-      </div>
+      </details>
     </div>`;
   });
   $('#companiesWrap').innerHTML = html;
@@ -1236,7 +1259,9 @@ async function loadCompanies() {
 
 async function loadDashboard() {
   const comp = companies.find((c) => c.id === activeCompanyId);
-  $('#dashCompanyHeader').textContent = `Dashboard · ${comp ? `${comp.name} (VÖEN ${comp.voen})` : ''}`;
+  const compTitle = comp ? `${comp.name} (VÖEN ${comp.voen})` : 'Şirkət seçilməyib';
+  if ($('#dashCompanyHeader')) $('#dashCompanyHeader').textContent = `Dashboard · ${compTitle}`;
+  if ($('#hubDashTitle')) $('#hubDashTitle').textContent = `Dashboard · ${compTitle}`;
   const data = await api(`/api/dashboard?companyId=${activeCompanyId}`);
 
   const map = {};
@@ -1244,22 +1269,46 @@ async function loadDashboard() {
 
   const cards = [
     ['vergi', 'gelen_qaime', 'Vergi · Gələn qaimələr'],
-    ['vergi', 'geden_qaime', 'Vergi · Gedən qaimələr'],
+    ['vergi', 'geden_qaime', 'Vergi · Göndərilən qaimələr'],
     ['vergi', 'edv_depozit', 'Vergi · ƏDV depozit'],
     ['emas', 'emas_muqavile', 'ƏMAS · Qüvvədə olan müqavilələr'],
     ['emas', 'emas_deyisiklik', 'ƏMAS · Müqaviləyə dəyişiklik'],
     ['emas', 'emas_xitam', 'ƏMAS · Etibarlı xitam əmrləri'],
+    ['isb', '', 'İSB · Sığorta sənədləri'],
+    ['gomruk', '', 'Gömrük · Bəyannamələr & Rüsum'],
   ];
 
-  $('#dashKpis').innerHTML = cards.map(([portal, docType, label]) => `
-    <div class="kpi" data-open-docs="${portal}|${docType}">
-      <div class="kpi-label">${esc(label)}</div>
-      <div class="kpi-val">${map[`${portal}:${docType}`] || 0}</div>
-    </div>
-  `).join('');
-
+  const totalVergi = data.docCounts.filter((r) => r.portal === 'vergi').reduce((s, r) => s + Number(r.cnt || 0), 0);
+  const totalEmas = data.docCounts.filter((r) => r.portal === 'emas').reduce((s, r) => s + Number(r.cnt || 0), 0);
   const totalIsb = data.docCounts.filter((r) => r.portal === 'isb').reduce((s, r) => s + Number(r.cnt || 0), 0);
+  const totalGomruk = data.docCounts.filter((r) => r.portal === 'gomruk').reduce((s, r) => s + Number(r.cnt || 0), 0);
   const totalAll = data.docCounts.reduce((s, r) => s + Number(r.cnt || 0), 0);
+
+  $('#dashKpis').innerHTML = cards.map(([portal, docType, label]) => {
+    const val = docType
+      ? (map[`${portal}:${docType}`] || 0)
+      : (portal === 'isb' ? totalIsb : (portal === 'gomruk' ? totalGomruk : 0));
+    return `
+      <div class="kpi" data-open-docs="${portal}|${docType}">
+        <div class="kpi-label">${esc(label)}</div>
+        <div class="kpi-val">${val}</div>
+      </div>
+    `;
+  }).join('');
+
+  // Top Hub Dashboard 5 KPI tiles
+  if ($('#hubKpiTotal')) $('#hubKpiTotal').textContent = String(totalAll);
+  if ($('#hubKpiTotalSub')) $('#hubKpiTotalSub').textContent = `${companies.length} şirkət bazası · 4 portal`;
+  if ($('#hubKpiVergi')) $('#hubKpiVergi').textContent = String(totalVergi);
+  if ($('#hubKpiVergiSub')) $('#hubKpiVergiSub').textContent = `${map['vergi:gelen_qaime'] || 0} gələn · ${map['vergi:geden_qaime'] || 0} gedən`;
+  if ($('#hubKpiEmas')) $('#hubKpiEmas').textContent = String(totalEmas);
+  if ($('#hubKpiEmasSub')) $('#hubKpiEmasSub').textContent = `${map['emas:emas_muqavile'] || 0} müqavilə · ${map['emas:emas_deyisiklik'] || 0} dəyişiklik`;
+  if ($('#hubKpiIsb')) $('#hubKpiIsb').textContent = String(totalIsb);
+  if ($('#hubKpiIsbSub')) $('#hubKpiIsbSub').textContent = `${map['isb:isb_muqavile'] || 0} müqavilə · ${map['isb:isb_faktura'] || 0} faktura`;
+  if ($('#hubKpiGomruk')) $('#hubKpiGomruk').textContent = String(totalGomruk);
+  if ($('#hubKpiGomrukSub')) $('#hubKpiGomrukSub').textContent = `${map['gomruk:gomruk_beyanname'] || 0} YGB · ${map['gomruk:gomruk_idxal'] || 0} idxal · ${map['gomruk:gomruk_ixrac'] || 0} ixrac`;
+
+  // Window Badges
   if ($('#badgeGelen')) $('#badgeGelen').textContent = String(map['vergi:gelen_qaime'] || 0);
   if ($('#badgeGeden')) $('#badgeGeden').textContent = String(map['vergi:geden_qaime'] || 0);
   if ($('#badgeEvezlesen')) $('#badgeEvezlesen').textContent = String(map['vergi:vergi_evezlesen'] || 0);
@@ -1268,15 +1317,21 @@ async function loadDashboard() {
   if ($('#badgeEmasMuqavile')) $('#badgeEmasMuqavile').textContent = String(map['emas:emas_muqavile'] || 0);
   if ($('#badgeEmasDeyisiklik')) $('#badgeEmasDeyisiklik').textContent = String(map['emas:emas_deyisiklik'] || 0);
   if ($('#badgeEmasXitam')) $('#badgeEmasXitam').textContent = String(map['emas:emas_xitam'] || 0);
+  if ($('#badgeIsbMuqavile')) $('#badgeIsbMuqavile').textContent = String(map['isb:isb_muqavile'] || 0);
+  if ($('#badgeIsbFaktura')) $('#badgeIsbFaktura').textContent = String(map['isb:isb_faktura'] || 0);
   if ($('#badgeIsb')) $('#badgeIsb').textContent = String(totalIsb);
+  if ($('#badgeGomrukBeyanname')) $('#badgeGomrukBeyanname').textContent = String(map['gomruk:gomruk_beyanname'] || 0);
+  if ($('#badgeGomrukIdxal')) $('#badgeGomrukIdxal').textContent = String(map['gomruk:gomruk_idxal'] || 0);
+  if ($('#badgeGomrukIxrac')) $('#badgeGomrukIxrac').textContent = String(map['gomruk:gomruk_ixrac'] || 0);
+  if ($('#badgeGomrukOdenis')) $('#badgeGomrukOdenis').textContent = String(map['gomruk:gomruk_odenis'] || 0);
   if ($('#badgeAllDocs')) $('#badgeAllDocs').textContent = String(totalAll);
 
   const latestRun = data.lastRuns?.[0];
-  if ($('#kpiLastAnalyze')) {
-    $('#kpiLastAnalyze').textContent = latestRun
-      ? fmtAzDate(latestRun.finished_at || latestRun.started_at)
-      : '—';
-  }
+  const lastSyncStr = latestRun
+    ? fmtAzDate(latestRun.finished_at || latestRun.started_at)
+    : '—';
+  if ($('#hubLastSync')) $('#hubLastSync').textContent = lastSyncStr;
+  if ($('#kpiLastAnalyze')) $('#kpiLastAnalyze').textContent = lastSyncStr;
   if ($('#kpiLastAnalyzeSub')) {
     $('#kpiLastAnalyzeSub').textContent = latestRun
       ? `${latestRun.portal.toUpperCase()} · ${latestRun.new_count} yeni, ${latestRun.updated_count} yenilənən`
@@ -1811,6 +1866,7 @@ function renderBgSyncState(bg) {
     if ($('#bgStepVergi')) $('#bgStepVergi').textContent = bg.steps.vergi || '—';
     if ($('#bgStepEmas')) $('#bgStepEmas').textContent = bg.steps.emas || '—';
     if ($('#bgStepIsb')) $('#bgStepIsb').textContent = bg.steps.isb || '—';
+    if ($('#bgStepGomruk')) $('#bgStepGomruk').textContent = bg.steps.gomruk || '—';
   }
   const togBtn = $('#btnToggleBgWindowInline');
   if (togBtn) togBtn.textContent = bg.windowVisible ? '🙈 Pəncərəni Gizlət' : '👁️ Pəncərəni Göstər';
@@ -1948,6 +2004,52 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   setInterval(pollRpaStatus, 1800);
 
+  const PORTAL_QUICK_TABS = {
+    vergi: [
+      ['vergi', '', 'Hamısı'],
+      ['vergi', 'gelen_qaime', 'Gələn qaimələr'],
+      ['vergi', 'geden_qaime', 'Göndərilən qaimələr'],
+      ['vergi', 'vergi_evezlesen', 'Əvəzləşən'],
+      ['vergi', 'edv_depozit', 'ƏDV depozit'],
+      ['vergi', 'vergi_ohdelik', 'Öhdəliklər'],
+    ],
+    emas: [
+      ['emas', '', 'Hamısı'],
+      ['emas', 'emas_muqavile', 'Qüvvədə müqavilələr'],
+      ['emas', 'emas_deyisiklik', 'Dəyişikliklər'],
+      ['emas', 'emas_xitam', 'Xitam əmrləri'],
+    ],
+    isb: [
+      ['isb', '', 'Hamısı'],
+      ['isb', 'isb_muqavile', 'Müqavilələr'],
+      ['isb', 'isb_faktura', 'Fakturalar'],
+    ],
+    gomruk: [
+      ['gomruk', '', 'Hamısı'],
+      ['gomruk', 'gomruk_beyanname', 'Bəyannamələr (YGB)'],
+      ['gomruk', 'gomruk_idxal', 'İdxal'],
+      ['gomruk', 'gomruk_ixrac', 'İxrac'],
+      ['gomruk', 'gomruk_odenis', 'Rüsum & Ödənişlər'],
+    ],
+    '': [
+      ['', '', 'Bütün portallar'],
+      ['vergi', '', 'Vergi'],
+      ['emas', '', 'ƏMAS'],
+      ['isb', '', 'İSB'],
+      ['gomruk', '', 'Gömrük'],
+    ],
+  };
+
+  const renderDocsQuickTabs = (portal = '', docType = '') => {
+    const wrap = $('#docsQuickTabs');
+    if (!wrap) return;
+    const list = PORTAL_QUICK_TABS[portal] || PORTAL_QUICK_TABS[''];
+    wrap.innerHTML = list.map(([p, dt, label]) => {
+      const active = p === portal && dt === docType;
+      return `<button class="docs-quick-tab ${active ? 'active' : ''}" type="button" data-quick-doc-tab="${esc(p)}|${esc(dt)}">${esc(label)}</button>`;
+    }).join('');
+  };
+
   const findDocsNavBtn = (portal = '', docType = '') => {
     const exact = $$('.nav-item[data-tab="docs"]').find(
       (b) => (b.dataset.portal || '') === portal && (b.dataset.doctype || '') === docType
@@ -1968,6 +2070,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     $$('.tab-panel').forEach((p) => p.classList.toggle('hidden', p.id !== `tab-${tab}`));
     const ttl = customTitle || activeBtn?.dataset?.title || TAB_TITLES[tab] || 'PortalMonitor';
     if ($('#topbarTitle')) $('#topbarTitle').textContent = ttl;
+    const isHub = tab === 'companies';
+    $('#btnBackToHub')?.classList.toggle('hidden', isHub);
   };
 
   const openDocsView = async (portal = '', docType = '', customTitle = null) => {
@@ -1975,18 +2079,55 @@ document.addEventListener('DOMContentLoaded', async () => {
     if ($('#filterDocType')) $('#filterDocType').value = docType;
     const btn = findDocsNavBtn(portal, docType);
     const title = customTitle || btn?.dataset?.title || (docType ? DOC_LABELS[docType] : 'Bütün sənədlər');
+    renderDocsQuickTabs(portal, docType);
     switchTab('docs', btn, title);
     await loadDocuments(portal, docType);
   };
 
-  $$('.nav-group-title').forEach((hdr) => {
-    hdr.addEventListener('click', () => {
-      const grp = hdr.closest('.nav-group');
-      if (!grp) return;
-      const collapsed = grp.classList.toggle('collapsed');
-      const chev = hdr.querySelector('.nav-chev');
-      if (chev) chev.textContent = collapsed ? '▸' : '▾';
-    });
+  // Back to Hub & Brand Home click
+  $('#btnBackToHub')?.addEventListener('click', () => switchTab('companies'));
+  $('#btnGoHomeBrand')?.addEventListener('click', () => switchTab('companies'));
+
+  // Layout switcher (Bento vs 5-Sütun)
+  const applyLayoutMode = (mode) => {
+    const grid = $('#hubColumnsGrid');
+    const clean = mode === 'columns' ? 'columns' : 'bento';
+    if (grid) {
+      grid.classList.toggle('layout-bento', clean === 'bento');
+      grid.classList.toggle('layout-columns', clean === 'columns');
+    }
+    $$('.layout-toggle-btn').forEach((b) => b.classList.toggle('active', b.dataset.layout === clean));
+    localStorage.setItem('pm_layout_mode', clean);
+  };
+  applyLayoutMode(localStorage.getItem('pm_layout_mode') || 'bento');
+  $$('.layout-toggle-btn').forEach((btn) => {
+    btn.addEventListener('click', () => applyLayoutMode(btn.dataset.layout));
+  });
+
+  // Theme switcher (Light / Dark)
+  const applyTheme = (theme) => {
+    const isDark = theme === 'dark';
+    document.documentElement.setAttribute('data-theme', isDark ? 'dark' : 'light');
+    if ($('#themeToggleIcon')) $('#themeToggleIcon').textContent = isDark ? '☀️' : '🌙';
+    localStorage.setItem('pm_theme', isDark ? 'dark' : 'light');
+  };
+  applyTheme(localStorage.getItem('pm_theme') || 'light');
+  $('#btnThemeToggle')?.addEventListener('click', () => {
+    const cur = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+    applyTheme(cur === 'dark' ? 'light' : 'dark');
+  });
+
+  // Toggle background sync log drawer
+  $('#btnToggleBgLogs')?.addEventListener('click', () => {
+    $('#bgSyncLogsWrap')?.classList.toggle('hidden');
+  });
+
+  // Quick sub-tabs inside Docs focused view
+  $('#docsQuickTabs')?.addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-quick-doc-tab]');
+    if (!btn) return;
+    const [p, dt] = btn.dataset.quickDocTab.split('|');
+    await openDocsView(p || '', dt || '');
   });
 
   const syncPortalContext = (portal, preferredDocType = null) => {
@@ -2006,6 +2147,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         modeHint.classList.remove('hidden');
       } else if (p === 'isb') {
         modeHint.innerHTML = '<strong>İSB rejimi:</strong> «İSB Portalını Aç» ilə daxil olub cədvəli açdıqdan sonra «🔍 İSB Səhifəsini Analiz Et» və ya aşağıdakı «Açıq Səhifədəki Cədvəli Tap» basın.';
+        modeHint.classList.remove('hidden');
+      } else if (p === 'gomruk') {
+        modeHint.innerHTML = '<strong>Gömrük rejimi:</strong> «Gömrük Portalını Aç» (e.customs.gov.az) ilə daxil olub YGB bəyannamə və ya ödəniş cədvəlini açdıqdan sonra «🔍 Gömrük Səhifəsini Analiz Et» və ya «Açıq Səhifədəki Cədvəli Tap» basın.';
         modeHint.classList.remove('hidden');
       } else {
         modeHint.classList.add('hidden');
@@ -2100,7 +2244,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     syncPortalContext(portal);
     const url = (PORTAL_DEFAULT_URLS[portal] || PORTAL_DEFAULT_URLS.vergi).trim();
     if (!url) return;
-    const pName = portal === 'emas' ? 'ƏMAS' : (portal === 'isb' ? 'İSB' : 'Vergi');
+    const pName = portal === 'emas' ? 'ƏMAS' : (portal === 'isb' ? 'İSB' : (portal === 'gomruk' ? 'Gömrük' : 'Vergi'));
     if (window.pmDesktop?.openPortal) {
       await window.pmDesktop.openPortal(url);
       notice(`${pName} portalı açıldı. Daxil olduqdan sonra səhifəni analiz edin.`, 'ok');
@@ -2115,6 +2259,19 @@ document.addEventListener('DOMContentLoaded', async () => {
       notice(`${pName} portalı yeni brauzer tabında açıldı.`, 'ok');
     }
   };
+
+  // Hub window quick portal launch & quick pilot shortcuts
+  $$('[data-quick-open-portal]').forEach((btn) => {
+    btn.addEventListener('click', () => openSelectedPortal(btn.dataset.quickOpenPortal));
+  });
+  $$('[data-quick-pilot]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const p = btn.dataset.quickPilot || 'vergi';
+      syncPortalContext(p);
+      switchTab('pilot');
+      if (p !== 'vergi' && $('#advancedSection')) $('#advancedSection').open = true;
+    });
+  });
 
   $('#pilotPortal')?.addEventListener('change', (e) => {
     syncPortalContext(e.target.value);
@@ -2258,6 +2415,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       vergi: $(`[data-sync-portal="${cid}:vergi"]`)?.checked !== false,
       emas: $(`[data-sync-portal="${cid}:emas"]`)?.checked !== false,
       isb: Boolean($(`[data-sync-portal="${cid}:isb"]`)?.checked),
+      gomruk: Boolean($(`[data-sync-portal="${cid}:gomruk"]`)?.checked),
     };
     return { id: Number(cid), asanPhone: phone.trim(), asanUserId: uid.trim(), syncPortals: portals };
   };

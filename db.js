@@ -190,9 +190,10 @@ function normalizeSyncPortals(raw) {
       vergi: p.vergi !== false,
       emas: p.emas !== false,
       isb: Boolean(p.isb),
+      gomruk: Boolean(p.gomruk),
     };
   } catch (_) {
-    return { vergi: true, emas: true, isb: false };
+    return { vergi: true, emas: true, isb: false, gomruk: false };
   }
 }
 
@@ -325,6 +326,8 @@ function getCompanyRow(companyId) {
     emasChanges: paths.emasChanges,
     emasTerminations: paths.emasTerminations,
     isbDir: paths.isbDir,
+    gomrukDir: paths.gomrukDir,
+    gomrukDeclarations: paths.gomrukDeclarations,
     backupDir: paths.backupDir,
   };
 }
@@ -425,6 +428,8 @@ function savePortalSnapshotFile(companyId, portal, docType, fileStem, dataObj) {
     else targetDir = ctx.paths.emasDir;
   } else if (portal === 'isb') {
     targetDir = ctx.paths.isbDir;
+  } else if (portal === 'gomruk') {
+    targetDir = docType === 'gomruk_beyanname' ? ctx.paths.gomrukDeclarations : ctx.paths.gomrukDir;
   }
   fs.mkdirSync(targetDir, { recursive: true });
   const safeStem = String(fileStem || 'doc').replace(/[^A-Za-z0-9._-]+/g, '_').slice(0, 80) || 'doc';
@@ -613,7 +618,7 @@ function listCompaniesWithStats() {
   return listCompanies().map((comp) => {
     const ctx = getCompanyCtx(comp.id);
     const rows = ctx.db.prepare('SELECT portal, COUNT(*) AS cnt FROM documents GROUP BY portal').all();
-    const byPortal = { vergi: 0, emas: 0, isb: 0 };
+    const byPortal = { vergi: 0, emas: 0, isb: 0, gomruk: 0 };
     let docCount = 0;
     for (const r of rows) {
       docCount += r.cnt;

@@ -87,6 +87,8 @@ function ensureCompanyFolders(voen, companyName, existingFolderName = '') {
     emasChanges: path.join(companyDir, 'emas', 'muqavile_deyisiklikleri'),
     emasTerminations: path.join(companyDir, 'emas', 'etibarli_xitam_emrleri'),
     isbDir: path.join(companyDir, 'isb'),
+    gomrukDir: path.join(companyDir, 'gomruk'),
+    gomrukDeclarations: path.join(companyDir, 'gomruk', 'beyannameler'),
     backupDir: path.join(companyDir, 'backup'),
   };
   Object.values(paths).forEach((p) => {

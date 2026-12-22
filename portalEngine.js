@@ -24,6 +24,7 @@ const PAGE_OVERLAY_JS = `
     '<button id="__pmGoVergi" style="background:rgba(255,255,255,0.14);color:#fff;border:none;border-radius:5px;padding:4px 8px;cursor:pointer;font-size:11px;">Vergi</button>' +
     '<button id="__pmGoEmas" style="background:rgba(255,255,255,0.14);color:#fff;border:none;border-radius:5px;padding:4px 8px;cursor:pointer;font-size:11px;">ƏMAS</button>' +
     '<button id="__pmGoIsb" style="background:rgba(255,255,255,0.14);color:#fff;border:none;border-radius:5px;padding:4px 8px;cursor:pointer;font-size:11px;">İSB</button>' +
+    '<button id="__pmGoGomruk" style="background:rgba(255,255,255,0.14);color:#fff;border:none;border-radius:5px;padding:4px 8px;cursor:pointer;font-size:11px;">Gömrük</button>' +
     '<button id="__pmBtnAnalyze" style="background:#1d63b8;color:#fff;border:none;border-radius:6px;padding:5px 10px;cursor:pointer;font-weight:600;">Tanıt / Analiz et</button>' +
     '<button id="__pmBtnFullInv" style="background:#16a34a;color:#fff;border:none;border-radius:6px;padding:5px 10px;cursor:pointer;font-weight:600;">Yenilərini Yüklə</button>' +
     '<span id="__pmStatusTxt" style="opacity:0.95;"></span>' +
@@ -33,6 +34,7 @@ const PAGE_OVERLAY_JS = `
   bar.querySelector('#__pmGoVergi')?.addEventListener('click', () => { location.href = 'https://new.e-taxes.gov.az/eportal/login'; });
   bar.querySelector('#__pmGoEmas')?.addEventListener('click', () => { location.href = 'https://eroom.e-social.gov.az/core.dashboard'; });
   bar.querySelector('#__pmGoIsb')?.addEventListener('click', () => { location.href = 'https://isb.az/'; });
+  bar.querySelector('#__pmGoGomruk')?.addEventListener('click', () => { location.href = 'https://e.customs.gov.az/'; });
 
   const st = bar.querySelector('#__pmStatusTxt');
   window.addEventListener('message', (e) => {
@@ -85,6 +87,7 @@ function detectPortal(url) {
   if (u.includes('e-taxes.gov.az')) return 'vergi';
   if (u.includes('e-social.gov.az') || u.includes('sosial.gov.az')) return 'emas';
   if (u.includes('isb.az')) return 'isb';
+  if (u.includes('customs.gov.az')) return 'gomruk';
   return 'other';
 }
 
@@ -1020,6 +1023,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     vergi: 'https://new.e-taxes.gov.az/eportal/login',
     emas: 'https://eroom.e-social.gov.az/core.dashboard',
     isb: 'https://isb.az/',
+    gomruk: 'https://e.customs.gov.az/',
   };
 
   async function getPortalTabOrOpen(mustMatchPortal = false, portalKey = 'vergi', allowLocalMock = false) {
@@ -1038,7 +1042,8 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       if (portalKey === 'vergi' && !low.includes('e-taxes.gov.az')) return null;
       if (portalKey === 'emas' && detected !== 'emas') return null;
       if (portalKey === 'isb' && detected !== 'isb') return null;
-      if (portalKey !== 'vergi' && portalKey !== 'emas' && portalKey !== 'isb' && detected === 'other') return null;
+      if (portalKey === 'gomruk' && detected !== 'gomruk') return null;
+      if (portalKey !== 'vergi' && portalKey !== 'emas' && portalKey !== 'isb' && portalKey !== 'gomruk' && detected === 'other') return null;
     }
     return portalWin;
   }
@@ -1662,6 +1667,13 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         if (cfg.allowFill) { loginLink.click(); return { state: 'navigating_auth' }; }
       }
 
+      if (!isAuthHost && cfg.portalKey === 'gomruk' && host.includes('customs.gov.az')) {
+        const loginLink = [...document.querySelectorAll('a, button')]
+          .find((el) => vis(el) && (/daxil ol|mygov|asan|digital\\s*login/.test(foldAz(el.innerText || ''))) && !/ç[ıi]x[ıi]ş/.test(foldAz(el.innerText || '')));
+        if (!loginLink) return { state: 'authenticated' };
+        if (cfg.allowFill) { loginLink.click(); return { state: 'navigating_auth' }; }
+      }
+
       // Check for waiting PIN1 4-digit code screen
       const codeContextMatch = txt.match(/(?:yoxlama\\s*kodu|təsdiq\\s*kodu|verification\\s*code|təhlükəsizlik\\s*kodu)[\\s:\\-]*([0-9]{4})/);
       if (codeContextMatch) {
@@ -2046,7 +2058,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
 
       const part = partitionForSessionKey(comp.sessionKey);
       const wantShow = ctrl0 ? Boolean(ctrl0.desiredVisible) : initShow;
-      const portals = comp.syncPortals || { vergi: true, emas: true, isb: false };
+      const portals = comp.syncPortals || { vergi: true, emas: true, isb: false, gomruk: false };
 
       await syncReport({
         status: 'running',
@@ -2054,7 +2066,13 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         companyName: comp.name,
         voen: comp.voen,
         verificationCode: '',
-        steps: { auth: 'Hazırlanır', vergi: portals.vergi ? 'Növbədə' : 'Seçilməyib', emas: portals.emas ? 'Növbədə' : 'Seçilməyib', isb: portals.isb ? 'Növbədə' : 'Seçilməyib' },
+        steps: {
+          auth: 'Hazırlanır',
+          vergi: portals.vergi ? 'Növbədə' : 'Seçilməyib',
+          emas: portals.emas ? 'Növbədə' : 'Seçilməyib',
+          isb: portals.isb ? 'Növbədə' : 'Seçilməyib',
+          gomruk: portals.gomruk ? 'Növbədə' : 'Seçilməyib',
+        },
         message: `${comp.name} yenilənir...`,
         logLine: `Başladıldı: ${comp.name} (${comp.voen})`,
       });
@@ -2062,7 +2080,10 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       const vergiStartUrl = cmd.portalUrls?.vergi || PORTAL_URLS.vergi;
       const emasDefaultUrl = cmd.portalUrls?.emas || 'https://eroom.e-social.gov.az/core.dashboard';
       const isbStartUrl = cmd.portalUrls?.isb || PORTAL_URLS.isb;
-      const firstPortalUrl = portals.vergi ? vergiStartUrl : (portals.emas ? emasDefaultUrl : isbStartUrl);
+      const gomrukStartUrl = cmd.portalUrls?.gomruk || PORTAL_URLS.gomruk;
+      const firstPortalUrl = portals.vergi
+        ? vergiStartUrl
+        : (portals.emas ? emasDefaultUrl : (portals.isb ? isbStartUrl : gomrukStartUrl));
 
       const win = openPortal(firstPortalUrl, { show: wantShow, partition: part, forceReload: false });
       const compNotes = [];
@@ -2233,6 +2254,47 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         }
       }
 
+      // 4. GOMRUK
+      if (portals.gomruk) {
+        const gomrukFlows = activeFlows.filter((f) => f.portal === 'gomruk');
+        let gomrukSteps = {};
+        try { gomrukSteps = JSON.parse(gomrukFlows[0]?.steps_json || '{}'); } catch (_) {}
+        const gomrukUrl = cmd.portalUrls?.gomruk || gomrukSteps.url || gomrukStartUrl;
+        const authRes = await ensurePortalAuthenticated(win, comp, 'gomruk', gomrukUrl, !loadedInitial, myGen);
+        loadedInitial = true;
+        if (authRes.superseded || myGen !== localSyncGen) return;
+        if (authRes.aborted) { await syncReport({ status: 'stopped', verificationCode: '' }); return; }
+        if (authRes.ok) {
+          await dismissPortalModals(win, myGen);
+          let ran = 0;
+          for (const fl of gomrukFlows) {
+            let st = {};
+            try { st = JSON.parse(fl.steps_json || '{}'); } catch (_) {}
+            if (st.selector) {
+              if (st.url) { await loadAndWait(win, st.url, 14000); await sleepInterruptible(1400); }
+              await runExtract({ companyId: comp.id, portal: 'gomruk', docType: fl.doc_type, frameIndex: Number(st.frameIndex || 0), selector: st.selector, saveToDb: true }).catch(() => {});
+              ran++;
+            }
+          }
+          const gMsg = ran ? `${ran} cədvəl yeniləndi` : 'yol yoxdur';
+          if (ran > 0) {
+            compOkPortals++; totalOkPortals++;
+            await syncReport({ steps: { gomruk: `✓ ${gMsg}` }, logLine: `Gömrük: ${gMsg}` });
+            compNotes.push(`Gömrük: ${gMsg}`);
+          } else {
+            compFailPortals++; totalFailPortals++;
+            lastFailMessage = 'Gömrük üçün aktiv yol seçilməyib';
+            await syncReport({ steps: { gomruk: `⚠ ${gMsg}` }, logLine: `Gömrük: ${gMsg}` });
+            compNotes.push(`Gömrük: ⚠ ${gMsg}`);
+          }
+        } else {
+          compFailPortals++; totalFailPortals++;
+          lastFailMessage = authRes.error || 'Gömrük girişi alınmadı';
+          await syncReport({ steps: { gomruk: `⚠ ${lastFailMessage}` }, logLine: `Gömrük xətası: ${authRes.error}` });
+          compNotes.push('Gömrük: ⚠ giriş alınmadı');
+        }
+      }
+
       if (compOkPortals > 0) {
         const prefix = compFailPortals > 0 ? '⚠ Qismən: ' : '';
         await syncReport({ companyDone: { id: comp.id, summary: prefix + compNotes.join(' · ') } });
@@ -2243,7 +2305,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       await syncReport({
         status: 'error',
         verificationCode: '',
-        message: 'Heç bir portal (Vergi / ƏMAS / İSB) seçilməyib.',
+        message: 'Heç bir portal (Vergi / ƏMAS / İSB / Gömrük) seçilməyib.',
         logLine: 'Xəta: yeniləmək üçün ən azı bir portal seçilməlidir.',
       });
     } else if (totalOkPortals === 0 && totalFailPortals > 0) {

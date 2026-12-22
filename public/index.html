@@ -3,518 +3,738 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>PortalMonitor · Vergi / ƏMAS / İSB</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230f243e'/%3E%3Ctext x='4' y='12' font-size='10' fill='%23fff'%3EP%3C/text%3E%3C/svg%3E" />
+  <title>PortalMonitor · Vergi / ƏMAS / İSB / Gömrük</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%232563eb'/%3E%3Ctext x='4' y='12' font-size='10' fill='%23fff'%3EP%3C/text%3E%3C/svg%3E" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
   <div class="app-shell">
-    <!-- SOL MENYU (#0f243e, 220px) -->
-    <aside class="sidebar">
-      <div class="sidebar-scroll">
-        <div class="sidebar-brand">
-          <div class="brand-title">PortalMonitor</div>
-          <div class="brand-sub">v3.0.3 · Desktop App</div>
+    <!-- YUXARI KOMANDA PANELİ (SOL MENYU YOXDUR) -->
+    <header class="cmd-topbar">
+      <div class="cmd-topbar-inner">
+        <div class="cmd-left">
+          <button id="btnGoHomeBrand" class="brand-chip" type="button" title="Ana Pəncərələrə qayıt">
+            <span class="brand-logo" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                <rect x="3" y="3" width="7" height="7" rx="1.6"/>
+                <rect x="14" y="3" width="7" height="7" rx="1.6"/>
+                <rect x="3" y="14" width="7" height="7" rx="1.6"/>
+                <rect x="14" y="14" width="7" height="7" rx="1.6"/>
+              </svg>
+            </span>
+            <span class="brand-meta">
+              <span class="brand-title">PortalMonitor</span>
+              <span class="brand-sub">v3.1.0 · Desktop App</span>
+            </span>
+          </button>
+
+          <button id="btnBackToHub" class="btn sm back-hub-btn hidden" type="button">← Ana Pəncərələr</button>
+          <span class="topbar-divider"></span>
+          <span class="topbar-page-title" id="topbarTitle">Komanda Mərkəzi</span>
+          <span id="rpaStagePill" class="pill stage-pill">Hazır</span>
         </div>
-        <nav>
-          <div class="nav-group">
-            <button class="nav-group-title" type="button"><span>Əsas İşlər</span><span class="nav-chev">▾</span></button>
-            <div class="nav-group-items">
-              <button class="nav-item active" data-tab="companies" type="button"><span class="nav-item-label">🏢 Bazalar &amp; Yeniləmə</span></button>
-              <button class="nav-item" data-tab="pilot" type="button"><span class="nav-item-label">⚡ Əl ilə Oxuma &amp; Yol Öyrət</span></button>
-              <button class="nav-item" data-tab="dashboard" type="button"><span class="nav-item-label">📊 Dashboard</span></button>
-            </div>
+
+        <div class="cmd-right">
+          <div class="company-select-wrap" title="Aktiv şirkət bazası">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M3 21h18M5 21V7l8-4v18M19 21V11l-6-4"/>
+            </svg>
+            <select id="companySelect" title="Aktiv şirkət bazası"></select>
           </div>
 
-          <div class="nav-group">
-            <button class="nav-group-title" type="button"><span>Vergi Xidməti</span><span class="nav-chev">▾</span></button>
-            <div class="nav-group-items">
-              <button class="nav-item" data-tab="docs" data-portal="vergi" data-doctype="gelen_qaime" data-title="Gələn qaimələr" type="button">
-                <span class="nav-item-label">📥 Gələn qaimələr</span>
-                <span class="nav-badge" id="badgeGelen">0</span>
-              </button>
-              <button class="nav-item" data-tab="docs" data-portal="vergi" data-doctype="geden_qaime" data-title="Göndərilən qaimələr" type="button">
-                <span class="nav-item-label">📤 Göndərilən qaimələr</span>
-                <span class="nav-badge" id="badgeGeden">0</span>
-              </button>
-              <button class="nav-item" data-tab="docs" data-portal="vergi" data-doctype="vergi_evezlesen" data-title="Əvəzləşən qaimələr" type="button">
-                <span class="nav-item-label">🔄 Əvəzləşən qaimələr</span>
-                <span class="nav-badge" id="badgeEvezlesen">0</span>
-              </button>
-              <button class="nav-item" data-tab="docs" data-portal="vergi" data-doctype="edv_depozit" data-title="ƏDV depozit" type="button">
-                <span class="nav-item-label">🏦 ƏDV depozit</span>
-                <span class="nav-badge" id="badgeEdv">0</span>
-              </button>
-              <button class="nav-item" data-tab="docs" data-portal="vergi" data-doctype="vergi_ohdelik" data-title="Vergi öhdəlikləri" type="button">
-                <span class="nav-item-label">🧾 Vergi öhdəlikləri</span>
-                <span class="nav-badge" id="badgeOhdelik">0</span>
-              </button>
-            </div>
-          </div>
-
-          <div class="nav-group">
-            <button class="nav-group-title" type="button"><span>ƏMAS</span><span class="nav-chev">▾</span></button>
-            <div class="nav-group-items">
-              <button class="nav-item" data-tab="docs" data-portal="emas" data-doctype="emas_muqavile" data-title="Qüvvədə olan əmək müqavilələri" title="Qüvvədə olan əmək müqavilələri" type="button">
-                <span class="nav-item-label">📋 Qüvvədə müqavilələr</span>
-                <span class="nav-badge" id="badgeEmasMuqavile">0</span>
-              </button>
-              <button class="nav-item" data-tab="docs" data-portal="emas" data-doctype="emas_deyisiklik" data-title="Əmək müqaviləsinə dəyişiklik" type="button">
-                <span class="nav-item-label">📝 Müqaviləyə dəyişiklik</span>
-                <span class="nav-badge" id="badgeEmasDeyisiklik">0</span>
-              </button>
-              <button class="nav-item" data-tab="docs" data-portal="emas" data-doctype="emas_xitam" data-title="Etibarlı xitam əmrləri" type="button">
-                <span class="nav-item-label">📕 Etibarlı xitam əmrləri</span>
-                <span class="nav-badge" id="badgeEmasXitam">0</span>
-              </button>
-            </div>
-          </div>
-
-          <div class="nav-group">
-            <button class="nav-group-title" type="button"><span>İSB &amp; Arxiv</span><span class="nav-chev">▾</span></button>
-            <div class="nav-group-items">
-              <button class="nav-item" data-tab="docs" data-portal="isb" data-doctype="" data-title="İSB Sığorta" type="button">
-                <span class="nav-item-label">🛡️ İSB Sığorta</span>
-                <span class="nav-badge" id="badgeIsb">0</span>
-              </button>
-              <button class="nav-item" data-tab="docs" data-portal="" data-doctype="" data-title="Bütün sənədlər" type="button">
-                <span class="nav-item-label">📁 Bütün sənədlər</span>
-                <span class="nav-badge" id="badgeAllDocs">0</span>
-              </button>
-            </div>
-          </div>
-
-          <div class="nav-group">
-            <button class="nav-group-title" type="button"><span>Sistem &amp; Baza</span><span class="nav-chev">▾</span></button>
-            <div class="nav-group-items">
-              <button class="nav-item" data-tab="flows" type="button"><span class="nav-item-label">🧭 Öyrədilmiş Yollar</span></button>
-              <button class="nav-item" data-tab="backups" type="button"><span class="nav-item-label">💾 Backup &amp; Baza</span></button>
-              <button class="nav-item" data-tab="settings" type="button"><span class="nav-item-label">⚙️ Sazlamalar</span></button>
-            </div>
-          </div>
-        </nav>
-      </div>
-
-      <div class="sidebar-foot">
-        <div class="foot-row">
-          <span>Disk: <code id="sidebarDriveBadge">D:\</code></span>
-          <span>Port: <code id="sidebarPortBadge">8780</code></span>
-        </div>
-        <div id="sidebarDataRoot" class="foot-path">D:\PortalMonitorData</div>
-      </div>
-    </aside>
-
-    <!-- SAĞ ƏSAS İŞ SAHƏSİ -->
-    <div class="content-shell">
-      <header class="topbar">
-        <div class="topbar-left">
-          <span class="topbar-page-title" id="topbarTitle">Bazalar &amp; Avto-Yeniləmə</span>
-          <span id="rpaStagePill" class="pill">Hazır</span>
-        </div>
-        <div class="topbar-right">
-          <select id="companySelect" title="Aktiv şirkət bazası"></select>
           <span id="extStatusBadge" class="pill ext-pill offline">
             <span class="status-dot"></span>
             <span id="extStatusText">Brauzer hazırlanır...</span>
           </span>
-          <select id="topbarPortalSelect" title="Hansı portal açılsın" style="padding:6px 8px; border:1px solid var(--border); border-radius:6px; font-weight:600;">
-            <option value="vergi">Vergi</option>
-            <option value="emas">ƏMAS</option>
-            <option value="isb">İSB</option>
-          </select>
-          <button id="btnOpenNormalTab" class="btn primary" type="button">🌐 Vergi Portalını Aç</button>
-        </div>
-      </header>
 
-      <main class="main">
-        <div id="globalNotice" class="notice hidden"></div>
-        <div id="updateBanner" class="notice ok hidden" style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
-          <span id="updateBannerText">Yeni versiya mövcuddur.</span>
-          <div class="row" style="gap:8px; align-items:center;">
-            <button id="btnBannerDownload" class="btn primary sm hidden" type="button">Endir və Qur</button>
-            <button id="btnBannerRestart" class="btn ok sm hidden" type="button">Yenidən Başlat və Yenilə</button>
+          <div class="portal-launch-group">
+            <select id="topbarPortalSelect" title="Hansı portal açılsın">
+              <option value="vergi">Vergi</option>
+              <option value="emas">ƏMAS</option>
+              <option value="isb">İSB</option>
+              <option value="gomruk">Gömrük</option>
+            </select>
+            <button id="btnOpenNormalTab" class="btn primary sm" type="button">🌐 Vergi Portalını Aç</button>
+          </div>
+
+          <div class="layout-toggle" role="group" aria-label="Pəncərə düzülüşü">
+            <button id="btnLayoutBento" class="layout-toggle-btn active" data-layout="bento" type="button" title="Bento pəncərələr düzülüşü">Bento</button>
+            <button id="btnLayoutColumns" class="layout-toggle-btn" data-layout="columns" type="button" title="5 bərabər sütun düzülüşü">5-Sütun</button>
+          </div>
+
+          <div class="util-actions">
+            <button class="icon-btn nav-item" data-tab="pilot" data-title="Əl ilə Oxuma &amp; Yol Öyrət" type="button" title="Əl ilə Oxuma &amp; Yol Öyrət">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+            </button>
+            <button class="icon-btn nav-item" data-tab="flows" data-title="Öyrədilmiş Yollar" type="button" title="Öyrədilmiş Yollar">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M16.24 7.76l-2.12 6.36-6.36 2.12 2.12-6.36 6.36-2.12z"/></svg>
+            </button>
+            <button class="icon-btn nav-item" data-tab="backups" data-title="Backup &amp; Baza" type="button" title="Backup &amp; Baza">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4.03 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4.03 3 9 3s9-1.34 9-3"/></svg>
+            </button>
+            <button class="icon-btn nav-item" data-tab="settings" data-title="Sazlamalar" type="button" title="Sazlamalar">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>
+            </button>
+            <button id="btnThemeToggle" class="icon-btn" type="button" title="Açıq / Tünd tema">
+              <span id="themeToggleIcon">🌙</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- ƏSAS MƏRKƏZİ İŞ SAHƏSİ -->
+    <main class="main">
+      <div id="globalNotice" class="notice hidden"></div>
+      <div id="updateBanner" class="notice ok hidden" style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
+        <span id="updateBannerText">Yeni versiya mövcuddur.</span>
+        <div class="row" style="gap:8px; align-items:center;">
+          <button id="btnBannerDownload" class="btn primary sm hidden" type="button">Endir və Qur</button>
+          <button id="btnBannerRestart" class="btn ok sm hidden" type="button">Yenidən Başlat və Yenilə</button>
+        </div>
+      </div>
+
+      <!-- ANA EKRAN: YUXARIDA DASHBOARD + ORTADA MODULAR PƏNCƏRƏLƏR -->
+      <section id="tab-companies" class="tab-panel hub-view">
+        <!-- 1. YUXARI DASHBOARD ZOLAĞI -->
+        <div class="hub-dashboard-card">
+          <div class="hub-dash-head">
+            <div class="hub-dash-title-wrap">
+              <span class="hub-icon tint-primary">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M3 3v18h18M7 14l4-4 4 4 5-6"/></svg>
+              </span>
+              <div>
+                <h1 class="hub-dash-title" id="hubDashTitle">Dashboard · Şirkət seçilməyib</h1>
+                <div class="hub-dash-meta">
+                  <span>Son yenilənmə: <strong id="hubLastSync">—</strong></span>
+                  <span class="dot-sep">·</span>
+                  <span>Disk: <code id="sidebarDriveBadge">D:\</code></span>
+                  <span class="dot-sep">·</span>
+                  <span>Port: <code id="sidebarPortBadge">8780</code></span>
+                  <span class="dot-sep">·</span>
+                  <span id="sidebarDataRoot" class="meta-path">D:\PortalMonitorData</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="hub-dash-actions">
+              <label class="bg-mode-pill" title="Yeniləmə zamanı portal pəncərəsi gizli işləsin">
+                <input id="chkBgSyncMode" type="checkbox" checked />
+                <span>🔇 Alt fonda gizli</span>
+              </label>
+              <button class="btn sm nav-item" data-tab="dashboard" data-title="Detallı Dashboard" type="button">📊 Tarixçə</button>
+              <button class="btn sm nav-item" data-tab="docs" data-portal="" data-doctype="" data-title="Bütün sənədlər" type="button">
+                📁 Bütün sənədlər <span class="mini-count" id="badgeAllDocs">0</span>
+              </button>
+              <button id="btnSyncAllCompanies" class="btn ok" type="button">⚡ Hamısını Yenilə</button>
+            </div>
+          </div>
+
+          <!-- 5 ÜMUMİ KPI KARTI -->
+          <div class="hub-kpi-row">
+            <button class="hub-kpi-tile kpi-primary" data-open-docs="|" type="button">
+              <div class="hub-kpi-top">
+                <span>Ümumi Sənəd</span>
+                <span class="kpi-pill tint-primary" id="hubKpiSize">0 KB</span>
+              </div>
+              <div class="hub-kpi-val" id="hubKpiTotal">0</div>
+              <div class="hub-kpi-sub" id="hubKpiTotalSub">Bütün portallar üzrə</div>
+            </button>
+
+            <button class="hub-kpi-tile kpi-vergi" data-open-docs="vergi|" type="button">
+              <div class="hub-kpi-top">
+                <span>Vergi Xidməti</span>
+                <span class="accent-dot dot-vergi"></span>
+              </div>
+              <div class="hub-kpi-val" id="hubKpiVergi">0</div>
+              <div class="hub-kpi-sub" id="hubKpiVergiSub">Qaimələr · ƏDV · Öhdəlik</div>
+            </button>
+
+            <button class="hub-kpi-tile kpi-emas" data-open-docs="emas|" type="button">
+              <div class="hub-kpi-top">
+                <span>ƏMAS</span>
+                <span class="accent-dot dot-emas"></span>
+              </div>
+              <div class="hub-kpi-val" id="hubKpiEmas">0</div>
+              <div class="hub-kpi-sub" id="hubKpiEmasSub">Müqavilə · Dəyişiklik · Xitam</div>
+            </button>
+
+            <button class="hub-kpi-tile kpi-isb" data-open-docs="isb|" type="button">
+              <div class="hub-kpi-top">
+                <span>İSB Sığorta</span>
+                <span class="accent-dot dot-isb"></span>
+              </div>
+              <div class="hub-kpi-val" id="hubKpiIsb">0</div>
+              <div class="hub-kpi-sub" id="hubKpiIsbSub">Müqavilələr · Fakturalar</div>
+            </button>
+
+            <button class="hub-kpi-tile kpi-gomruk" data-open-docs="gomruk|" type="button">
+              <div class="hub-kpi-top">
+                <span>Gömrük</span>
+                <span class="kpi-pill tint-gomruk">YENİ</span>
+              </div>
+              <div class="hub-kpi-val" id="hubKpiGomruk">0</div>
+              <div class="hub-kpi-sub" id="hubKpiGomrukSub">YGB · İdxal · İxrac · Rüsum</div>
+            </button>
           </div>
         </div>
 
-        <!-- TAB 1: QAİMƏ YÜKLƏMƏ (Əl ilə & Yol Öyrət) -->
-        <section id="tab-pilot" class="tab-panel hidden">
-          <!-- 4 KPI KARTI -->
-          <div class="kpi-grid">
-            <div class="kpi" id="kpiCardTotalDocs">
-              <div class="kpi-label">Ümumi sənəd</div>
-              <div class="kpi-val" id="kpiTotalDocs">0</div>
-              <div class="kpi-sub" id="kpiTotalDocsSub">Aktiv şirkət bazası</div>
+        <!-- CANLI ALT-FON SİNXRONİZASİYA ZOLAĞI -->
+        <aside id="bgSyncPanel" class="sync-strip-card">
+          <div class="sync-strip-top">
+            <div class="sync-strip-title-row">
+              <span class="sync-live-indicator"></span>
+              <strong class="sync-strip-heading">Alt-Fon Sinxronizasiya</strong>
+              <span id="bgSyncBadge" class="pill">Hazır</span>
+              <div id="bgSyncActiveInfo" class="hidden sync-active-inline">
+                <strong id="bgSyncCompName"></strong>
+                <span id="bgSyncStatusMsg"></span>
+              </div>
             </div>
-            <div class="kpi" id="kpiCardLastAnalyze">
-              <div class="kpi-label">Son analiz / yenilənmə</div>
-              <div class="kpi-val" id="kpiLastAnalyze" style="font-size:15px;">—</div>
-              <div class="kpi-sub" id="kpiLastAnalyzeSub">Portal yoxlanışı</div>
-            </div>
-            <div class="kpi" id="kpiCardDbSize">
-              <div class="kpi-label">Baza həcmi</div>
-              <div class="kpi-val" id="kpiDbSize">0 KB</div>
-              <div class="kpi-sub" id="kpiDbDriveSub">D:\PortalMonitorData</div>
-            </div>
-            <div class="kpi" id="kpiCardBackupCount">
-              <div class="kpi-label">Backup sayı</div>
-              <div class="kpi-val" id="kpiBackupCount">0</div>
-              <div class="kpi-sub">Avtomatik .db.gz</div>
+            <div class="row" style="gap:6px; align-items:center;">
+              <button id="btnToggleBgWindowInline" class="btn sm" type="button">👁️ Pəncərəni Göstər</button>
+              <button id="btnStopBgSync" class="btn warn sm hidden" type="button">⏹ Dayandır</button>
+              <button id="btnToggleBgLogs" class="btn sm" type="button">🧾 Log</button>
             </div>
           </div>
 
-          <div id="extSetupCard" class="card hidden" style="background:#fff8e6; border-color:#e6c980;">
+          <!-- PIN1 gözləmə bildirişi -->
+          <div id="bgSyncPinBox" class="note-banner hidden" style="margin-top:8px;">
             <div class="row" style="justify-content:space-between; align-items:center;">
-              <div>
-                <h2 class="card-title" style="margin-bottom:4px;">Bir dəfəlik quraşdırma: Chrome Bağlayıcı (Extension)</h2>
-                <div style="font-size:12.5px; line-height:1.55;">
-                  Chrome-da <code>chrome://extensions</code> açın → <strong>Developer mode</strong> → <strong>Load unpacked</strong> →
-                  <code id="extFolderPathCode">D:\PortalMonitor\extension</code> seçin.
+              <strong>📱 Telefonda PIN1 Təsdiqi Gözlənilir</strong>
+              <span id="bgSyncPinCode" class="pill pin-code-pill"></span>
+            </div>
+            <div id="bgSyncPinMsg" style="margin-top:6px;"></div>
+          </div>
+
+          <!-- CAPTCHA / əlavə təsdiq xəbərdarlığı -->
+          <div id="bgSyncPausedBox" class="notice hidden" style="margin-top:8px; margin-bottom:0; background:#fff3cd; border-color:#e0a800; color:#664d03;">
+            <div id="bgSyncPausedMsg" style="font-weight:600; margin-bottom:8px;"></div>
+            <div class="row" style="gap:6px;">
+              <button id="btnShowBgWindow" class="btn primary sm" type="button">👁️ Pəncərəni Göstər</button>
+              <button id="btnResumeBgSync" class="btn ok sm" type="button">▶ Təsdiqlədim, Davam Et</button>
+            </div>
+          </div>
+
+          <div id="bgSyncSteps" class="sync-steps-grid">
+            <div class="bg-step-item"><span>1. ASAN İmza</span><strong id="bgStepAuth">—</strong></div>
+            <div class="bg-step-item"><span>2. Vergi</span><strong id="bgStepVergi">—</strong></div>
+            <div class="bg-step-item"><span>3. ƏMAS</span><strong id="bgStepEmas">—</strong></div>
+            <div class="bg-step-item"><span>4. İSB</span><strong id="bgStepIsb">—</strong></div>
+            <div class="bg-step-item"><span>5. Gömrük</span><strong id="bgStepGomruk">—</strong></div>
+          </div>
+
+          <div id="bgSyncLogsWrap" class="hidden" style="margin-top:8px;">
+            <div id="bgSyncLogs" class="log-box" style="height:130px; font-size:11.5px;">Hər hansı bazanın yanında «↻ Yenilə» düyməsini sıxın.</div>
+          </div>
+        </aside>
+
+        <!-- 2. ORTA MODULAR PƏNCƏRƏLƏR (BAZALAR + VERGİ + ƏMAS + İSB + GÖMRÜK) -->
+        <div id="hubColumnsGrid" class="hub-grid layout-bento">
+          <!-- PƏNCƏRƏ 1: BAZALAR VƏ YENİLƏMƏ -->
+          <div class="portal-window win-bazalar">
+            <div class="win-head">
+              <div class="win-title-group">
+                <span class="win-icon tint-primary">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4.03 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4.03 3 9 3s9-1.34 9-3"/></svg>
+                </span>
+                <div>
+                  <h2 class="win-title">Bazalar və Yeniləmə</h2>
+                  <div class="win-sub" id="companiesRootInfo">Şirkətlər · ASAN İmza · Avto-Yeniləmə</div>
                 </div>
               </div>
-              <button id="btnOpenExtSetup" class="btn primary sm" type="button">Uzantı Papkasını Aç</button>
-            </div>
-          </div>
-
-          <!-- TƏK YIĞCAM İDARƏETMƏ KARTI -->
-          <div class="card">
-            <h2 class="card-title" style="margin-bottom:10px;">Portallar üzrə Analiz və Avtomatik Yükləmə</h2>
-            <div class="row" style="align-items:flex-end;">
-              <div class="field">
-                <label for="pilotPortal">Portal</label>
-                <div class="row" style="gap:6px; align-items:center;">
-                  <select id="pilotPortal">
-                    <option value="vergi">Vergi Xidməti (e-taxes)</option>
-                    <option value="emas">ƏMAS (e-sosial)</option>
-                    <option value="isb">İSB</option>
-                  </select>
-                  <button id="btnOpenPortalInline" class="btn primary sm" type="button">🌐 Aç</button>
-                </div>
-              </div>
-              <div id="invDirField" class="field vergi-inv-field">
-                <label for="invDirSelect">İstiqamət</label>
-                <select id="invDirSelect">
-                  <option value="both">Hər ikisi (Gələnlər + Göndərilənlər)</option>
-                  <option value="gelen_qaime">Yalnız Gələnlər (Alış)</option>
-                  <option value="geden_qaime">Yalnız Göndərilənlər (Satış)</option>
-                </select>
-              </div>
-              <div id="invDateFromField" class="field vergi-inv-field">
-                <label id="lblInvDateFrom" for="invDateFrom">Başlanğıc tarix (boş = 01.01.2026)</label>
-                <input id="invDateFrom" type="date" />
-              </div>
-              <div id="invDateToField" class="field vergi-inv-field">
-                <label for="invDateTo">Son tarix (boş = bu gün)</label>
-                <input id="invDateTo" type="date" />
-              </div>
-            </div>
-            <div id="portalModeHint" class="note-banner hidden" style="margin-top:8px;"></div>
-
-            <div class="action-pair">
-              <button id="btnAnalyzeInvoices" class="btn primary lg" type="button">1. Tanıt / Analiz et</button>
-              <button id="btnDownloadAnalyzed" class="btn ok lg" type="button" disabled>2. Avtomat Yüklə</button>
-              <span id="pilotHintText" style="font-size:12px; color:var(--muted);">Proqramın öz daxili Portal pəncərəsində ASAN İmza ilə daxil olun, sonra basın (VÖEN avtomatik tanınır).</span>
+              <span class="win-pill tint-primary" id="hubCompCountPill">0 baza</span>
             </div>
 
-            <div id="analyzeBox" class="analyze-box hidden"></div>
-
-            <div id="syncBox" class="sync-box hidden">
-              <div class="row" style="justify-content:space-between; align-items:center;">
-                <strong id="syncProgressText">Hazırlanır...</strong>
-                <div class="row" style="gap:8px; align-items:center;">
-                  <button id="btnStopSync" class="btn warn sm hidden" type="button">⏹ Dayandır</button>
-                  <button id="btnGoToDocs" class="btn primary hidden" type="button">📁 Sənədlərə bax →</button>
-                </div>
-              </div>
-              <div class="progress-track">
-                <div id="syncProgressFill" class="progress-fill"></div>
-              </div>
-              <div id="syncNoteBox" class="note-banner hidden"></div>
-            </div>
-          </div>
-
-          <!-- AŞAĞIDA 2 SÜTUN: ÖYRƏDİLMİŞ YOLLAR + CANLI TEXNİKİ LOG -->
-          <div class="split">
-            <div class="card" style="margin-bottom:0;">
-              <div class="row" style="justify-content:space-between; align-items:center; margin-bottom:10px;">
-                <h3 class="card-title" style="margin:0; font-size:14.5px;">Öyrədilmiş Yollar</h3>
-                <button id="btnViewAllFlows" class="btn sm" type="button">Hamısına bax →</button>
-              </div>
-              <div id="pilotFlowsList" class="flow-mini-list"></div>
-            </div>
-
-            <div class="card" style="margin-bottom:0;">
-              <h3 class="card-title" style="font-size:14.5px;">Canlı Texniki Log</h3>
-              <div id="rpaLogs" class="log-box">Hələ əməliyyat yoxdur.</div>
-            </div>
-          </div>
-
-          <!-- ƏLAVƏ BÖLMƏ: DİGƏR SƏHİFƏLƏRİ SADƏ OXUMA -->
-          <details id="advancedSection" class="adv-details">
-            <summary>➕ Digər Səhifələri Oxu (Əvəzləşən qaimələr / ƏDV / ƏMAS / İSB)</summary>
-
-            <div class="card" style="margin-top:8px;">
-              <h3 class="card-title" style="font-size:14px;">Açıq Portal Səhifəsindən Məlumat Götürmə</h3>
-              <p class="hint" style="margin-top:0;">Portalda istədiyiniz səhifəni (məsələn, <strong>Əvəzləşən qaimələr</strong>, ƏDV depozit, ƏMAS və ya İSB) açın, aşağıdan sənəd növünü seçib düyməyə basın:</p>
-              <div class="row" style="align-items:flex-end;">
-                <div class="field" style="min-width:260px;">
-                  <label for="selDocType">Hansı sənəd növü kimi yazılsın?</label>
-                  <select id="selDocType">
-                    <option value="vergi_evezlesen">Vergi · Əvəzləşən qaimələr</option>
-                    <option value="edv_depozit">Vergi · ƏDV depozit</option>
-                    <option value="vergi_ohdelik">Vergi · Vergi öhdəlikləri</option>
-                    <option value="gelen_qaime">Vergi · Gələn qaimələr (siyahıdan)</option>
-                    <option value="geden_qaime">Vergi · Göndərilən qaimələr (siyahıdan)</option>
-                    <option value="emas_auto">ƏMAS · Avtomatik ayır (Müqavilə / Dəyişiklik / Xitam)</option>
-                    <option value="emas_muqavile">ƏMAS · Qüvvədə olan əmək müqavilələri</option>
-                    <option value="emas_deyisiklik">ƏMAS · Əmək müqaviləsinə dəyişiklik</option>
-                    <option value="emas_xitam">ƏMAS · Etibarlı xitam əmrləri</option>
-                    <option value="emas_isciler">ƏMAS · İşçilər</option>
-                    <option value="isb_muqavile">İSB · Sığorta müqavilələri</option>
-                    <option value="isb_faktura">İSB · Hesab-fakturalar</option>
-                  </select>
-                </div>
-                <button id="btnInspectPage" class="btn primary" type="button">🔍 Açıq Səhifədəki Cədvəli Tap</button>
-              </div>
-            </div>
-
-            <div class="card" style="margin-bottom:0;">
-              <h3 class="card-title" style="font-size:14px;">Səhifədə Tapılan Cədvəl və Siyahılar</h3>
-              <div id="inspectOutput" style="color:var(--muted);">Açıq portal səhifəsindəki cədvəl və siyahılar burada görünəcək — qarşısındakı yaşıl düyməyə basmaqla bütün səhifələr bazaya yazılacaq.</div>
-            </div>
-          </details>
-        </section>
-
-        <!-- TAB 2: DASHBOARD -->
-        <section id="tab-dashboard" class="tab-panel hidden">
-          <div class="card">
-            <h2 class="card-title" id="dashCompanyHeader">Şirkət Dashboard-u</h2>
-            <div id="dashKpis" class="kpi-grid"></div>
-          </div>
-          <div class="card">
-            <h2 class="card-title">Son Sinxronizasiya Prosesləri</h2>
-            <div id="dashRunsWrap" class="table-wrap"></div>
-          </div>
-        </section>
-
-        <!-- TAB 3: ŞİRKƏT BAZALARI & ALT-FON AVTO-YENİLƏMƏ -->
-        <section id="tab-companies" class="tab-panel">
-          <div class="card" style="padding:14px 16px;">
-            <div class="row" style="justify-content:space-between; align-items:center; gap:12px;">
-              <div>
-                <h2 class="card-title" style="margin:0 0 2px;">Şirkət Bazaları, ASAN İmza &amp; Avtomatik Yeniləmə</h2>
-                <span id="companiesRootInfo" style="font-size:12px; color:var(--muted);"></span>
-              </div>
-              <div class="row" style="align-items:center; gap:10px;">
-                <label style="display:inline-flex; align-items:center; gap:6px; font-size:12.5px; cursor:pointer; background:#f4f8fd; border:1px solid var(--border); padding:6px 10px; border-radius:6px;">
-                  <input id="chkBgSyncMode" type="checkbox" checked />
-                  <span>🔇 Alt fonda işlət (gizli)</span>
-                </label>
-                <button id="btnSyncAllCompanies" class="btn ok" type="button">⚡ Hamısını Yenilə</button>
-              </div>
-            </div>
-          </div>
-
-          <div class="v3-hub-grid">
-            <div>
+            <div class="win-body bazalar-body">
               <div id="companiesWrap"></div>
 
-              <details id="addCompanyBox" class="adv-details" style="margin-top:8px;">
+              <details id="addCompanyBox" class="adv-details compact-details">
                 <summary>➕ Yeni Şirkət Bazası Əlavə Et</summary>
-                <div class="card" style="margin-top:8px;">
-                  <div class="row" style="align-items:flex-end;">
-                    <div class="field" style="flex:1; min-width:200px;">
-                      <label for="newCompName">Şirkətin adı</label>
-                      <input id="newCompName" type="text" placeholder="Məs: FMC LOGİSTİKA MMC" />
-                    </div>
+                <div class="add-comp-form">
+                  <div class="field">
+                    <label for="newCompName">Şirkətin adı</label>
+                    <input id="newCompName" type="text" placeholder="Məs: FMC LOGİSTİKA MMC" />
+                  </div>
+                  <div class="add-comp-row">
                     <div class="field">
                       <label for="newCompVoen">VÖEN (10 rəqəm)</label>
                       <input id="newCompVoen" type="text" maxlength="10" placeholder="1400000000" />
                     </div>
                     <div class="field">
-                      <label for="newCompPhone">ASAN İmza Mobil (istəyə bağlı)</label>
+                      <label for="newCompPhone">ASAN Mobil</label>
                       <input id="newCompPhone" type="text" placeholder="+99450..." />
                     </div>
+                  </div>
+                  <div class="add-comp-row">
                     <div class="field">
                       <label for="newCompAsanId">ASAN İstifadəçi İD</label>
                       <input id="newCompAsanId" type="text" maxlength="12" placeholder="123456" />
                     </div>
-                    <button id="btnAddCompany" class="btn primary" type="button">Baza Yarat</button>
+                    <button id="btnAddCompany" class="btn primary" type="button" style="align-self:flex-end;">Baza Yarat</button>
                   </div>
                 </div>
               </details>
             </div>
-
-            <aside id="bgSyncPanel" class="card" style="margin-bottom:0; position:sticky; top:12px;">
-              <div class="row" style="justify-content:space-between; align-items:center; margin-bottom:10px;">
-                <h3 class="card-title" style="margin:0; font-size:14.5px;">Alt-Fon Sinxronizasiya</h3>
-                <span id="bgSyncBadge" class="pill">Hazır</span>
-              </div>
-
-              <div id="bgSyncActiveInfo" class="hidden" style="margin-bottom:10px; font-size:12.5px;">
-                <strong id="bgSyncCompName"></strong> <span id="bgSyncStatusMsg" style="color:var(--muted);"></span>
-              </div>
-
-              <!-- PIN1 gözləmə bildirişi -->
-              <div id="bgSyncPinBox" class="note-banner hidden" style="margin-top:0; margin-bottom:10px;">
-                <div class="row" style="justify-content:space-between; align-items:center;">
-                  <strong>📱 Telefonda PIN1 Təsdiqi Gözlənilir</strong>
-                  <span id="bgSyncPinCode" class="pill" style="background:var(--navy);color:#fff;font-family:Consolas,monospace;"></span>
-                </div>
-                <div id="bgSyncPinMsg" style="margin-top:6px;"></div>
-              </div>
-
-              <!-- CAPTCHA / əlavə təsdiq xəbərdarlığı (pəncərə gizli qalır!) -->
-              <div id="bgSyncPausedBox" class="notice hidden" style="margin-bottom:10px; background:#fff3cd; border-color:#e0a800; color:#664d03;">
-                <div id="bgSyncPausedMsg" style="font-weight:600; margin-bottom:8px;"></div>
-                <div class="row" style="gap:6px;">
-                  <button id="btnShowBgWindow" class="btn primary sm" type="button">👁️ Pəncərəni Göstər</button>
-                  <button id="btnResumeBgSync" class="btn ok sm" type="button">▶ Təsdiqlədim, Davam Et</button>
-                </div>
-              </div>
-
-              <div id="bgSyncSteps">
-                <div class="bg-step-item"><span>1. ASAN İmza / Sessiya</span><strong id="bgStepAuth">—</strong></div>
-                <div class="bg-step-item"><span>2. Vergi (Qaimə &amp; Cədvəllər)</span><strong id="bgStepVergi">—</strong></div>
-                <div class="bg-step-item"><span>3. ƏMAS (Müqavilələr &amp; İçərisi)</span><strong id="bgStepEmas">—</strong></div>
-                <div class="bg-step-item"><span>4. İSB (Sığorta &amp; Fakturalar)</span><strong id="bgStepIsb">—</strong></div>
-              </div>
-
-              <div class="row" style="justify-content:space-between; margin:10px 0 8px;">
-                <button id="btnToggleBgWindowInline" class="btn sm" type="button">👁️ Portal Pəncərəsi</button>
-                <button id="btnStopBgSync" class="btn warn sm hidden" type="button">⏹ Dayandır</button>
-              </div>
-
-              <div id="bgSyncLogs" class="log-box" style="max-height:190px; font-size:11.5px;">Hər hansı bazanın yanında «↻ Yenilə» düyməsini sıxın.</div>
-            </aside>
           </div>
-        </section>
 
-        <!-- TAB 4: TOPLANMIŞ MƏLUMATLAR -->
-        <section id="tab-docs" class="tab-panel hidden">
-          <div class="card">
-            <div class="row" style="justify-content:space-between; align-items:center; margin-bottom:12px;">
-              <div class="row" style="align-items:center; gap:10px;">
-                <h2 class="card-title" id="docsHeading" style="margin:0;">Daxili Bazadakı Sənədlər</h2>
-                <span id="docsCountBadge" class="pill">0 sənəd</span>
+          <!-- SAĞ / DİGƏR 4 PORTAL PƏNCƏRƏSİ -->
+          <div class="portals-deck">
+            <!-- PƏNCƏRƏ 2: VERGİ XİDMƏTİ -->
+            <div class="portal-window win-vergi">
+              <div class="win-head">
+                <div class="win-title-group">
+                  <span class="win-icon tint-vergi">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>
+                  </span>
+                  <div>
+                    <h2 class="win-title">Vergi Xidməti</h2>
+                    <div class="win-sub">e-taxes.gov.az · Qaimə &amp; ƏDV</div>
+                  </div>
+                </div>
+                <button class="win-expand-btn nav-item" data-tab="docs" data-portal="vergi" data-doctype="" data-title="Vergi · Bütün sənədlər" type="button" title="Vergi sənədlərini tam aç">↗</button>
               </div>
-              <div class="row">
-                <input id="filterDocSearch" type="text" placeholder="Axtar: № və ya qarşı tərəf..." style="padding:6px 10px; border:1px solid var(--border); border-radius:6px; min-width:190px;" />
-                <select id="filterPortal" style="padding:6px 10px; border:1px solid var(--border); border-radius:6px;">
-                  <option value="">Bütün portallar</option>
-                  <option value="vergi">Vergi</option>
-                  <option value="emas">ƏMAS</option>
+
+              <div class="win-body win-links">
+                <button class="win-link-row nav-item" data-tab="docs" data-portal="vergi" data-doctype="gelen_qaime" data-title="Gələn qaimələr" type="button">
+                  <span class="win-link-label">📥 Gələn qaimələr</span>
+                  <span class="win-badge tint-vergi" id="badgeGelen">0</span>
+                </button>
+                <button class="win-link-row nav-item" data-tab="docs" data-portal="vergi" data-doctype="geden_qaime" data-title="Göndərilən qaimələr" type="button">
+                  <span class="win-link-label">📤 Göndərilən qaimələr</span>
+                  <span class="win-badge tint-vergi" id="badgeGeden">0</span>
+                </button>
+                <button class="win-link-row nav-item" data-tab="docs" data-portal="vergi" data-doctype="vergi_evezlesen" data-title="Əvəzləşən qaimələr" type="button">
+                  <span class="win-link-label">🔄 Əvəzləşən qaimələr</span>
+                  <span class="win-badge tint-vergi" id="badgeEvezlesen">0</span>
+                </button>
+                <button class="win-link-row nav-item" data-tab="docs" data-portal="vergi" data-doctype="edv_depozit" data-title="ƏDV depozit" type="button">
+                  <span class="win-link-label">🏦 ƏDV depozit</span>
+                  <span class="win-badge tint-vergi" id="badgeEdv">0</span>
+                </button>
+                <button class="win-link-row nav-item" data-tab="docs" data-portal="vergi" data-doctype="vergi_ohdelik" data-title="Vergi öhdəlikləri" type="button">
+                  <span class="win-link-label">🧾 Vergi öhdəlikləri</span>
+                  <span class="win-badge tint-vergi" id="badgeOhdelik">0</span>
+                </button>
+              </div>
+
+              <div class="win-foot">
+                <button class="win-foot-btn" data-quick-open-portal="vergi" type="button">🌐 Portalı Aç</button>
+                <button class="win-foot-btn tint-vergi" data-quick-pilot="vergi" type="button">⚡ Oxu / Analiz</button>
+              </div>
+            </div>
+
+            <!-- PƏNCƏRƏ 3: ƏMAS -->
+            <div class="portal-window win-emas">
+              <div class="win-head">
+                <div class="win-title-group">
+                  <span class="win-icon tint-emas">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                  </span>
+                  <div>
+                    <h2 class="win-title">ƏMAS</h2>
+                    <div class="win-sub">e-sosial.az · Əmək müqavilələri</div>
+                  </div>
+                </div>
+                <button class="win-expand-btn nav-item" data-tab="docs" data-portal="emas" data-doctype="" data-title="ƏMAS · Bütün sənədlər" type="button" title="ƏMAS sənədlərini tam aç">↗</button>
+              </div>
+
+              <div class="win-body win-links">
+                <button class="win-link-row nav-item" data-tab="docs" data-portal="emas" data-doctype="emas_muqavile" data-title="Qüvvədə olan əmək müqavilələri" type="button">
+                  <span class="win-link-label">📋 Qüvvədə müqavilələr</span>
+                  <span class="win-badge tint-emas" id="badgeEmasMuqavile">0</span>
+                </button>
+                <button class="win-link-row nav-item" data-tab="docs" data-portal="emas" data-doctype="emas_deyisiklik" data-title="Əmək müqaviləsinə dəyişiklik" type="button">
+                  <span class="win-link-label">📝 Müqaviləyə dəyişiklik</span>
+                  <span class="win-badge tint-emas" id="badgeEmasDeyisiklik">0</span>
+                </button>
+                <button class="win-link-row nav-item" data-tab="docs" data-portal="emas" data-doctype="emas_xitam" data-title="Etibarlı xitam əmrləri" type="button">
+                  <span class="win-link-label">📕 Etibarlı xitam əmrləri</span>
+                  <span class="win-badge tint-emas" id="badgeEmasXitam">0</span>
+                </button>
+              </div>
+
+              <div class="win-foot">
+                <button class="win-foot-btn" data-quick-open-portal="emas" type="button">🌐 Portalı Aç</button>
+                <button class="win-foot-btn tint-emas" data-quick-pilot="emas" type="button">⚡ Oxu / Analiz</button>
+              </div>
+            </div>
+
+            <!-- PƏNCƏRƏ 4: İSB SIĞORTA -->
+            <div class="portal-window win-isb">
+              <div class="win-head">
+                <div class="win-title-group">
+                  <span class="win-icon tint-isb">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                  </span>
+                  <div>
+                    <h2 class="win-title">İSB Sığorta</h2>
+                    <div class="win-sub">isb.az · İcbari Sığorta Bürosu</div>
+                  </div>
+                </div>
+                <button class="win-expand-btn nav-item" data-tab="docs" data-portal="isb" data-doctype="" data-title="İSB Sığorta" type="button" title="İSB sənədlərini tam aç">↗</button>
+              </div>
+
+              <div class="win-body win-links">
+                <button class="win-link-row nav-item" data-tab="docs" data-portal="isb" data-doctype="isb_muqavile" data-title="İSB · Sığorta müqavilələri" type="button">
+                  <span class="win-link-label">🛡️ Sığorta müqavilələri</span>
+                  <span class="win-badge tint-isb" id="badgeIsbMuqavile">0</span>
+                </button>
+                <button class="win-link-row nav-item" data-tab="docs" data-portal="isb" data-doctype="isb_faktura" data-title="İSB · Hesab-fakturalar" type="button">
+                  <span class="win-link-label">🧾 Hesab-fakturalar</span>
+                  <span class="win-badge tint-isb" id="badgeIsbFaktura">0</span>
+                </button>
+                <button class="win-link-row nav-item" data-tab="docs" data-portal="isb" data-doctype="" data-title="İSB Sığorta (Hamısı)" type="button">
+                  <span class="win-link-label">📂 Bütün İSB sənədləri</span>
+                  <span class="win-badge tint-isb" id="badgeIsb">0</span>
+                </button>
+              </div>
+
+              <div class="win-foot">
+                <button class="win-foot-btn" data-quick-open-portal="isb" type="button">🌐 Portalı Aç</button>
+                <button class="win-foot-btn tint-isb" data-quick-pilot="isb" type="button">⚡ Oxu / Analiz</button>
+              </div>
+            </div>
+
+            <!-- PƏNCƏRƏ 5: GÖMRÜK (YENİ) -->
+            <div class="portal-window win-gomruk">
+              <div class="win-head">
+                <div class="win-title-group">
+                  <span class="win-icon tint-gomruk">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 20a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8l-7-5H9L2 8v12z"/><path d="M2 10h20M12 3v19"/></svg>
+                  </span>
+                  <div>
+                    <div class="win-title-row">
+                      <h2 class="win-title">Gömrük</h2>
+                      <span class="win-pill tint-gomruk">YENİ</span>
+                    </div>
+                    <div class="win-sub">e.customs.gov.az · YGB &amp; Rüsum</div>
+                  </div>
+                </div>
+                <button class="win-expand-btn nav-item" data-tab="docs" data-portal="gomruk" data-doctype="" data-title="Gömrük · Bütün sənədlər" type="button" title="Gömrük sənədlərini tam aç">↗</button>
+              </div>
+
+              <div class="win-body win-links">
+                <button class="win-link-row nav-item" data-tab="docs" data-portal="gomruk" data-doctype="gomruk_beyanname" data-title="Gömrük bəyannamələri (YGB)" type="button">
+                  <span class="win-link-label">📑 Bəyannamələr (YGB)</span>
+                  <span class="win-badge tint-gomruk" id="badgeGomrukBeyanname">0</span>
+                </button>
+                <button class="win-link-row nav-item" data-tab="docs" data-portal="gomruk" data-doctype="gomruk_idxal" data-title="Gömrük · İdxal əməliyyatları" type="button">
+                  <span class="win-link-label">🚢 İdxal əməliyyatları</span>
+                  <span class="win-badge tint-gomruk" id="badgeGomrukIdxal">0</span>
+                </button>
+                <button class="win-link-row nav-item" data-tab="docs" data-portal="gomruk" data-doctype="gomruk_ixrac" data-title="Gömrük · İxrac əməliyyatları" type="button">
+                  <span class="win-link-label">📦 İxrac əməliyyatları</span>
+                  <span class="win-badge tint-gomruk" id="badgeGomrukIxrac">0</span>
+                </button>
+                <button class="win-link-row nav-item" data-tab="docs" data-portal="gomruk" data-doctype="gomruk_odenis" data-title="Gömrük · Rüsum və ödənişlər" type="button">
+                  <span class="win-link-label">💳 Rüsum &amp; ödənişlər</span>
+                  <span class="win-badge tint-gomruk" id="badgeGomrukOdenis">0</span>
+                </button>
+              </div>
+
+              <div class="win-foot">
+                <button class="win-foot-btn" data-quick-open-portal="gomruk" type="button">🌐 Portalı Aç</button>
+                <button class="win-foot-btn tint-gomruk" data-quick-pilot="gomruk" type="button">⚡ Oxu / Analiz</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: ƏL İLƏ OXUMA & YOL ÖYRƏT -->
+      <section id="tab-pilot" class="tab-panel hidden">
+        <div class="kpi-grid">
+          <div class="kpi" id="kpiCardTotalDocs">
+            <div class="kpi-label">Ümumi sənəd</div>
+            <div class="kpi-val" id="kpiTotalDocs">0</div>
+            <div class="kpi-sub" id="kpiTotalDocsSub">Aktiv şirkət bazası</div>
+          </div>
+          <div class="kpi" id="kpiCardLastAnalyze">
+            <div class="kpi-label">Son analiz / yenilənmə</div>
+            <div class="kpi-val" id="kpiLastAnalyze" style="font-size:15px;">—</div>
+            <div class="kpi-sub" id="kpiLastAnalyzeSub">Portal yoxlanışı</div>
+          </div>
+          <div class="kpi" id="kpiCardDbSize">
+            <div class="kpi-label">Baza həcmi</div>
+            <div class="kpi-val" id="kpiDbSize">0 KB</div>
+            <div class="kpi-sub" id="kpiDbDriveSub">D:\PortalMonitorData</div>
+          </div>
+          <div class="kpi" id="kpiCardBackupCount">
+            <div class="kpi-label">Backup sayı</div>
+            <div class="kpi-val" id="kpiBackupCount">0</div>
+            <div class="kpi-sub">Avtomatik .db.gz</div>
+          </div>
+        </div>
+
+        <div id="extSetupCard" class="card hidden" style="background:var(--warn-bg); border-color:#e6c980;">
+          <div class="row" style="justify-content:space-between; align-items:center;">
+            <div>
+              <h2 class="card-title" style="margin-bottom:4px;">Bir dəfəlik quraşdırma: Chrome Bağlayıcı (Extension)</h2>
+              <div style="font-size:12.5px; line-height:1.55;">
+                Chrome-da <code>chrome://extensions</code> açın → <strong>Developer mode</strong> → <strong>Load unpacked</strong> →
+                <code id="extFolderPathCode">D:\PortalMonitor\extension</code> seçin.
+              </div>
+            </div>
+            <button id="btnOpenExtSetup" class="btn primary sm" type="button">Uzantı Papkasını Aç</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2 class="card-title" style="margin-bottom:10px;">Portallar üzrə Analiz və Avtomatik Yükləmə</h2>
+          <div class="row" style="align-items:flex-end;">
+            <div class="field">
+              <label for="pilotPortal">Portal</label>
+              <div class="row" style="gap:6px; align-items:center;">
+                <select id="pilotPortal">
+                  <option value="vergi">Vergi Xidməti (e-taxes)</option>
+                  <option value="emas">ƏMAS (e-sosial)</option>
                   <option value="isb">İSB</option>
+                  <option value="gomruk">Gömrük (e.customs.gov.az)</option>
                 </select>
-                <select id="filterDocType" style="padding:6px 10px; border:1px solid var(--border); border-radius:6px;">
-                  <option value="">Bütün sənəd növləri</option>
-                  <option value="gelen_qaime">Gələn qaimələr</option>
-                  <option value="geden_qaime">Göndərilən qaimələr</option>
-                  <option value="vergi_evezlesen">Əvəzləşən qaimələr</option>
-                  <option value="edv_depozit">ƏDV depozit</option>
-                  <option value="vergi_ohdelik">Vergi öhdəlikləri</option>
-                  <option value="emas_muqavile">Qüvvədə olan əmək müqavilələri</option>
-                  <option value="emas_deyisiklik">Əmək müqaviləsinə dəyişiklik</option>
-                  <option value="emas_xitam">Etibarlı xitam əmrləri</option>
+                <button id="btnOpenPortalInline" class="btn primary sm" type="button">🌐 Aç</button>
+              </div>
+            </div>
+            <div id="invDirField" class="field vergi-inv-field">
+              <label for="invDirSelect">İstiqamət</label>
+              <select id="invDirSelect">
+                <option value="both">Hər ikisi (Gələnlər + Göndərilənlər)</option>
+                <option value="gelen_qaime">Yalnız Gələnlər (Alış)</option>
+                <option value="geden_qaime">Yalnız Göndərilənlər (Satış)</option>
+              </select>
+            </div>
+            <div id="invDateFromField" class="field vergi-inv-field">
+              <label id="lblInvDateFrom" for="invDateFrom">Başlanğıc tarix (boş = 01.01.2026)</label>
+              <input id="invDateFrom" type="date" />
+            </div>
+            <div id="invDateToField" class="field vergi-inv-field">
+              <label for="invDateTo">Son tarix (boş = bu gün)</label>
+              <input id="invDateTo" type="date" />
+            </div>
+          </div>
+          <div id="portalModeHint" class="note-banner hidden" style="margin-top:8px;"></div>
+
+          <div class="action-pair">
+            <button id="btnAnalyzeInvoices" class="btn primary lg" type="button">1. Tanıt / Analiz et</button>
+            <button id="btnDownloadAnalyzed" class="btn ok lg" type="button" disabled>2. Avtomat Yüklə</button>
+            <span id="pilotHintText" style="font-size:12px; color:var(--muted);">Proqramın öz daxili Portal pəncərəsində ASAN İmza ilə daxil olun, sonra basın (VÖEN avtomatik tanınır).</span>
+          </div>
+
+          <div id="analyzeBox" class="analyze-box hidden"></div>
+
+          <div id="syncBox" class="sync-box hidden">
+            <div class="row" style="justify-content:space-between; align-items:center;">
+              <strong id="syncProgressText">Hazırlanır...</strong>
+              <div class="row" style="gap:8px; align-items:center;">
+                <button id="btnStopSync" class="btn warn sm hidden" type="button">⏹ Dayandır</button>
+                <button id="btnGoToDocs" class="btn primary hidden" type="button">📁 Sənədlərə bax →</button>
+              </div>
+            </div>
+            <div class="progress-track">
+              <div id="syncProgressFill" class="progress-fill"></div>
+            </div>
+            <div id="syncNoteBox" class="note-banner hidden"></div>
+          </div>
+        </div>
+
+        <div class="split">
+          <div class="card" style="margin-bottom:0;">
+            <div class="row" style="justify-content:space-between; align-items:center; margin-bottom:10px;">
+              <h3 class="card-title" style="margin:0; font-size:14.5px;">Öyrədilmiş Yollar</h3>
+              <button id="btnViewAllFlows" class="btn sm" type="button">Hamısına bax →</button>
+            </div>
+            <div id="pilotFlowsList" class="flow-mini-list"></div>
+          </div>
+
+          <div class="card" style="margin-bottom:0;">
+            <h3 class="card-title" style="font-size:14.5px;">Canlı Texniki Log</h3>
+            <div id="rpaLogs" class="log-box">Hələ əməliyyat yoxdur.</div>
+          </div>
+        </div>
+
+        <details id="advancedSection" class="adv-details">
+          <summary>➕ Digər Səhifələri Oxu (Əvəzləşən / ƏDV / ƏMAS / İSB / Gömrük)</summary>
+
+          <div class="card" style="margin-top:8px;">
+            <h3 class="card-title" style="font-size:14px;">Açıq Portal Səhifəsindən Məlumat Götürmə</h3>
+            <p class="hint" style="margin-top:0;">Portalda istədiyiniz səhifəni (məsələn, <strong>Əvəzləşən qaimələr</strong>, ƏDV depozit, ƏMAS, İSB və ya <strong>Gömrük</strong>) açın, aşağıdan sənəd növünü seçib düyməyə basın:</p>
+            <div class="row" style="align-items:flex-end;">
+              <div class="field" style="min-width:260px;">
+                <label for="selDocType">Hansı sənəd növü kimi yazılsın?</label>
+                <select id="selDocType">
+                  <option value="vergi_evezlesen">Vergi · Əvəzləşən qaimələr</option>
+                  <option value="edv_depozit">Vergi · ƏDV depozit</option>
+                  <option value="vergi_ohdelik">Vergi · Vergi öhdəlikləri</option>
+                  <option value="gelen_qaime">Vergi · Gələn qaimələr (siyahıdan)</option>
+                  <option value="geden_qaime">Vergi · Göndərilən qaimələr (siyahıdan)</option>
+                  <option value="emas_auto">ƏMAS · Avtomatik ayır (Müqavilə / Dəyişiklik / Xitam)</option>
+                  <option value="emas_muqavile">ƏMAS · Qüvvədə olan əmək müqavilələri</option>
+                  <option value="emas_deyisiklik">ƏMAS · Əmək müqaviləsinə dəyişiklik</option>
+                  <option value="emas_xitam">ƏMAS · Etibarlı xitam əmrləri</option>
                   <option value="emas_isciler">ƏMAS · İşçilər</option>
-                  <option value="isb_muqavile">İSB · Müqavilələr</option>
-                  <option value="isb_faktura">İSB · Fakturalar</option>
+                  <option value="isb_muqavile">İSB · Sığorta müqavilələri</option>
+                  <option value="isb_faktura">İSB · Hesab-fakturalar</option>
+                  <option value="gomruk_beyanname">Gömrük · Bəyannamələr (YGB)</option>
+                  <option value="gomruk_idxal">Gömrük · İdxal əməliyyatları</option>
+                  <option value="gomruk_ixrac">Gömrük · İxrac əməliyyatları</option>
+                  <option value="gomruk_odenis">Gömrük · Rüsum &amp; ödənişlər</option>
                 </select>
-                <button id="btnRefreshDocs" class="btn" type="button">Yenilə</button>
-                <button id="btnPrintDocsList" class="btn" type="button" title="Hazırkı filtr üzrə siyahını çap et">🖨️ Çap</button>
-                <button id="btnPdfDocsList" class="btn" type="button" title="Hazırkı filtr üzrə siyahını PDF kimi saxla">📄 PDF</button>
-                <button id="btnExportDocsCsv" class="btn ok" type="button">Excel / CSV İxrac</button>
               </div>
+              <button id="btnInspectPage" class="btn primary" type="button">🔍 Açıq Səhifədəki Cədvəli Tap</button>
             </div>
-            <div id="docsTotalsStrip" class="docs-summary-bar hidden"></div>
-            <div id="docsWrap" class="table-wrap"></div>
           </div>
-        </section>
 
-        <!-- TAB 5: ÖYRƏDİLMİŞ YOLLAR -->
-        <section id="tab-flows" class="tab-panel hidden">
-          <div class="card">
-            <h2 class="card-title">Öyrədilmiş Portal Yolları (Versiyalı)</h2>
-            <div id="flowsWrap" class="table-wrap"></div>
+          <div class="card" style="margin-bottom:0;">
+            <h3 class="card-title" style="font-size:14px;">Səhifədə Tapılan Cədvəl və Siyahılar</h3>
+            <div id="inspectOutput" style="color:var(--muted);">Açıq portal səhifəsindəki cədvəl və siyahılar burada görünəcək — qarşısındakı yaşıl düyməyə basmaqla bütün səhifələr bazaya yazılacaq.</div>
           </div>
-          <div class="card">
-            <h2 class="card-title">Xəta Jurnalı</h2>
-            <div id="errorsWrap" class="table-wrap"></div>
-          </div>
-        </section>
+        </details>
+      </section>
 
-        <!-- TAB 6: BACKUP & BAZA -->
-        <section id="tab-backups" class="tab-panel hidden">
-          <div class="card">
-            <h2 class="card-title">Lokal Baza və Backup İdarəetməsi</h2>
-            <p id="backupPathsInfo" style="color:var(--muted); margin-top:0;"></p>
+      <!-- TAB: DETALLI DASHBOARD -->
+      <section id="tab-dashboard" class="tab-panel hidden">
+        <div class="card">
+          <h2 class="card-title" id="dashCompanyHeader">Şirkət Dashboard-u</h2>
+          <div id="dashKpis" class="kpi-grid"></div>
+        </div>
+        <div class="card">
+          <h2 class="card-title">Son Sinxronizasiya Prosesləri</h2>
+          <div id="dashRunsWrap" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <!-- TAB: TOPLANMIŞ MƏLUMATLAR (FOKUSLANMIŞ PƏNCƏRƏ) -->
+      <section id="tab-docs" class="tab-panel hidden">
+        <div class="card">
+          <div class="docs-top-header">
+            <div class="row" style="align-items:center; gap:10px;">
+              <h2 class="card-title" id="docsHeading" style="margin:0;">Daxili Bazadakı Sənədlər</h2>
+              <span id="docsCountBadge" class="pill">0 sənəd</span>
+            </div>
+            <div class="row" style="align-items:center;">
+              <input id="filterDocSearch" type="text" placeholder="Axtar: № və ya qarşı tərəf..." class="docs-search-input" />
+              <select id="filterPortal" class="docs-filter-select">
+                <option value="">Bütün portallar</option>
+                <option value="vergi">Vergi</option>
+                <option value="emas">ƏMAS</option>
+                <option value="isb">İSB</option>
+                <option value="gomruk">Gömrük</option>
+              </select>
+              <select id="filterDocType" class="docs-filter-select">
+                <option value="">Bütün sənəd növləri</option>
+                <option value="gelen_qaime">Gələn qaimələr</option>
+                <option value="geden_qaime">Göndərilən qaimələr</option>
+                <option value="vergi_evezlesen">Əvəzləşən qaimələr</option>
+                <option value="edv_depozit">ƏDV depozit</option>
+                <option value="vergi_ohdelik">Vergi öhdəlikləri</option>
+                <option value="emas_muqavile">Qüvvədə olan əmək müqavilələri</option>
+                <option value="emas_deyisiklik">Əmək müqaviləsinə dəyişiklik</option>
+                <option value="emas_xitam">Etibarlı xitam əmrləri</option>
+                <option value="emas_isciler">ƏMAS · İşçilər</option>
+                <option value="isb_muqavile">İSB · Müqavilələr</option>
+                <option value="isb_faktura">İSB · Fakturalar</option>
+                <option value="gomruk_beyanname">Gömrük · Bəyannamələr (YGB)</option>
+                <option value="gomruk_idxal">Gömrük · İdxal</option>
+                <option value="gomruk_ixrac">Gömrük · İxrac</option>
+                <option value="gomruk_odenis">Gömrük · Rüsum &amp; ödənişlər</option>
+              </select>
+              <button id="btnRefreshDocs" class="btn sm" type="button">↻ Yenilə</button>
+              <button id="btnPrintDocsList" class="btn sm" type="button" title="Hazırkı filtr üzrə siyahını çap et">🖨️ Çap</button>
+              <button id="btnPdfDocsList" class="btn sm" type="button" title="Hazırkı filtr üzrə siyahını PDF kimi saxla">📄 PDF</button>
+              <button id="btnExportDocsCsv" class="btn ok sm" type="button">Excel / CSV</button>
+            </div>
+          </div>
+
+          <div id="docsQuickTabs" class="docs-quick-tabs"></div>
+          <div id="docsTotalsStrip" class="docs-summary-bar hidden"></div>
+          <div id="docsWrap" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <!-- TAB: ÖYRƏDİLMİŞ YOLLAR -->
+      <section id="tab-flows" class="tab-panel hidden">
+        <div class="card">
+          <h2 class="card-title">Öyrədilmiş Portal Yolları (Versiyalı)</h2>
+          <div id="flowsWrap" class="table-wrap"></div>
+        </div>
+        <div class="card">
+          <h2 class="card-title">Xəta Jurnalı</h2>
+          <div id="errorsWrap" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <!-- TAB: BACKUP & BAZA -->
+      <section id="tab-backups" class="tab-panel hidden">
+        <div class="card">
+          <h2 class="card-title">Lokal Baza və Backup İdarəetməsi</h2>
+          <p id="backupPathsInfo" style="color:var(--muted); margin-top:0;"></p>
+          <div class="row">
+            <div class="field" style="flex:1; min-width:260px;">
+              <label for="extraBackupDir">Əlavə Backup qovluğu (məs: flash kart və ya Google Drive qovluğu)</label>
+              <input id="extraBackupDir" type="text" placeholder="D:\Backup_Copy" />
+            </div>
+            <button id="btnRunBackup" class="btn primary" type="button">İndi Backup Yarat</button>
+          </div>
+        </div>
+        <div class="card">
+          <h2 class="card-title">Mövcud Ehtiyat Nüsxələr (.db.gz)</h2>
+          <div id="backupsWrap" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <!-- TAB: SAZLAMALAR -->
+      <section id="tab-settings" class="tab-panel hidden">
+        <div class="card">
+          <h2 class="card-title">Proqram Yeniləməsi (Bir dəfə Setup, sonra avtomatik yeniləmə)</h2>
+          <div class="row" style="justify-content:space-between; align-items:center;">
+            <div style="line-height:1.7;">
+              <div><strong>Cari versiya:</strong> <code id="settingsAppVersion">v3.0.3</code> &nbsp;|&nbsp; <span id="updateStatusText" style="color:var(--muted);">Hazır</span></div>
+              <div style="color:var(--muted); font-size:12.5px;">Yeni versiya çıxanda baza və bütün qaimələr (<code>D:\PortalMonitorData</code>) toxunulmaz qalır — heç nəyi silmədən yenilənir.</div>
+            </div>
             <div class="row">
-              <div class="field" style="flex:1; min-width:260px;">
-                <label for="extraBackupDir">Əlavə Backup qovluğu (məs: flash kart və ya Google Drive qovluğu)</label>
-                <input id="extraBackupDir" type="text" placeholder="D:\Backup_Copy" />
-              </div>
-              <button id="btnRunBackup" class="btn primary" type="button">İndi Backup Yarat</button>
+              <button id="btnCheckUpdates" class="btn primary" type="button">Yeniləməni Yoxla</button>
+              <button id="btnSettingsDownload" class="btn ok hidden" type="button">Endir və Qur</button>
+              <button id="btnSettingsRestart" class="btn ok hidden" type="button">Yenidən Başlat və Yenilə</button>
+              <button id="btnLocalSetupUpdate" class="btn" type="button">Setup (.exe) ilə Yenilə</button>
             </div>
           </div>
-          <div class="card">
-            <h2 class="card-title">Mövcud Ehtiyat Nüsxələr (.db.gz)</h2>
-            <div id="backupsWrap" class="table-wrap"></div>
-          </div>
-        </section>
+        </div>
 
-        <!-- TAB 7: SAZLAMALAR -->
-        <section id="tab-settings" class="tab-panel hidden">
-          <div class="card">
-            <h2 class="card-title">Proqram Yeniləməsi (Bir dəfə Setup, sonra avtomatik yeniləmə)</h2>
-            <div class="row" style="justify-content:space-between; align-items:center;">
-              <div style="line-height:1.7;">
-                <div><strong>Cari versiya:</strong> <code id="settingsAppVersion">v2.0.0</code> &nbsp;|&nbsp; <span id="updateStatusText" style="color:var(--muted);">Hazır</span></div>
-                <div style="color:var(--muted); font-size:12.5px;">Yeni versiya çıxanda baza və bütün qaimələr (<code>D:\PortalMonitorData</code>) toxunulmaz qalır — heç nəyi silmədən yenilənir.</div>
-              </div>
-              <div class="row">
-                <button id="btnCheckUpdates" class="btn primary" type="button">Yeniləməni Yoxla</button>
-                <button id="btnSettingsDownload" class="btn ok hidden" type="button">Endir və Qur</button>
-                <button id="btnSettingsRestart" class="btn ok hidden" type="button">Yenidən Başlat və Yenilə</button>
-                <button id="btnLocalSetupUpdate" class="btn" type="button">Setup (.exe) ilə Yenilə</button>
-              </div>
+        <div class="card">
+          <h2 class="card-title">Disk və Baza Ayarları</h2>
+          <div class="row" style="justify-content:space-between; align-items:center;">
+            <div style="line-height:1.7;">
+              <div><strong>Kök Baza Qovluğu:</strong> <code id="settingsDataRoot">D:\PortalMonitorData</code></div>
+              <div><strong>Aktiv Disk:</strong> <code id="settingsDriveLabel">D:\</code> &nbsp;|&nbsp; <strong>Lokal Port:</strong> <code id="settingsPort">8780</code> &nbsp;|&nbsp; <strong>İş rejimi:</strong> <code id="settingsRunMode">Desktop</code></div>
             </div>
+            <button id="btnSettingsOpenData" class="btn primary" type="button">Baza Qovluğunu Aç</button>
           </div>
+        </div>
 
-          <div class="card">
-            <h2 class="card-title">Disk və Baza Ayarları</h2>
-            <div class="row" style="justify-content:space-between; align-items:center;">
-              <div style="line-height:1.7;">
-                <div><strong>Kök Baza Qovluğu:</strong> <code id="settingsDataRoot">D:\PortalMonitorData</code></div>
-                <div><strong>Aktiv Disk:</strong> <code id="settingsDriveLabel">D:\</code> &nbsp;|&nbsp; <strong>Lokal Port:</strong> <code id="settingsPort">8780</code> &nbsp;|&nbsp; <strong>İş rejimi:</strong> <code id="settingsRunMode">Desktop</code></div>
-              </div>
-              <button id="btnSettingsOpenData" class="btn primary" type="button">Baza Qovluğunu Aç</button>
+        <div class="card">
+          <h2 class="card-title">Daxili Portal Brauzeri (Tam Müstəqil Rejim)</h2>
+          <div class="row" style="justify-content:space-between; align-items:center;">
+            <div style="line-height:1.7;">
+              <div><strong>Rejim:</strong> <code>Müstəqil daxili brauzer (Chrome / uzantı tələb olunmur)</code></div>
+              <div style="color:var(--muted); font-size:12.5px;">Portallar proqramın öz içində açılır, sessiya (ASAN İmza girişi) yadda saxlanılır. Başqa VÖEN ilə girmək üçün sessiyanı təmizləyə bilərsiniz.</div>
+            </div>
+            <div class="row">
+              <button id="btnSettingsOpenPortal" class="btn primary" type="button">Portalı Aç</button>
+              <button id="btnClearPortalSession" class="btn" type="button">Sessiyanı Təmizlə</button>
             </div>
           </div>
+        </div>
 
-          <div class="card">
-            <h2 class="card-title">Daxili Portal Brauzeri (Tam Müstəqil Rejim)</h2>
-            <div class="row" style="justify-content:space-between; align-items:center;">
-              <div style="line-height:1.7;">
-                <div><strong>Rejim:</strong> <code>Müstəqil daxili brauzer (Chrome / uzantı tələb olunmur)</code></div>
-                <div style="color:var(--muted); font-size:12.5px;">Portallar proqramın öz içində açılır, sessiya (ASAN İmza girişi) yadda saxlanılır. Başqa VÖEN ilə girmək üçün sessiyanı təmizləyə bilərsiniz.</div>
-              </div>
-              <div class="row">
-                <button id="btnSettingsOpenPortal" class="btn primary" type="button">Portalı Aç</button>
-                <button id="btnClearPortalSession" class="btn" type="button">Sessiyanı Təmizlə</button>
-              </div>
-            </div>
+        <div class="card">
+          <h2 class="card-title">Qovluq Quruluşu Qaydası</h2>
+          <div style="font-size:13px; color:var(--muted); line-height:1.65;">
+            <div>• <code>D:\</code> diski mövcuddursa baza <code>D:\PortalMonitorData</code>, yoxdursa avtomatik <code>C:\PortalMonitorData</code> altında saxlanılır.</div>
+            <div>• Hər şirkətin VÖEN-i portala girişdə avtomatik oxunur və <code>shirketler\{VOEN}_{AD}\</code> altında <code>vergi\</code>, <code>emas\</code>, <code>isb\</code>, <code>gomruk\</code> və <code>backup\</code> qovluqları yaradılır.</div>
+            <div>• Hər gün ilk yükləmədən əvvəl və şirkət bazası silinərkən avtomatik <code>.db.gz</code> ehtiyat nüsxəsi yaradılır.</div>
           </div>
-
-          <div class="card">
-            <h2 class="card-title">Qovluq Quruluşu Qaydası</h2>
-            <div style="font-size:13px; color:var(--muted); line-height:1.65;">
-              <div>• <code>D:\</code> diski mövcuddursa baza <code>D:\PortalMonitorData</code>, yoxdursa avtomatik <code>C:\PortalMonitorData</code> altında saxlanılır.</div>
-              <div>• Hər şirkətin VÖEN-i portala girişdə avtomatik oxunur və <code>shirketler\{VOEN}_{AD}\</code> altında <code>vergi\gelen_qaimeler\</code>, <code>vergi\geden_qaimeler\</code>, <code>emas\</code>, <code>isb\</code>, <code>backup\</code> qovluqları yaradılır.</div>
-              <div>• Hər gün ilk yükləmədən əvvəl və şirkət bazası silinərkən avtomatik <code>.db.gz</code> ehtiyat nüsxəsi yaradılır.</div>
-            </div>
-          </div>
-        </section>
-      </main>
-    </div>
+        </div>
+      </section>
+    </main>
   </div>
 
   <!-- Tarixçə / Tam Qaimə / Təsdiq Modalı -->

@@ -9,12 +9,14 @@ const PORTAL_URLS = {
   vergi: 'https://new.e-taxes.gov.az/eportal/login',
   emas: 'https://eroom.e-social.gov.az/core.dashboard',
   isb: 'https://isb.az/',
+  gomruk: 'https://e.customs.gov.az/',
 };
 
 const PORTAL_LABELS = {
   vergi: 'Vergi Xidməti (e-taxes)',
   emas: 'ƏMAS',
   isb: 'İSB',
+  gomruk: 'Gömrük (e.customs.gov.az)',
 };
 
 const CDP_PORT = 9225;
