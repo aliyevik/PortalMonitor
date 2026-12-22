@@ -526,6 +526,7 @@ const server = http.createServer(async (req, res) => {
       const showWindow = Boolean(b.showWindow);
       extState.abortRequested = false;
       extState.lastError = null;
+      extState.syncGeneration = (extState.syncGeneration || 0) + 1;
       extState.bgSync = {
         status: 'running',
         companyId: targets[0].id,
@@ -545,6 +546,7 @@ const server = http.createServer(async (req, res) => {
         action: 'auto_sync_companies',
         companyIds: targets.map((c) => c.id),
         showWindow,
+        syncGen: extState.syncGeneration,
         commandId: `sync_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       };
       extState.seq++;
@@ -572,6 +574,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && p === '/api/sync/stop') {
       extState.abortRequested = true;
+      extState.syncGeneration = (extState.syncGeneration || 0) + 1;
       extState.pendingCommand = null;
       extState.bgSync.status = 'stopped';
       extState.bgSync.message = 'İstifadəçi tərəfindən dayandırıldı.';
@@ -585,6 +588,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, {
         ok: true,
         abort: Boolean(extState.abortRequested),
+        syncGen: Number(extState.syncGeneration || 0),
         desiredVisible: Boolean(extState.bgSync.desiredVisible),
         resumeSeq: Number(extState.bgSync.resumeSeq || 0),
       });
@@ -626,6 +630,7 @@ const server = http.createServer(async (req, res) => {
       const b = await readJsonBody(req);
       extState.abortRequested = false;
       extState.lastError = null;
+      extState.syncGeneration = (extState.syncGeneration || 0) + 1;
       extState.pendingCommand = b;
       rpa.log(`Komanda göndərildi: ${b.action}`);
       wakePollWaiters();
@@ -1010,6 +1015,7 @@ const server = http.createServer(async (req, res) => {
       const skippedUnchanged = includeUnchanged ? 0 : plan.unchangedCount;
       extState.abortRequested = false;
       extState.lastError = null;
+      extState.syncGeneration = (extState.syncGeneration || 0) + 1;
 
       if (plan.mode === 'emas_docs') {
         extState.pendingCommand = {

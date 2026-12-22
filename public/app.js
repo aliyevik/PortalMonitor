@@ -1180,7 +1180,9 @@ async function loadCompanies() {
     if (c.byPortal?.isb) breakdown.push(`İSB: ${c.byPortal.isb}`);
     const sp = c.syncPortals || { vergi: true, emas: true, isb: false };
     const syncInfo = c.lastSyncSummary
-      ? `<span style="color:#16a34a;">✓ ${esc(c.lastSyncSummary)}</span>${c.lastSyncAt ? ` (${esc(fmtAzDate(c.lastSyncAt))})` : ''}`
+      ? (c.lastSyncSummary.startsWith('⚠')
+        ? `<span style="color:#b45309;">${esc(c.lastSyncSummary)}</span>${c.lastSyncAt ? ` (${esc(fmtAzDate(c.lastSyncAt))})` : ''}`
+        : `<span style="color:#16a34a;">✓ ${esc(c.lastSyncSummary)}</span>${c.lastSyncAt ? ` (${esc(fmtAzDate(c.lastSyncAt))})` : ''}`)
       : '<span style="color:var(--muted);">Hələ avto-yenilənməyib</span>';
     html += `<div class="comp-v3-card ${isAct ? 'active-card' : ''}" data-comp-card="${c.id}">
       <div class="comp-v3-head">
@@ -1765,13 +1767,17 @@ function renderBgSyncState(bg) {
     running: 'Alt-fonda işləyir...',
     waiting_pin1: 'PIN1 Gözlənilir',
     paused_verify: 'Təsdiq Gözləyir',
+    partial: 'Qismən Yeniləndi ⚠',
     done: 'Tamamlandı ✓',
     stopped: 'Dayandırıldı',
     error: 'Xəta',
   };
   if (badge) {
     badge.textContent = statusLabels[bg.status] || bg.status || 'Hazır';
-    badge.style.background = bg.status === 'done' ? '#E5F4EA' : (bg.status === 'paused_verify' || bg.status === 'waiting_pin1' ? '#FFF8E6' : '');
+    badge.style.background = bg.status === 'done'
+      ? '#E5F4EA'
+      : (bg.status === 'error' ? '#FDE8E8' : ((bg.status === 'paused_verify' || bg.status === 'waiting_pin1' || bg.status === 'partial') ? '#FFF8E6' : ''));
+    badge.style.color = bg.status === 'error' ? '#B91C1C' : (bg.status === 'partial' ? '#B45309' : '');
   }
   const active = ['running', 'waiting_pin1', 'paused_verify'].includes(bg.status);
   $('#btnStopBgSync')?.classList.toggle('hidden', !active);
@@ -1814,7 +1820,7 @@ function renderBgSyncState(bg) {
   if (lastBgSyncStatus !== bg.status) {
     const prev = lastBgSyncStatus;
     lastBgSyncStatus = bg.status;
-    if (bg.status === 'done' && ['running', 'waiting_pin1', 'paused_verify'].includes(prev)) {
+    if ((bg.status === 'done' || bg.status === 'partial') && ['running', 'waiting_pin1', 'paused_verify'].includes(prev)) {
       loadCompanies();
       loadDashboard();
       loadDocuments();

@@ -1462,25 +1462,35 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     return apiReq('POST', '/api/ext/sync-state', patch).catch(() => null);
   }
 
-  async function pullSyncControl() {
+  let localSyncGen = 0;
+  let activeServerSyncGen = 0;
+  let activeRunPromise = null;
+
+  async function pullSyncControl(expectedLocalGen = localSyncGen) {
     const ctrl = await apiReq('GET', '/api/ext/sync-control').catch(() => null);
-    if (ctrl && typeof ctrl.desiredVisible === 'boolean' && ctrl.desiredVisible !== currentVisible) {
+    if (ctrl && expectedLocalGen === localSyncGen && typeof ctrl.desiredVisible === 'boolean' && ctrl.desiredVisible !== currentVisible) {
       setVisible(ctrl.desiredVisible);
+    }
+    if (ctrl && expectedLocalGen !== localSyncGen) {
+      return { ...(ctrl || {}), abort: true, superseded: true };
+    }
+    if (ctrl && activeServerSyncGen && ctrl.syncGen && ctrl.syncGen !== activeServerSyncGen) {
+      return { ...ctrl, abort: true, superseded: true };
     }
     return ctrl;
   }
 
-  async function sleepInterruptible(ms) {
-    const step = 450;
+  async function sleepInterruptible(ms, expectedLocalGen = localSyncGen) {
+    const step = 250;
     let left = ms;
-    while (left > 0 && !stopped) {
-      const ctrl = await pullSyncControl();
-      if (ctrl?.abort) return false;
+    while (left > 0 && !stopped && expectedLocalGen === localSyncGen) {
+      const ctrl = await pullSyncControl(expectedLocalGen);
+      if (ctrl?.abort || expectedLocalGen !== localSyncGen) return false;
       const chunk = Math.min(step, left);
       await new Promise((r) => setTimeout(r, chunk));
       left -= chunk;
     }
-    return !stopped;
+    return !stopped && expectedLocalGen === localSyncGen;
   }
 
   async function loadAndWait(win, targetUrl, timeoutMs = 10000) {
@@ -1532,7 +1542,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
 
   function buildProbeAndFillAsanScript(cred, portalKey, targetVoen, allowFill) {
     return `((cfg) => {
-      const foldAz = (s) => String(s || '').replace(/İ/g, 'i').replace(/I/g, 'ı').toLowerCase();
+      const foldAz = (s) => String(s || '').replace(/İ/g, 'i').toLowerCase().replace(/\u0307/g, '');
       const rawTxt = String(document.body?.innerText || '').trim();
       const txt = foldAz(rawTxt);
       const vis = (el) => {
@@ -1592,7 +1602,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
 
       if (!isAuthHost && cfg.portalKey === 'isb' && host.includes('isb.az')) {
         const loginLink = [...document.querySelectorAll('a[href*="/sso/"], a, button')]
-          .find((el) => vis(el) && (/\\/sso\\/init/i.test(el.getAttribute('href') || '') || /daxil ol|mygov|asan/.test(foldAz(el.innerText || ''))) && !/çıxış/.test(foldAz(el.innerText || '')));
+          .find((el) => vis(el) && (/\\/sso\\/init/i.test(el.getAttribute('href') || '') || /daxil ol|mygov|asan/.test(foldAz(el.innerText || ''))) && !/ç[ıi]x[ıi]ş/.test(foldAz(el.innerText || '')));
         if (!loginLink) return { state: 'authenticated' };
         if (cfg.allowFill) { loginLink.click(); return { state: 'navigating_auth' }; }
       }
@@ -1655,25 +1665,34 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       if (phoneInp && uidInp) {
         if (!cfg.phone || !cfg.userId) return { state: 'missing_creds' };
         const fillKey = cfg.phone + ':' + cfg.userId + ':' + location.href.slice(0, 60);
+        const errEl = [...document.querySelectorAll('.ant-alert-error, .ant-alert[role="alert"], .swal2-popup .swal2-html-container, .swal2-popup, .ant-message-error, .ant-notification-notice-error, .ant-form-item-explain-error, .input-error, [class*="error-msg"], .alert-danger')]
+          .find((el) => vis(el) && (el.innerText || '').trim().length > 2);
         if (window.__pmAsanFilledKey === fillKey) {
-          const errEl = [...document.querySelectorAll('.ant-message-error, .ant-notification-notice-error, .ant-form-item-explain-error, .input-error, [class*="error-msg"], .alert-danger')]
-            .find((el) => vis(el) && (el.innerText || '').trim().length > 2);
-          if (errEl) return { state: 'auth_error', error: (errEl.innerText || '').trim().slice(0, 140) };
-          const fallbackCode = (rawTxt.match(/\\b\\d{4}\\b/g) || []).find((n) => !/^(202[0-9]|19[0-9]{2}|0\\d{3})$/.test(n)) || '';
-          return { state: 'waiting_pin1', code: fallbackCode };
+          if (errEl) return { state: 'auth_error', error: (errEl.innerText || '').replace(/\\bOldu\\b/g, '').trim().slice(0, 180) };
+          const isLoading = Boolean(document.querySelector('#loginPageSignInButton.ant-btn-loading, button.ant-btn-loading'));
+          if (isLoading) return { state: 'submitting_asan' };
+          if (rawTxt && /yoxlama\\s*kodu|təsdiq\\s*kodu|verification\\s*code|pin1/i.test(foldAz(rawTxt))) {
+            const fallbackCode = (rawTxt.match(/\\b\\d{4}\\b/g) || []).find((n) => !/^(202[0-9]|19[0-9]{2}|0\\d{3})$/.test(n)) || '';
+            return { state: 'waiting_pin1', code: fallbackCode };
+          }
+          return { state: 'submitting_asan' };
         }
         if (!cfg.allowFill) return { state: 'needs_login' };
 
         const rawDigits = String(cfg.phone).replace(/\\D/g, '');
         const short9 = rawDigits.length >= 9 ? rawDigits.slice(-9) : rawDigits;
+        if (short9.length !== 9) {
+          return { state: 'auth_error', error: 'ASAN İmza nömrəsi 9 rəqəmdən ibarət olmalıdır (məs: +994501234567).' };
+        }
         const prefix2 = short9.slice(0, 2);
-        const rest7 = short9.length >= 9 ? short9.slice(2) : short9;
+        const rest7 = short9.slice(2);
         const maxLen = Number(phoneInp.getAttribute('maxlength') || 0);
         const ph = String(phoneInp.placeholder || '');
         const siblingTxt = String(phoneInp.parentElement?.innerText || '');
 
         const setNativeVal = (el, val) => {
           el.focus();
+          if (el._valueTracker) el._valueTracker.setValue('__pm_reset__');
           const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
           if (setter) setter.call(el, val);
           else el.value = val;
@@ -1717,14 +1736,14 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     })(${JSON.stringify({ phone: cred.phone, userId: cred.userId, portalKey, targetVoen, allowFill })})`;
   }
 
-  async function ensurePortalAuthenticated(win, comp, portalKey, targetUrl, skipInitialNav = false) {
+  async function ensurePortalAuthenticated(win, comp, portalKey, targetUrl, skipInitialNav = false, expectedLocalGen = localSyncGen) {
     await syncReport({ status: 'running', portal: portalKey, steps: { auth: 'Yoxlanılır...' }, logLine: `${comp.name}: ${portalKey.toUpperCase()} portalına keçilir...` });
     const curNow = win && !win.isDestroyed() ? (win.webContents.getURL() || '') : '';
     if (skipInitialNav && (win.webContents.isLoading() || curNow === targetUrl)) {
       await waitInFlightLoad(win, 9000);
     } else {
       const okLoad = await loadAndWait(win, targetUrl, 10000);
-      if (!okLoad) return { ok: false, aborted: true };
+      if (!okLoad) return { ok: false, aborted: expectedLocalGen === localSyncGen, superseded: expectedLocalGen !== localSyncGen };
     }
 
     const cred = { phone: comp.asanPhone || '', userId: comp.asanUserId || '' };
@@ -1733,8 +1752,9 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     let filledOnce = false;
     let lastStepNote = '';
 
-    while (Date.now() - startedAt < 180000 && !stopped) {
-      const ctrl = await pullSyncControl();
+    while (Date.now() - startedAt < 180000 && !stopped && expectedLocalGen === localSyncGen) {
+      const ctrl = await pullSyncControl(expectedLocalGen);
+      if (ctrl?.superseded || expectedLocalGen !== localSyncGen) return { ok: false, superseded: true };
       if (ctrl?.abort) return { ok: false, aborted: true };
 
       let res = null;
@@ -1755,17 +1775,38 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           lastStepNote = res.state;
           await syncReport({ status: 'running', steps: { auth: 'ASAN formu açılır...' }, logLine: `${portalKey.toUpperCase()}: ASAN İmza giriş formuna keçilir...` });
         }
-        if (!(await sleepInterruptible(850))) return { ok: false, aborted: true };
+        if (!(await sleepInterruptible(850, expectedLocalGen))) {
+          return { ok: false, aborted: expectedLocalGen === localSyncGen, superseded: expectedLocalGen !== localSyncGen };
+        }
         continue;
       }
 
+      // Also check SweetAlert2 modal error even if inputs are hidden/covered on mygovid
       if (res?.state === 'auth_error') {
-        return { ok: false, error: res.error || 'ASAN İmza məlumatları qəbul edilmədi.' };
+        const errMsg = res.error || 'ASAN İmza məlumatları qəbul edilmədi.';
+        await syncReport({ status: 'running', verificationCode: '', steps: { auth: '⚠ Giriş xətası' }, message: errMsg, logLine: `${portalKey.toUpperCase()} xətası: ${errMsg}` });
+        return { ok: false, error: errMsg };
+      }
+
+      if (res?.state === 'submitting_asan') {
+        const postErr = await win.webContents.executeJavaScript(`(() => {
+          const vis = (el) => { if (!el) return false; const st = getComputedStyle(el); const r = el.getBoundingClientRect(); return st.visibility !== 'hidden' && st.display !== 'none' && r.width > 0 && r.height > 0; };
+          const e = [...document.querySelectorAll('.ant-alert-error, .ant-alert[role="alert"], .swal2-popup .swal2-html-container, .swal2-popup, .ant-message-error, .ant-form-item-explain-error')].find((x) => vis(x) && (x.innerText||'').trim().length > 2);
+          return e ? e.innerText.replace(/\\bOldu\\b/g, '').trim().slice(0, 180) : null;
+        })()`).catch(() => null);
+        if (postErr) {
+          await syncReport({ status: 'running', verificationCode: '', steps: { auth: '⚠ Giriş xətası' }, message: postErr, logLine: `${portalKey.toUpperCase()} xətası: ${postErr}` });
+          return { ok: false, error: postErr };
+        }
+        if (!(await sleepInterruptible(850, expectedLocalGen))) {
+          return { ok: false, aborted: expectedLocalGen === localSyncGen, superseded: expectedLocalGen !== localSyncGen };
+        }
+        continue;
       }
 
       if (res?.state === 'submitted_asan') {
         filledOnce = true;
-        await syncReport({ status: 'running', steps: { auth: 'ASAN göndərildi...' }, logLine: `ASAN İmza göndərildi (${cred.phone} / İD: ${cred.userId}).` });
+        await syncReport({ status: 'running', steps: { auth: 'ASAN cavabı gözlənilir...' }, logLine: `ASAN İmza göndərildi (${cred.phone} / İD: ${cred.userId}).` });
       } else if (res?.state === 'waiting_pin1') {
         await syncReport({
           status: 'waiting_pin1',
@@ -1789,8 +1830,9 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         });
         const curSeq = ctrl?.resumeSeq || 0;
         if (lastPausedSeq === -1) lastPausedSeq = curSeq;
-        while (!stopped) {
-          const c2 = await pullSyncControl();
+        while (!stopped && expectedLocalGen === localSyncGen) {
+          const c2 = await pullSyncControl(expectedLocalGen);
+          if (c2?.superseded || expectedLocalGen !== localSyncGen) return { ok: false, superseded: true };
           if (c2?.abort) return { ok: false, aborted: true };
           if ((c2?.resumeSeq || 0) > lastPausedSeq) {
             lastPausedSeq = c2.resumeSeq;
@@ -1803,13 +1845,20 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             await syncReport({ status: 'running', verificationCode: '', steps: { auth: '✓ Aktivdir' } });
             return { ok: true };
           }
-          if (!(await sleepInterruptible(1200))) return { ok: false, aborted: true };
+          if (!(await sleepInterruptible(1200, expectedLocalGen))) {
+            return { ok: false, aborted: expectedLocalGen === localSyncGen, superseded: expectedLocalGen !== localSyncGen };
+          }
         }
       }
 
-      if (!(await sleepInterruptible(1000))) return { ok: false, aborted: true };
+      if (!(await sleepInterruptible(1000, expectedLocalGen))) {
+        return { ok: false, aborted: expectedLocalGen === localSyncGen, superseded: expectedLocalGen !== localSyncGen };
+      }
     }
-    return { ok: false, error: `${portalKey.toUpperCase()} giriş vaxtı bitdi (PIN1 təsdiqlənmədi).` };
+    if (expectedLocalGen !== localSyncGen) return { ok: false, superseded: true };
+    const tMsg = `${portalKey.toUpperCase()} giriş vaxtı bitdi (PIN1 təsdiqlənmədi).`;
+    await syncReport({ verificationCode: '', steps: { auth: '⚠ Vaxt bitdi' } });
+    return { ok: false, error: tMsg };
   }
 
   async function runAutoSyncCompanies(cmd) {
@@ -1824,11 +1873,22 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     const flowsResp = await apiReq('GET', '/api/flows').catch(() => null);
     const activeFlows = (flowsResp?.flows || []).filter((f) => f.is_active);
     const initShow = Boolean(cmd.showWindow);
+    const myGen = localSyncGen;
+    const myServerGen = Number(cmd.syncGen || activeServerSyncGen || 0);
+    const isSuperseded = async () => {
+      if (stopped || myGen !== localSyncGen) return true;
+      const c = await pullSyncControl(myGen);
+      return Boolean(c?.superseded || (myServerGen && c?.syncGen && c.syncGen !== myServerGen));
+    };
+    let totalOkPortals = 0;
+    let totalFailPortals = 0;
+    let lastFailMessage = '';
 
     for (const comp of queue) {
-      const ctrl0 = await pullSyncControl();
+      const ctrl0 = await pullSyncControl(myGen);
+      if (ctrl0?.superseded || myGen !== localSyncGen) return;
       if (ctrl0?.abort || stopped) {
-        await syncReport({ status: 'stopped', message: 'Yeniləmə dayandırıldı.' });
+        await syncReport({ status: 'stopped', verificationCode: '', message: 'Yeniləmə dayandırıldı.' });
         return;
       }
 
@@ -1855,18 +1915,22 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       const win = openPortal(firstPortalUrl, { show: wantShow, partition: part, forceReload: false });
       const compNotes = [];
       let loadedInitial = false;
+      let compOkPortals = 0;
+      let compFailPortals = 0;
 
       // 1. VERGI
       if (portals.vergi) {
-        const authRes = await ensurePortalAuthenticated(win, comp, 'vergi', vergiStartUrl, !loadedInitial);
+        const authRes = await ensurePortalAuthenticated(win, comp, 'vergi', vergiStartUrl, !loadedInitial, myGen);
         loadedInitial = true;
-        if (authRes.aborted) { await syncReport({ status: 'stopped' }); return; }
+        if (authRes.superseded || myGen !== localSyncGen) return;
+        if (authRes.aborted) { await syncReport({ status: 'stopped', verificationCode: '' }); return; }
         if (authRes.ok) {
           await syncReport({ portal: 'vergi', steps: { vergi: 'Qaimələr oxunur...' }, logLine: 'Vergi qaimələri yoxlanılır...' });
           const invRes = await runAnalyzeInvoices({ companyId: comp.id, portal: 'vergi', docType: 'both' }, true).catch((e) => ({ ok: false, error: e.message }));
+          const vOk = Boolean(invRes?.ok || invRes?.dbStats || invRes?.upToDate);
           const vMsg = invRes?.dbStats
             ? `+${invRes.dbStats.new_count} yeni, ${invRes.dbStats.updated_count} yenilənən`
-            : (invRes?.upToDate ? 'aktual' : (invRes?.error || 'xəta'));
+            : (invRes?.upToDate ? 'aktual' : (invRes?.error || 'məlumat oxunmadı'));
           // Run any saved custom Vergi table flows (e.g. vergi_evezlesen, edv_depozit)
           const extraFlows = activeFlows.filter((f) => f.portal === 'vergi' && !['gelen_qaime', 'geden_qaime'].includes(f.doc_type));
           for (const fl of extraFlows) {
@@ -1879,25 +1943,37 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
               await runExtract({ companyId: comp.id, portal: 'vergi', docType: fl.doc_type, frameIndex: Number(st.frameIndex || 0), selector: st.selector, saveToDb: true }).catch(() => {});
             }
           }
-          await syncReport({ steps: { vergi: `✓ ${vMsg}` }, logLine: `Vergi: ${vMsg}` });
-          compNotes.push(`Vergi: ${vMsg}`);
+          if (vOk) {
+            compOkPortals++; totalOkPortals++;
+            await syncReport({ steps: { vergi: `✓ ${vMsg}` }, logLine: `Vergi: ${vMsg}` });
+            compNotes.push(`Vergi: ${vMsg}`);
+          } else {
+            compFailPortals++; totalFailPortals++;
+            lastFailMessage = vMsg;
+            await syncReport({ steps: { vergi: `⚠ ${vMsg}` }, logLine: `Vergi xətası: ${vMsg}` });
+            compNotes.push(`Vergi: ⚠ ${vMsg}`);
+          }
         } else {
-          await syncReport({ steps: { vergi: `⚠ ${authRes.error || 'Giriş alınmadı'}` }, logLine: `Vergi xətası: ${authRes.error}` });
-          compNotes.push('Vergi: xəta');
+          compFailPortals++; totalFailPortals++;
+          lastFailMessage = authRes.error || 'Vergi girişi alınmadı';
+          await syncReport({ steps: { vergi: `⚠ ${lastFailMessage}` }, logLine: `Vergi xətası: ${authRes.error}` });
+          compNotes.push('Vergi: ⚠ giriş alınmadı');
         }
       }
 
       // 2. EMAS
       if (portals.emas) {
-        const ctrlE = await pullSyncControl();
-        if (ctrlE?.abort) { await syncReport({ status: 'stopped' }); return; }
+        const ctrlE = await pullSyncControl(myGen);
+        if (ctrlE?.superseded || myGen !== localSyncGen) return;
+        if (ctrlE?.abort) { await syncReport({ status: 'stopped', verificationCode: '' }); return; }
         const emasFlow = activeFlows.find((f) => f.portal === 'emas');
         let emasSteps = {};
         try { emasSteps = JSON.parse(emasFlow?.steps_json || '{}'); } catch (_) {}
         const emasUrl = cmd.portalUrls?.emas || emasSteps.url || emasDefaultUrl;
-        const authRes = await ensurePortalAuthenticated(win, comp, 'emas', emasUrl, !loadedInitial);
+        const authRes = await ensurePortalAuthenticated(win, comp, 'emas', emasUrl, !loadedInitial, myGen);
         loadedInitial = true;
-        if (authRes.aborted) { await syncReport({ status: 'stopped' }); return; }
+        if (authRes.superseded || myGen !== localSyncGen) return;
+        if (authRes.aborted) { await syncReport({ status: 'stopped', verificationCode: '' }); return; }
         if (authRes.ok) {
           await syncReport({ portal: 'emas', steps: { emas: 'Müqavilələr oxunur...' }, logLine: 'ƏMAS müqavilələri yoxlanılır...' });
           const emRes = await runAnalyzeInvoices({
@@ -1909,12 +1985,22 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           }, true).catch((e) => ({ ok: false, error: e.message }));
           const eMsg = emRes?.dbStats
             ? `+${emRes.dbStats.new_count} yeni, ${emRes.dbStats.updated_count} yenilənən`
-            : (emRes?.upToDate ? 'aktual' : (emRes?.ok ? 'oxundu' : 'yol seçilməyib'));
-          await syncReport({ steps: { emas: emRes?.ok ? `✓ ${eMsg}` : `⚠ ${eMsg}` }, logLine: `ƏMAS: ${eMsg}` });
-          compNotes.push(`ƏMAS: ${eMsg}`);
+            : (emRes?.upToDate ? 'aktual' : (emRes?.ok ? 'oxundu' : (emRes?.error || 'yol seçilməyib')));
+          if (emRes?.ok) {
+            compOkPortals++; totalOkPortals++;
+            await syncReport({ steps: { emas: `✓ ${eMsg}` }, logLine: `ƏMAS: ${eMsg}` });
+            compNotes.push(`ƏMAS: ${eMsg}`);
+          } else {
+            compFailPortals++; totalFailPortals++;
+            lastFailMessage = eMsg;
+            await syncReport({ steps: { emas: `⚠ ${eMsg}` }, logLine: `ƏMAS xətası: ${eMsg}` });
+            compNotes.push(`ƏMAS: ⚠ ${eMsg}`);
+          }
         } else {
-          await syncReport({ steps: { emas: `⚠ ${authRes.error || 'Giriş alınmadı'}` }, logLine: `ƏMAS xətası: ${authRes.error}` });
-          compNotes.push('ƏMAS: xəta');
+          compFailPortals++; totalFailPortals++;
+          lastFailMessage = authRes.error || 'ƏMAS girişi alınmadı';
+          await syncReport({ steps: { emas: `⚠ ${lastFailMessage}` }, logLine: `ƏMAS xətası: ${authRes.error}` });
+          compNotes.push('ƏMAS: ⚠ giriş alınmadı');
         }
       }
 
@@ -1924,9 +2010,10 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         let isbSteps = {};
         try { isbSteps = JSON.parse(isbFlows[0]?.steps_json || '{}'); } catch (_) {}
         const isbUrl = cmd.portalUrls?.isb || isbSteps.url || isbStartUrl;
-        const authRes = await ensurePortalAuthenticated(win, comp, 'isb', isbUrl, !loadedInitial);
+        const authRes = await ensurePortalAuthenticated(win, comp, 'isb', isbUrl, !loadedInitial, myGen);
         loadedInitial = true;
-        if (authRes.aborted) { await syncReport({ status: 'stopped' }); return; }
+        if (authRes.superseded || myGen !== localSyncGen) return;
+        if (authRes.aborted) { await syncReport({ status: 'stopped', verificationCode: '' }); return; }
         if (authRes.ok) {
           let ran = 0;
           for (const fl of isbFlows) {
@@ -1939,23 +2026,59 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             }
           }
           const iMsg = ran ? `${ran} cədvəl yeniləndi` : 'yol yoxdur';
-          await syncReport({ steps: { isb: ran ? `✓ ${iMsg}` : `⚠ ${iMsg}` }, logLine: `İSB: ${iMsg}` });
-          compNotes.push(`İSB: ${iMsg}`);
+          if (ran > 0) {
+            compOkPortals++; totalOkPortals++;
+            await syncReport({ steps: { isb: `✓ ${iMsg}` }, logLine: `İSB: ${iMsg}` });
+            compNotes.push(`İSB: ${iMsg}`);
+          } else {
+            compFailPortals++; totalFailPortals++;
+            lastFailMessage = 'İSB üçün aktiv yol seçilməyib';
+            await syncReport({ steps: { isb: `⚠ ${iMsg}` }, logLine: `İSB: ${iMsg}` });
+            compNotes.push(`İSB: ⚠ ${iMsg}`);
+          }
         } else {
-          await syncReport({ steps: { isb: '⚠ Giriş alınmadı' }, logLine: `İSB xətası: ${authRes.error}` });
-          compNotes.push('İSB: xəta');
+          compFailPortals++; totalFailPortals++;
+          lastFailMessage = authRes.error || 'İSB girişi alınmadı';
+          await syncReport({ steps: { isb: `⚠ ${lastFailMessage}` }, logLine: `İSB xətası: ${authRes.error}` });
+          compNotes.push('İSB: ⚠ giriş alınmadı');
         }
       }
 
-      await syncReport({ companyDone: { id: comp.id, summary: compNotes.join(' · ') || 'Yoxlandı' } });
+      if (compOkPortals > 0) {
+        const prefix = compFailPortals > 0 ? '⚠ Qismən: ' : '';
+        await syncReport({ companyDone: { id: comp.id, summary: prefix + compNotes.join(' · ') } });
+      }
     }
 
-    await syncReport({
-      status: 'done',
-      verificationCode: '',
-      message: `Tamamlandı (${queue.length} baza yeniləndi) ✓`,
-      logLine: `Bütün seçilmiş bazalar tamamlandı (${queue.length}).`,
-    });
+    if (totalOkPortals === 0 && totalFailPortals === 0) {
+      await syncReport({
+        status: 'error',
+        verificationCode: '',
+        message: 'Heç bir portal (Vergi / ƏMAS / İSB) seçilməyib.',
+        logLine: 'Xəta: yeniləmək üçün ən azı bir portal seçilməlidir.',
+      });
+    } else if (totalOkPortals === 0 && totalFailPortals > 0) {
+      await syncReport({
+        status: 'error',
+        verificationCode: '',
+        message: lastFailMessage || 'Heç bir portaldan giriş/məlumat alınmadı — ASAN nömrə və İD-ni yoxlayın.',
+        logLine: `Dayandırıldı (uğursuz): ${lastFailMessage || 'heç bir portaldan məlumat alınmadı'}`,
+      });
+    } else if (totalFailPortals > 0) {
+      await syncReport({
+        status: 'partial',
+        verificationCode: '',
+        message: `⚠ Qismən yeniləndi (${totalOkPortals} uğurlu, ${totalFailPortals} xətalı)`,
+        logLine: `Qismən bitdi: ${totalOkPortals} portal uğurlu, ${totalFailPortals} portalda xəta (${lastFailMessage}).`,
+      });
+    } else {
+      await syncReport({
+        status: 'done',
+        verificationCode: '',
+        message: `Tamamlandı (${queue.length} baza yeniləndi) ✓`,
+        logLine: `Bütün seçilmiş bazalar uğurla yeniləndi (${queue.length}).`,
+      });
+    }
   }
 
   async function runCommand(cmd) {
@@ -1988,7 +2111,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
 
   const recentCommandIds = new Set();
 
-  function triggerCommand(cmd) {
+  async function triggerCommand(cmd) {
     if (!cmd || !cmd.action) return { ok: false, error: 'Etibarsız əmr.' };
     if (cmd.commandId) {
       if (recentCommandIds.has(cmd.commandId)) return { ok: true, deduped: true };
@@ -1998,13 +2121,22 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         recentCommandIds.delete(first);
       }
     }
+    if (cmd.action === 'auto_sync_companies') {
+      localSyncGen++;
+      activeServerSyncGen = Number(cmd.syncGen || 0);
+      if (cmdBusy && activeRunPromise) {
+        await Promise.race([activeRunPromise, new Promise((r) => setTimeout(r, 2500))]).catch(() => {});
+      }
+    }
     if (cmdBusy) {
       return { ok: false, busy: true, error: 'Başqa əməliyyat hələ davam edir.' };
     }
     cmdBusy = true;
-    Promise.resolve()
+    const myGen = localSyncGen;
+    activeRunPromise = Promise.resolve()
       .then(() => runCommand(cmd))
       .catch(async (e) => {
+        if (myGen !== localSyncGen) return;
         const msg = `Portal xətası: ${e?.message || e}`;
         await apiReq('POST', '/api/ext/error', { message: msg }).catch(() => {});
         if (cmd.action === 'auto_sync_companies') {
@@ -2013,6 +2145,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       })
       .finally(() => {
         cmdBusy = false;
+        activeRunPromise = null;
       });
     return { ok: true, started: true };
   }
@@ -2030,7 +2163,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             continue;
           }
           if (res.ok && res.command) {
-            triggerCommand(res.command);
+            void triggerCommand(res.command);
           }
         } catch (_) {
           await new Promise((r) => setTimeout(r, 1000));
