@@ -3,53 +3,100 @@ const fs = require('fs');
 const crypto = require('crypto');
 const zlib = require('zlib');
 const { DatabaseSync } = require('node:sqlite');
+const storagePaths = require('./storagePaths');
 
-const APP_ROOT = __dirname;
 const KEEP_BACKUPS = 40;
-
-function isDirWritable(dirPath) {
-  try {
-    fs.mkdirSync(dirPath, { recursive: true });
-    const probe = path.join(dirPath, `.pm_write_test_${process.pid}`);
-    fs.writeFileSync(probe, 'ok');
-    fs.unlinkSync(probe);
-    return true;
-  } catch (_) {
-    return false;
-  }
-}
-
-/**
- * Picks D:\PortalMonitor\baza if D: exists and is writable, otherwise C:\PortalMonitor\baza
- * (or falls back inside app folder if neither root is writable).
- */
-function resolveDataRoot() {
-  if (process.env.PM_DATA_DIR) {
-    const custom = path.resolve(process.env.PM_DATA_DIR);
-    if (isDirWritable(custom)) return custom;
-  }
-  for (const drive of ['D:\\', 'C:\\']) {
-    try {
-      if (fs.existsSync(drive)) {
-        const candidate = path.join(drive, 'PortalMonitor', 'baza');
-        if (isDirWritable(candidate)) return candidate;
-      }
-    } catch (_) {}
-  }
-  const fallback = path.join(APP_ROOT, 'baza');
-  fs.mkdirSync(fallback, { recursive: true });
-  return fallback;
-}
-
-const DATA_ROOT = resolveDataRoot();
+const DATA_ROOT = storagePaths.getRootDataDir();
 const COMPANIES_DIR = path.join(DATA_ROOT, 'shirketler');
 const REGISTRY_DB_PATH = path.join(DATA_ROOT, 'registry.db');
-const GLOBAL_BACKUP_DIR = path.join(path.dirname(DATA_ROOT), 'backup');
+const GLOBAL_BACKUP_DIR = path.join(DATA_ROOT, 'backup_global');
 const DRIVE_LABEL = path.parse(DATA_ROOT).root || DATA_ROOT;
 
 fs.mkdirSync(DATA_ROOT, { recursive: true });
 fs.mkdirSync(COMPANIES_DIR, { recursive: true });
 fs.mkdirSync(GLOBAL_BACKUP_DIR, { recursive: true });
+
+function safeVacuumSnapshot(srcDbPath, dstDbPath) {
+  if (!fs.existsSync(srcDbPath) || fs.existsSync(dstDbPath)) return false;
+  fs.mkdirSync(path.dirname(dstDbPath), { recursive: true });
+  let sdb = null;
+  try {
+    sdb = new DatabaseSync(srcDbPath, { readOnly: true });
+    const escPath = dstDbPath.replace(/'/g, "''");
+    sdb.exec(`VACUUM INTO '${escPath}'`);
+    return true;
+  } catch (_) {
+    try {
+      fs.copyFileSync(srcDbPath, dstDbPath);
+      return true;
+    } catch (__) {
+      return false;
+    }
+  } finally {
+    try { sdb?.close(); } catch (_) {}
+  }
+}
+
+function copyGzFilesIfMissing(srcDir, dstDir) {
+  if (!fs.existsSync(srcDir)) return;
+  fs.mkdirSync(dstDir, { recursive: true });
+  for (const name of fs.readdirSync(srcDir)) {
+    if (!name.endsWith('.db.gz')) continue;
+    const dst = path.join(dstDir, name);
+    if (!fs.existsSync(dst)) {
+      try { fs.copyFileSync(path.join(srcDir, name), dst); } catch (_) {}
+    }
+  }
+}
+
+/**
+ * One-time lossless migration from pre-v2 D:\PortalMonitor\baza into D:\PortalMonitorData
+ * so existing 777+ invoices and settings carry over cleanly into v2.0.
+ */
+function migrateV1FolderIfNeeded() {
+  if (process.env.PM_DATA_DIR) return;
+  if (fs.existsSync(REGISTRY_DB_PATH)) return;
+
+  const candidates = [
+    path.join(__dirname, 'baza'),
+    'D:\\PortalMonitor\\baza',
+    'C:\\PortalMonitor\\baza',
+  ].filter((p, idx, arr) => arr.indexOf(p) === idx && path.resolve(p) !== path.resolve(DATA_ROOT));
+
+  const oldRoot = candidates.find((p) => fs.existsSync(path.join(p, 'registry.db')));
+  if (!oldRoot) return;
+
+  const oldReg = path.join(oldRoot, 'registry.db');
+  if (!safeVacuumSnapshot(oldReg, REGISTRY_DB_PATH)) return;
+
+  const oldParent = path.dirname(oldRoot);
+  copyGzFilesIfMissing(path.join(oldParent, 'backup'), GLOBAL_BACKUP_DIR);
+
+  let tmpReg = null;
+  try {
+    tmpReg = new DatabaseSync(REGISTRY_DB_PATH);
+    const comps = tmpReg.prepare('SELECT * FROM companies').all();
+    for (const c of comps) {
+      const folderName = c.folder_name || `${c.voen}_${storagePaths.sanitizeName(c.name)}`;
+      const paths = storagePaths.ensureCompanyFolders(c.voen, c.name, folderName);
+      const oldCompDir = c.db_dir && fs.existsSync(c.db_dir)
+        ? c.db_dir
+        : path.join(oldRoot, 'shirketler', folderName);
+      const oldDbFile = path.join(oldCompDir, 'baza.db');
+      if (fs.existsSync(oldDbFile) && !fs.existsSync(paths.dbPath)) {
+        safeVacuumSnapshot(oldDbFile, paths.dbPath);
+      }
+      copyGzFilesIfMissing(path.join(oldCompDir, 'backup'), paths.backupDir);
+      tmpReg.prepare('UPDATE companies SET folder_name = ?, db_dir = ? WHERE id = ?')
+        .run(paths.folderName, paths.companyDir, c.id);
+    }
+  } catch (_) {
+  } finally {
+    try { tmpReg?.close(); } catch (_) {}
+  }
+}
+
+migrateV1FolderIfNeeded();
 
 const regDb = new DatabaseSync(REGISTRY_DB_PATH);
 regDb.exec('PRAGMA journal_mode = WAL;');
@@ -100,22 +147,9 @@ function sha256(obj) {
   return crypto.createHash('sha256').update(JSON.stringify(obj)).digest('hex');
 }
 
-const AZ_MAP = {
-  'ə': 'e', 'Ə': 'E', 'ö': 'o', 'Ö': 'O', 'ü': 'u', 'Ü': 'U',
-  'ğ': 'g', 'Ğ': 'G', 'ş': 's', 'Ş': 'S', 'ç': 'c', 'Ç': 'C',
-  'ı': 'i', 'İ': 'I',
-};
-
 function companyFolderName(voen, name) {
-  const translit = String(name || '')
-    .split('')
-    .map((ch) => AZ_MAP[ch] || ch)
-    .join('');
-  const slug = translit
-    .replace(/[^A-Za-z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, 40) || 'SHIRKET';
-  return `${voen}_${slug}`;
+  const cleanVoen = String(voen || '').replace(/\D/g, '') || '0000000000';
+  return `${cleanVoen}_${storagePaths.sanitizeName(name)}`;
 }
 
 function initCompanySchema(cdb) {
@@ -187,15 +221,38 @@ function setSetting(key, value) {
   regDb.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, String(value ?? ''));
 }
 
+function getAppConfig() {
+  return storagePaths.readConfig(DATA_ROOT);
+}
+
+function saveAppConfig(patch = {}) {
+  return storagePaths.writeConfig(patch, DATA_ROOT);
+}
+
 function getCompanyRow(companyId) {
   const row = regDb.prepare('SELECT * FROM companies WHERE id = ?').get(Number(companyId));
   if (!row) return null;
   const folderName = row.folder_name || companyFolderName(row.voen, row.name);
-  const liveDir = path.join(COMPANIES_DIR, folderName);
-  if (row.folder_name !== folderName || row.db_dir !== liveDir) {
-    regDb.prepare('UPDATE companies SET folder_name = ?, db_dir = ? WHERE id = ?').run(folderName, liveDir, row.id);
+  const paths = storagePaths.ensureCompanyFolders(row.voen, row.name, folderName);
+  if (row.folder_name !== paths.folderName || row.db_dir !== paths.companyDir) {
+    regDb.prepare('UPDATE companies SET folder_name = ?, db_dir = ? WHERE id = ?')
+      .run(paths.folderName, paths.companyDir, row.id);
   }
-  return { ...row, folder_name: folderName, db_dir: liveDir };
+  return {
+    ...row,
+    folder_name: paths.folderName,
+    db_dir: paths.companyDir,
+    vergiDir: paths.vergiDir,
+    vergiInbox: paths.vergiInbox,
+    vergiOutbox: paths.vergiOutbox,
+    vergiEvezlesen: paths.vergiEvezlesen,
+    emasDir: paths.emasDir,
+    emasContracts: paths.emasContracts,
+    emasChanges: paths.emasChanges,
+    emasTerminations: paths.emasTerminations,
+    isbDir: paths.isbDir,
+    backupDir: paths.backupDir,
+  };
 }
 
 function getCompanyCtx(companyId) {
@@ -207,15 +264,17 @@ function getCompanyCtx(companyId) {
   const comp = getCompanyRow(id);
   if (!comp) throw new Error('Şirkət bazası tapılmadı.');
 
-  const dbDir = comp.db_dir;
-  const dbPath = path.join(dbDir, 'baza.db');
-  const backupDir = path.join(dbDir, 'backup');
-  fs.mkdirSync(dbDir, { recursive: true });
-  fs.mkdirSync(backupDir, { recursive: true });
-
-  const cdb = new DatabaseSync(dbPath);
+  const paths = storagePaths.ensureCompanyFolders(comp.voen, comp.name, comp.folder_name);
+  const cdb = new DatabaseSync(paths.dbPath);
   initCompanySchema(cdb);
-  const entry = { company: comp, db: cdb, dbDir, dbPath, backupDir };
+  const entry = {
+    company: comp,
+    db: cdb,
+    dbDir: paths.companyDir,
+    dbPath: paths.dbPath,
+    backupDir: paths.backupDir,
+    paths,
+  };
   openCompanyDbs.set(id, entry);
   return entry;
 }
@@ -227,6 +286,14 @@ function closeCompanyDb(companyId) {
   try { cached.db.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch (_) {}
   try { cached.db.close(); } catch (_) {}
   openCompanyDbs.delete(id);
+}
+
+function closeAllDbs() {
+  for (const id of [...openCompanyDbs.keys()]) {
+    closeCompanyDb(id);
+  }
+  try { regDb.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch (_) {}
+  try { regDb.close(); } catch (_) {}
 }
 
 function createBackupFile(srcPath, destDir, prefix, extraDir = null) {
@@ -253,9 +320,83 @@ function createBackupFile(srcPath, destDir, prefix, extraDir = null) {
   return { fileName: name, path: outPath, extraPath, sizeBytes: gz.length };
 }
 
+function ensureDailyBackup(companyId) {
+  const id = Number(companyId || 0);
+  if (!id || !getCompanyRow(id)) return null;
+  const today = new Date().toISOString().slice(0, 10);
+  const key = `daily_backup_${id}`;
+  if (getSetting(key, '') === today) return null;
+  const ctx = getCompanyCtx(id);
+  if (!fs.existsSync(ctx.dbPath)) return null;
+  try { ctx.db.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch (_) {}
+  const res = createBackupFile(ctx.dbPath, ctx.backupDir, `${ctx.company.voen}_pre_daily`);
+  setSetting(key, today);
+  return res;
+}
+
+function savePortalSnapshotFile(companyId, portal, docType, fileStem, dataObj) {
+  const id = Number(companyId || 0);
+  if (!id || !getCompanyRow(id)) return '';
+  const ctx = getCompanyCtx(id);
+  let targetDir = ctx.paths.vergiDir;
+  if (portal === 'vergi') {
+    if (docType === 'gelen_qaime') targetDir = ctx.paths.vergiInbox;
+    else if (docType === 'geden_qaime') targetDir = ctx.paths.vergiOutbox;
+    else if (docType === 'vergi_evezlesen') targetDir = ctx.paths.vergiEvezlesen;
+    else targetDir = ctx.paths.vergiDir;
+  } else if (portal === 'emas') {
+    if (docType === 'emas_muqavile') targetDir = ctx.paths.emasContracts;
+    else if (docType === 'emas_deyisiklik') targetDir = ctx.paths.emasChanges;
+    else if (docType === 'emas_xitam') targetDir = ctx.paths.emasTerminations;
+    else targetDir = ctx.paths.emasDir;
+  } else if (portal === 'isb') {
+    targetDir = ctx.paths.isbDir;
+  }
+  fs.mkdirSync(targetDir, { recursive: true });
+  const safeStem = String(fileStem || 'doc').replace(/[^A-Za-z0-9._-]+/g, '_').slice(0, 80) || 'doc';
+  const outPath = path.join(targetDir, `${safeStem}.json`);
+  fs.writeFileSync(outPath, JSON.stringify(dataObj, null, 2));
+  return outPath;
+}
+
+function restoreBackup(companyId, fileName) {
+  const id = Number(companyId || 0);
+  const safeName = path.basename(String(fileName || ''));
+  if (!id || !safeName || !safeName.endsWith('.db.gz')) {
+    throw new Error('Düzgün backup faylı seçilməyib.');
+  }
+  const comp = getCompanyRow(id);
+  if (!comp) throw new Error('Şirkət tapılmadı.');
+
+  const candComp = path.join(comp.backupDir, safeName);
+  const candGlobal = path.join(GLOBAL_BACKUP_DIR, safeName);
+  const srcGz = fs.existsSync(candComp) ? candComp : (fs.existsSync(candGlobal) ? candGlobal : '');
+  if (!srcGz) throw new Error(`Backup faylı tapılmadı: ${safeName}`);
+
+  const rawBuf = zlib.gunzipSync(fs.readFileSync(srcGz));
+  if (rawBuf.slice(0, 15).toString('ascii') !== 'SQLite format 3') {
+    throw new Error('Seçilən fayl etibarlı SQLite bazası deyil.');
+  }
+
+  const ctx = getCompanyCtx(id);
+  if (fs.existsSync(ctx.dbPath)) {
+    try { ctx.db.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch (_) {}
+    createBackupFile(ctx.dbPath, GLOBAL_BACKUP_DIR, `pre_restore_${comp.voen}`);
+  }
+  closeCompanyDb(id);
+
+  for (const suf of ['-wal', '-shm']) {
+    if (fs.existsSync(ctx.dbPath + suf)) {
+      try { fs.unlinkSync(ctx.dbPath + suf); } catch (_) {}
+    }
+  }
+  fs.writeFileSync(ctx.dbPath, rawBuf);
+  getCompanyCtx(id);
+  return { ok: true, fileName: safeName, dbPath: ctx.dbPath };
+}
+
 /**
  * One-time lossless migration from legacy single portal_monitor.db to per-company folders.
- * Demo company 1400000000 is removed as requested by user.
  */
 function migrateLegacyDbIfNeeded() {
   const legacyPath = path.join(DATA_ROOT, 'portal_monitor.db');
@@ -284,14 +425,14 @@ function migrateLegacyDbIfNeeded() {
     const oldComps = leg.prepare('SELECT * FROM companies ORDER BY id ASC').all();
     let maxId = 0;
     for (const c of oldComps) {
-      if (String(c.voen) === '1400000000') continue; // Drop demo company as requested
+      if (String(c.voen) === '1400000000') continue;
       if (c.id > maxId) maxId = c.id;
 
       const folderName = companyFolderName(c.voen, c.name);
-      const dbDir = path.join(COMPANIES_DIR, folderName);
+      const paths = storagePaths.ensureCompanyFolders(c.voen, c.name, folderName);
       regDb.prepare(
         'INSERT OR IGNORE INTO companies (id, name, voen, folder_name, db_dir, created_at) VALUES (?, ?, ?, ?, ?, ?)'
-      ).run(c.id, c.name, c.voen, folderName, dbDir, c.created_at);
+      ).run(c.id, c.name, c.voen, paths.folderName, paths.companyDir, c.created_at);
 
       const ctx = getCompanyCtx(c.id);
       const cdb = ctx.db;
@@ -369,12 +510,10 @@ function migrateLegacyDbIfNeeded() {
     }
 
     setSetting('migrated_v2', '1');
-    console.log(`Miqrasiya tamamlandı: şirkətlər ${COMPANIES_DIR} altına ayrıldı.`);
   } finally {
     try { leg.close(); } catch (_) {}
   }
 
-  // Archive legacy monolithic file so it is clear per-company DBs are active
   try {
     const archivedPath = path.join(DATA_ROOT, 'portal_monitor.legacy.db');
     if (!fs.existsSync(archivedPath)) {
@@ -422,30 +561,42 @@ function listCompaniesWithStats() {
   });
 }
 
+function normalizeEntityId(rawId) {
+  const s = String(rawId || '').trim().toUpperCase();
+  const digits = s.replace(/\D/g, '');
+  if (digits.length === 10 && digits.length >= s.replace(/[\s-]/g, '').length) {
+    return digits;
+  }
+  const alnum = s.replace(/[^A-Z0-9]/g, '');
+  if (/^(?=.*\d)[A-Z0-9]{7}$/.test(alnum)) {
+    return alnum;
+  }
+  throw new Error('VÖEN (10 rəqəm) və ya FİN (7 simvol) düzgün daxil edilməlidir.');
+}
+
 function addCompany(name, voen) {
   const cleanName = String(name || '').trim();
-  const cleanVoen = String(voen || '').replace(/\D/g, '');
-  if (!cleanName) throw new Error('Şirkət adı boş ola bilməz.');
-  if (cleanVoen.length !== 10) throw new Error('VÖEN 10 rəqəmli olmalıdır.');
+  if (!cleanName) throw new Error('Şirkət / şəxs adı boş ola bilməz.');
+  const cleanVoen = normalizeEntityId(voen);
 
   const existing = regDb.prepare('SELECT * FROM companies WHERE voen = ?').get(cleanVoen);
-  if (existing) throw new Error(`Bu VÖEN (${cleanVoen}) artıq bazada mövcuddur.`);
+  if (existing) throw new Error(`Bu VÖEN / FİN (${cleanVoen}) artıq bazada mövcuddur.`);
 
-  const folderName = companyFolderName(cleanVoen, cleanName);
-  const dbDir = path.join(COMPANIES_DIR, folderName);
+  const paths = storagePaths.ensureCompanyFolders(cleanVoen, cleanName);
   const info = regDb.prepare(
     'INSERT INTO companies (name, voen, folder_name, db_dir, created_at) VALUES (?, ?, ?, ?, ?)'
-  ).run(cleanName, cleanVoen, folderName, dbDir, nowIso());
+  ).run(cleanName, cleanVoen, paths.folderName, paths.companyDir, nowIso());
 
   const id = Number(info.lastInsertRowid);
   const ctx = getCompanyCtx(id);
+  saveAppConfig({ activeCompanyId: id });
   return ctx.company;
 }
 
 function updateCompany(id, name, voen) {
   const cleanName = String(name || '').trim();
-  const cleanVoen = String(voen || '').replace(/\D/g, '');
-  if (!cleanName || cleanVoen.length !== 10) throw new Error('Şirkət adı və 10 rəqəmli VÖEN düzgün daxil edilməlidir.');
+  if (!cleanName) throw new Error('Şirkət / şəxs adı boş ola bilməz.');
+  const cleanVoen = normalizeEntityId(voen);
   regDb.prepare('UPDATE companies SET name = ?, voen = ? WHERE id = ?').run(cleanName, cleanVoen, Number(id));
   return getCompanyRow(id);
 }
@@ -474,6 +625,12 @@ function deleteCompany(companyId, { mode = 'delete_all', keepBackup = true } = {
   }
   regDb.prepare('DELETE FROM error_logs WHERE company_id = ?').run(id);
   regDb.prepare('DELETE FROM companies WHERE id = ?').run(id);
+
+  const cfg = getAppConfig();
+  if (cfg.activeCompanyId === id) {
+    const rest = listCompanies();
+    saveAppConfig({ activeCompanyId: rest[0]?.id || 0 });
+  }
   return { ok: true, mode: 'delete_all', company: comp, backupFile };
 }
 
@@ -602,6 +759,7 @@ function upsertDocuments(companyId, portal, docType, records, syncToken = null) 
     });
   }
 
+  const savedPortalItems = [];
   cdb.exec('BEGIN');
   try {
     for (const item of deduped.values()) {
@@ -615,12 +773,14 @@ function upsertDocuments(companyId, portal, docType, records, syncToken = null) 
         );
         histStmt.run(Number(info.lastInsertRowid), syncRef, 'created', null, payloadStr, t);
         newCount++;
+        savedPortalItems.push(item);
       } else if (existing.payload_hash !== hash) {
         updateStmt.run(
           item.docNo, item.docDate, item.cp, item.status, hash, payloadStr, t, t, syncRef, existing.id
         );
         histStmt.run(existing.id, syncRef, 'updated', existing.payload_json, payloadStr, t);
         updatedCount++;
+        savedPortalItems.push(item);
       } else {
         touchStmt.run(t, syncRef, existing.id);
         unchangedCount++;
@@ -630,6 +790,14 @@ function upsertDocuments(companyId, portal, docType, records, syncToken = null) 
   } catch (err) {
     cdb.exec('ROLLBACK');
     throw err;
+  }
+
+  // Export clean JSON files into company portal subfolders (vergi/emas/isb)
+  for (const item of savedPortalItems) {
+    try {
+      const stem = item.docNo || item.uniqueKey;
+      savePortalSnapshotFile(companyId, portal, docType, stem, item.payload);
+    } catch (_) {}
   }
 
   return {
@@ -674,6 +842,25 @@ function getDocumentById(companyId, docId) {
   if (!companyId || !docId || !getCompanyRow(companyId)) return null;
   const ctx = getCompanyCtx(companyId);
   return ctx.db.prepare('SELECT * FROM documents WHERE id = ?').get(Number(docId)) || null;
+}
+
+function deleteDocument(companyId, docId) {
+  const cid = Number(companyId || 0);
+  const did = Number(docId || 0);
+  if (!cid || !did || !getCompanyRow(cid)) throw new Error('Sənəd və ya baza tapılmadı.');
+  const ctx = getCompanyCtx(cid);
+  const row = ctx.db.prepare('SELECT id, portal, doc_type, doc_no FROM documents WHERE id = ?').get(did);
+  if (!row) throw new Error('Silinəcək sənəd tapılmadı.');
+  ctx.db.exec('BEGIN');
+  try {
+    ctx.db.prepare('DELETE FROM document_history WHERE document_id = ?').run(did);
+    ctx.db.prepare('DELETE FROM documents WHERE id = ?').run(did);
+    ctx.db.exec('COMMIT');
+  } catch (e) {
+    ctx.db.exec('ROLLBACK');
+    throw e;
+  }
+  return { ok: true, deleted: row };
 }
 
 function getInvoiceAnalysisContext(companyId, portal = 'vergi') {
@@ -754,6 +941,39 @@ function getInvoiceAnalysisContext(companyId, portal = 'vergi') {
   };
 }
 
+function getEmasAnalysisContext(companyId) {
+  if (!companyId || !getCompanyRow(companyId)) {
+    return { totalInDb: 0, totalByDir: { emas_muqavile: 0, emas_deyisiklik: 0, emas_xitam: 0 }, knownByDirKey: new Map(), knownByKey: new Map() };
+  }
+  const ctx = getCompanyCtx(companyId);
+  const rows = ctx.db.prepare(`
+    SELECT id, doc_type, unique_key, external_id, doc_no, doc_date, counterparty, status,
+      json_extract(payload_json, '$.fullEmas') AS full_emas
+    FROM documents
+    WHERE portal = 'emas'
+  `).all();
+  const knownByDirKey = new Map();
+  const knownByKey = new Map();
+  const totalByDir = { emas_muqavile: 0, emas_deyisiklik: 0, emas_xitam: 0 };
+  for (const r of rows) {
+    if (totalByDir[r.doc_type] !== undefined) totalByDir[r.doc_type]++;
+    const item = {
+      id: r.id,
+      doc_type: r.doc_type,
+      unique_key: r.unique_key,
+      external_id: r.external_id,
+      doc_no: r.doc_no,
+      status: r.status || '',
+      hasFull: r.full_emas === 1 || r.full_emas === true,
+    };
+    for (const k of [r.unique_key, r.external_id, r.doc_no].filter(Boolean)) {
+      knownByDirKey.set(`${r.doc_type}:${k}`, item);
+      if (!knownByKey.has(k)) knownByKey.set(k, item);
+    }
+  }
+  return { totalInDb: rows.length, totalByDir, knownByDirKey, knownByKey };
+}
+
 function getDocumentHistory(docId, companyId = null) {
   let cid = Number(companyId || 0);
   if (!cid) cid = listCompanies()[0]?.id || 0;
@@ -766,10 +986,10 @@ function createBackup(extraDir = null, companyId = null) {
   let cid = Number(companyId || 0);
   if (cid && getCompanyRow(cid)) {
     const ctx = getCompanyCtx(cid);
-    ctx.db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    try { ctx.db.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch (_) {}
     return createBackupFile(ctx.dbPath, ctx.backupDir, ctx.company.voen, extraDir);
   }
-  regDb.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+  try { regDb.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch (_) {}
   return createBackupFile(REGISTRY_DB_PATH, GLOBAL_BACKUP_DIR, 'registry', extraDir);
 }
 
@@ -778,9 +998,8 @@ function listBackups(companyId = null) {
   if (companyId && getCompanyRow(companyId)) {
     const ctx = getCompanyCtx(companyId);
     dirs.push({ dir: ctx.backupDir, scope: ctx.company.name });
-  } else {
-    dirs.push({ dir: GLOBAL_BACKUP_DIR, scope: 'Ümumi' });
   }
+  dirs.push({ dir: GLOBAL_BACKUP_DIR, scope: 'Ümumi' });
   const out = [];
   for (const { dir, scope } of dirs) {
     if (!fs.existsSync(dir)) continue;
@@ -805,6 +1024,7 @@ module.exports = {
   updateCompany,
   deleteCompany,
   closeCompanyDb,
+  closeAllDbs,
   getCompanyRow,
   listFlows,
   saveFlow,
@@ -816,10 +1036,17 @@ module.exports = {
   getDashboard,
   listDocuments,
   getDocumentById,
+  deleteDocument,
   getInvoiceAnalysisContext,
+  getEmasAnalysisContext,
   getDocumentHistory,
   getSetting,
   setSetting,
+  getAppConfig,
+  saveAppConfig,
   createBackup,
+  ensureDailyBackup,
+  restoreBackup,
+  savePortalSnapshotFile,
   listBackups,
 };

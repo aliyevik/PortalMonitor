@@ -1,13 +1,14 @@
 {
   "manifest_version": 3,
   "name": "PortalMonitor Bağlayıcı (Vergi / ƏMAS / İSB)",
-  "version": "1.0.1",
-  "description": "Normal Chrome tabında açılan Vergi, ƏMAS və İSB portallarından cədvəl və JSON məlumatlarını lokal D:\\PortalMonitor bazasına ötürür.",
-  "permissions": ["tabs", "scripting", "storage"],
+  "version": "1.1.0",
+  "description": "Normal Chrome tabında açılan Vergi, ƏMAS və İSB portallarından cədvəl və JSON məlumatlarını lokal PortalMonitor bazasına ötürür.",
+  "permissions": ["tabs", "scripting", "storage", "alarms"],
   "host_permissions": [
     "http://127.0.0.1:8780/*",
     "http://localhost:8780/*",
     "https://*.e-taxes.gov.az/*",
+    "https://*.e-social.gov.az/*",
     "https://*.sosial.gov.az/*",
     "https://*.isb.az/*"
   ],
@@ -23,6 +24,7 @@
     {
       "matches": [
         "https://*.e-taxes.gov.az/*",
+        "https://*.e-social.gov.az/*",
         "https://*.sosial.gov.az/*",
         "https://*.isb.az/*"
       ],
@@ -34,6 +36,7 @@
     {
       "matches": [
         "https://*.e-taxes.gov.az/*",
+        "https://*.e-social.gov.az/*",
         "https://*.sosial.gov.az/*",
         "https://*.isb.az/*"
       ],

@@ -8,6 +8,8 @@ flows/
 
 # Asılılıqlar və sistem faylları
 node_modules/
+dist/
+*.exe
 .DS_Store
 Thumbs.db
 *.log

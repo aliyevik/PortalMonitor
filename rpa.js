@@ -7,7 +7,7 @@ const db = require('./db');
 
 const PORTAL_URLS = {
   vergi: 'https://new.e-taxes.gov.az/eportal/login',
-  emas: 'https://emas.sosial.gov.az/',
+  emas: 'https://eroom.e-social.gov.az/core.dashboard',
   isb: 'https://isb.az/',
 };
 
@@ -18,8 +18,8 @@ const PORTAL_LABELS = {
 };
 
 const CDP_PORT = 9225;
-const DOWNLOAD_DIR = path.join(__dirname, 'downloads');
-const PROFILES_DIR = path.join(__dirname, 'chrome_profiles');
+const DOWNLOAD_DIR = path.join(db.DATA_ROOT, 'downloads');
+const PROFILES_DIR = path.join(db.DATA_ROOT, 'chrome_profiles');
 fs.mkdirSync(DOWNLOAD_DIR, { recursive: true });
 fs.mkdirSync(PROFILES_DIR, { recursive: true });
 
@@ -555,26 +555,53 @@ class RpaManager {
   saveJsonCapture({ companyId, portal, docType, captureId }) {
     const cap = this.recentJson.find((x) => x.id === captureId);
     if (!cap || !cap.data) throw new Error('JSON cavab tapılmadı.');
-    const arr = Array.isArray(cap.data) ? cap.data : (cap.arrayKey ? cap.data[cap.arrayKey] : []);
+    const resolveArr = (root, keyPath) => {
+      if (Array.isArray(root)) return root;
+      if (!root || typeof root !== 'object' || !keyPath) return [];
+      const parts = String(keyPath).split('.');
+      let cur = root;
+      for (const p of parts) {
+        if (!cur || typeof cur !== 'object') return [];
+        cur = cur[p];
+      }
+      return Array.isArray(cur) ? cur : [];
+    };
+    const arr = resolveArr(cap.data, cap.arrayKey);
     if (!Array.isArray(arr) || !arr.length) throw new Error('JSON içində cədvəl massivi tapılmadı.');
 
-    const syncId = db.createSyncRun(companyId, portal, 'JSON API oxunur');
+    const cid = Number(companyId || 0) || db.listCompanies()[0]?.id || 0;
+    if (!cid) throw new Error('Aktiv şirkət bazası tapılmadı.');
+    const preDaily = db.ensureDailyBackup(cid);
+    if (preDaily) this.log(`Gündəlik avtomatik backup (yükləmədən əvvəl): ${preDaily.fileName}`);
+
+    const syncId = db.createSyncRun(cid, portal, 'Portal siyahısı oxunur');
     const normalized = arr.map((row) => {
-      const findVal = (rx) => {
-        const entry = Object.entries(row || {}).find(([k]) => rx.test(k));
-        return entry ? entry[1] : '';
+      const scalar = (v) => {
+        if (v == null) return '';
+        if (typeof v === 'object') {
+          const name = v.name || v.fullName || v.title || '';
+          const tin = v.tin || v.voen || '';
+          if (tin && name) return `${tin} / ${name}`;
+          return String(name || tin || '').trim();
+        }
+        return String(v).trim();
       };
+      const findVal = (rx) => {
+        const entry = Object.entries(row || {}).find(([k, v]) => rx.test(k) && v != null && scalar(v) !== '');
+        return entry ? scalar(entry[1]) : '';
+      };
+      const cpNested = scalar(row?.sender) || scalar(row?.receiver) || scalar(row?.counterparty) || scalar(row?.taxpayer);
       return {
         external_id: findVal(/^(id|uid|guid|invoiceId|contractId)$/i),
-        doc_no: findVal(/no|num|ser|doc|contract/i),
-        doc_date: findVal(/date|tarix/i),
-        counterparty: findVal(/name|ad|company|taxpayer|employee/i),
+        doc_no: findVal(/serialNumber|invoiceNumber|docNo|contractNo|number|nomr|seriya/i) || findVal(/no|num|ser|doc|contract/i),
+        doc_date: findVal(/createdAt|creationDate|docDate|issueDate|sendDate|date|tarix/i),
+        counterparty: cpNested || findVal(/taxpayerName|companyName|name|ad|company|taxpayer|employee/i),
         status: findVal(/status|state/i),
         raw: row,
       };
     });
-    const stats = db.upsertDocuments(companyId, portal, docType || 'json_capture', normalized, syncId);
-    const backup = db.createBackup(null, companyId);
+    const stats = db.upsertDocuments(cid, portal, docType || 'json_capture', normalized, syncId);
+    const backup = db.createBackup(null, cid);
     db.updateSyncRun(syncId, {
       status: 'completed',
       stage: 'Tamamlandı',
@@ -583,8 +610,8 @@ class RpaManager {
       new_count: stats.new_count,
       updated_count: stats.updated_count,
       unchanged_count: stats.unchanged_count,
-    }, companyId);
-    this.log(`JSON API bazaya yazıldı: ${stats.new_count} yeni, ${stats.updated_count} yeniləndi. Backup: ${backup.fileName}`);
+    }, cid);
+    this.log(`Portal siyahısı bazaya yazıldı: ${stats.new_count} yeni, ${stats.updated_count} yeniləndi. Backup: ${backup.fileName}`);
     return { stats, backup };
   }
 }

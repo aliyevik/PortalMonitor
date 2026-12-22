@@ -17,7 +17,7 @@ async function getApi(path) {
 function detectPortal(url) {
   const u = String(url || '').toLowerCase();
   if (u.includes('e-taxes.gov.az')) return 'vergi';
-  if (u.includes('sosial.gov.az')) return 'emas';
+  if (u.includes('e-social.gov.az') || u.includes('sosial.gov.az')) return 'emas';
   if (u.includes('isb.az')) return 'isb';
   return 'vergi';
 }
@@ -25,7 +25,7 @@ function detectPortal(url) {
 async function getPortalTab(onlyEtaxes = false) {
   const patterns = onlyEtaxes
     ? ['https://*.e-taxes.gov.az/*']
-    : ['https://*.e-taxes.gov.az/*', 'https://*.sosial.gov.az/*', 'https://*.isb.az/*'];
+    : ['https://*.e-taxes.gov.az/*', 'https://*.e-social.gov.az/*', 'https://*.sosial.gov.az/*', 'https://*.isb.az/*'];
   const tabs = await chrome.tabs.query({ url: patterns });
   if (!tabs.length) return null;
   const sorted = [...tabs].sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
@@ -217,7 +217,9 @@ async function pageFetchDetails(batch, startIdx, total) {
 
 // ---------------------------------------------------------------- jobs
 
-let busy = false;
+let cmdBusy = false;
+let pollRunning = false;
+let pollRetryTimer = null;
 
 async function setTabStatus(tabId, text) {
   try {
@@ -254,6 +256,7 @@ async function fetchAndSaveBatches(tabId, opts) {
       dateTo: opts.dateTo || null,
       strictDateFilter: Boolean(opts.strictDateFilter),
       skippedUnchanged: opts.skippedUnchanged || 0,
+      excludedSummary: opts.excludedSummary || null,
       invoices: det?.invoices || [],
       errors: det?.errors || [],
       progress: {
@@ -300,10 +303,19 @@ async function inspectPortalFrames(tabId) {
 
       // Best-effort VÖEN / company detection for ƏMAS / İSB / Vergi header
       let activeTaxpayer = null;
-      const bodyTxt = (document.body?.innerText || '').slice(0, 4000);
+      const bodyTxt = (document.body?.innerText || '').slice(0, 5000);
       const voenMatch = bodyTxt.match(/VÖEN\s*[:№#-]?\s*(\d{10})/i);
       if (voenMatch) {
-        activeTaxpayer = { voen: voenMatch[1], name: '' };
+        let compName = '';
+        const lines = bodyTxt.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+        const vIdx = lines.findIndex((l) => l.includes(voenMatch[1]));
+        if (vIdx > 0 && /MMC|QSC|ASC|FİLIAL|MƏHDUD|AÇIQ|QAPALI|FİZİKİ|ŞİRKƏT/i.test(lines[vIdx - 1])) {
+          compName = lines[vIdx - 1];
+        } else {
+          const nameLine = lines.find((l) => !/VÖEN/i.test(l) && /(MMC|QSC|ASC|MƏHDUD MƏSULİYYƏTLİ|FILIAL|FİLIAL)/i.test(l));
+          if (nameLine) compName = nameLine;
+        }
+        activeTaxpayer = { voen: voenMatch[1], name: compName.slice(0, 120) };
       }
       return { tables, activeTaxpayer };
     },
@@ -392,6 +404,12 @@ async function runAnalyzeInvoices(cmd, autoExecute = false) {
       targets,
       counts: lst.counts || {},
       skippedUnchanged: cmd.forceAll ? 0 : (s.unchangedCount || 0),
+      excludedSummary: {
+        deletedCount: s.deletedCount || 0,
+        canceledCount: s.canceledCount || 0,
+        excludedTotal: s.excludedTotal || 0,
+        excludedByDir: s.excludedByDir || {},
+      },
     });
     return { ok: true, summary: s, dbStats: res?.dbStats || null };
   }
@@ -477,16 +495,32 @@ async function runCommand(cmd) {
   }
 }
 
-async function pollOnce() {
-  if (busy) return;
-  busy = true;
+async function startPollLoop() {
+  if (pollRunning) return;
+  pollRunning = true;
+  if (pollRetryTimer) {
+    clearTimeout(pollRetryTimer);
+    pollRetryTimer = null;
+  }
   try {
-    const res = await getApi('/api/ext/poll');
-    if (res.ok && res.command) await runCommand(res.command);
-  } catch (e) {
-    try { await postApi('/api/ext/error', { message: `Bağlayıcı xətası: ${e.message}` }); } catch (_) {}
+    for (;;) {
+      const res = await getApi('/api/ext/poll?wait=25000');
+      if (res?.ok && res.command && !cmdBusy) {
+        cmdBusy = true;
+        try {
+          await runCommand(res.command);
+        } catch (cmdErr) {
+          await postApi('/api/ext/error', { message: `Əməliyyat xətası: ${cmdErr.message}` }).catch(() => {});
+        } finally {
+          cmdBusy = false;
+        }
+      }
+    }
+  } catch (_) {
+    // Server offline or restarting; retry quietly in 2.5s
+    pollRetryTimer = setTimeout(() => { startPollLoop(); }, 2500);
   } finally {
-    busy = false;
+    pollRunning = false;
   }
 }
 
@@ -494,7 +528,7 @@ async function pollOnce() {
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'PM_WAKE') {
-    pollOnce();
+    startPollLoop();
     sendResponse({ ok: true });
     return false;
   }
@@ -507,24 +541,24 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return false;
   }
   if (msg.type === 'PM_ANALYZE_INVOICES') {
-    if (busy) { sendResponse({ ok: false, error: 'Başqa əməliyyat davam edir.' }); return false; }
-    busy = true;
+    if (cmdBusy) { sendResponse({ ok: false, error: 'Başqa əməliyyat davam edir.' }); return false; }
+    cmdBusy = true;
     runAnalyzeInvoices({ docType: msg.docType || 'both', singleIfOpen: Boolean(msg.singleIfOpen) }, false)
       .then((res) => sendResponse(res))
       .catch((e) => sendResponse({ ok: false, error: e.message }))
-      .finally(() => { busy = false; });
+      .finally(() => { cmdBusy = false; });
     return true;
   }
   if (msg.type === 'PM_FETCH_FULL_INVOICES') {
-    if (busy) { sendResponse({ ok: false, error: 'Başqa yükləmə davam edir.' }); return false; }
-    busy = true;
+    if (cmdBusy) { sendResponse({ ok: false, error: 'Başqa yükləmə davam edir.' }); return false; }
+    cmdBusy = true;
     runFetchFullInvoices({ docType: msg.docType || 'both', singleIfOpen: Boolean(msg.singleIfOpen) })
       .then((res) => sendResponse(res))
       .catch((e) => {
         postApi('/api/ext/error', { message: e.message }).catch(() => {});
         sendResponse({ ok: false, error: e.message });
       })
-      .finally(() => { busy = false; });
+      .finally(() => { cmdBusy = false; });
     return true;
   }
   if (msg.type === 'PM_RUN_INSPECT') {
@@ -539,9 +573,37 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 
 chrome.runtime.onConnect.addListener((port) => {
-  if (port.name === 'pm-ui') {
-    port.onMessage.addListener(() => pollOnce());
+  if (port.name === 'pm-ui' || port.name === 'pm-portal') {
+    startPollLoop();
+    port.onMessage.addListener(() => startPollLoop());
   }
 });
 
-setInterval(pollOnce, 1500);
+function ensureHeartbeatAlarm() {
+  try {
+    chrome.alarms.create('pm-heartbeat', { periodInMinutes: 0.5 });
+  } catch (_) {}
+}
+
+chrome.alarms?.onAlarm.addListener((alarm) => {
+  if (alarm?.name === 'pm-heartbeat') startPollLoop();
+});
+
+chrome.runtime.onStartup?.addListener(() => {
+  ensureHeartbeatAlarm();
+  startPollLoop();
+});
+
+chrome.runtime.onInstalled?.addListener(() => {
+  ensureHeartbeatAlarm();
+  startPollLoop();
+});
+
+chrome.tabs?.onUpdated.addListener((_tabId, info, tab) => {
+  if (info.status === 'complete' && /e-taxes\.gov\.az|sosial\.gov\.az|isb\.az/i.test(tab?.url || '')) {
+    startPollLoop();
+  }
+});
+
+ensureHeartbeatAlarm();
+startPollLoop();

@@ -1,10 +1,68 @@
 {
   "name": "portal-monitor",
-  "version": "0.1.0",
+  "version": "2.4.1",
+  "author": "PortalMonitor",
   "private": true,
-  "description": "Dövlət portallarından (Vergi, ƏMAS, İSB) məlumatların toplanması və öyrədilməsi sistemi (Pilot)",
-  "main": "server.js",
+  "description": "Dövlət portallarından (Vergi, ƏMAS, İSB) məlumatların toplanması sistemi (Windows Desktop App)",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "server": "node server.js",
+    "icon": "node scripts/generate_icon.js",
+    "build:dir": "electron-builder --win dir",
+    "build:portable": "electron-builder --win portable",
+    "build": "electron-builder --win nsis --publish never",
+    "build:release": "electron-builder --win nsis --publish always"
+  },
   "dependencies": {
+    "electron-updater": "^6.8.11",
     "playwright-core": "^1.65.2"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "az.portalmonitor.app",
+    "productName": "PortalMonitor",
+    "asar": false,
+    "directories": {
+      "output": "dist"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "aliyevik",
+        "repo": "PortalMonitor"
+      }
+    ],
+    "files": [
+      "**/*",
+      "!baza/**",
+      "!backup/**",
+      "!chrome_profiles/**",
+      "!downloads/**",
+      "!flows/**",
+      "!PortalMonitorData/**",
+      "!scripts/**",
+      "!.git/**"
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "assets/icon.ico",
+      "artifactName": "${productName}-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "PortalMonitor",
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
+      "deleteAppDataOnUninstall": false
+    }
   }
 }

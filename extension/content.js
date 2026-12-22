@@ -2,6 +2,19 @@
   if (window.__pmContentInstalled) return;
   window.__pmContentInstalled = true;
 
+  // Keep MV3 Service Worker active whenever a portal tab is open in Chrome
+  let pmPortalPort = null;
+  function keepSwAlive() {
+    try {
+      pmPortalPort = chrome.runtime.connect({ name: 'pm-portal' });
+      pmPortalPort.onDisconnect.addListener(() => { pmPortalPort = null; setTimeout(keepSwAlive, 1500); });
+    } catch (_) { setTimeout(keepSwAlive, 3000); }
+  }
+  keepSwAlive();
+  setInterval(() => {
+    try { if (pmPortalPort) pmPortalPort.postMessage({ ping: Date.now() }); } catch (_) {}
+  }, 10000);
+
   window.addEventListener('message', (event) => {
     if (event.source !== window || !event.data || event.data.__pmType !== 'JSON_CAPTURE') return;
     chrome.runtime.sendMessage({ type: 'PM_FORWARD_JSON', capture: event.data.capture }).catch(() => {});

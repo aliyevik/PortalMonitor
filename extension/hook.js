@@ -14,6 +14,9 @@
     try { parsed = JSON.parse(txt); } catch (_) { return; }
 
     const u = String(url || '');
+    if (/ssoauth|mygovid\.gov\.az|digital\.login\.gov\.az|asanlogin|oauth2|\/scopes\b|\/translations|\/locales/i.test(u)) {
+      return;
+    }
     if (u.includes('/invoice/find.inbox') || u.includes('/invoice/find.outbox')) {
       window.__pmLastInvoiceList = { url: u, time: Date.now(), data: parsed };
     }
@@ -24,17 +27,24 @@
     let arrayKey = null;
     let rowCount = 0;
     let sampleKeys = [];
+    const pickBestArray = (obj, prefix = '', depth = 0) => {
+      if (!obj || typeof obj !== 'object') return;
+      for (const [k, v] of Object.entries(obj)) {
+        const keyPath = prefix ? `${prefix}.${k}` : k;
+        if (Array.isArray(v) && v.length > rowCount && typeof v[0] === 'object' && v[0] !== null) {
+          arrayKey = keyPath;
+          rowCount = v.length;
+          sampleKeys = Object.keys(v[0]).slice(0, 14);
+        } else if (depth < 1 && v && typeof v === 'object' && !Array.isArray(v)) {
+          pickBestArray(v, keyPath, depth + 1);
+        }
+      }
+    };
     if (Array.isArray(parsed)) {
       rowCount = parsed.length;
       if (parsed[0] && typeof parsed[0] === 'object') sampleKeys = Object.keys(parsed[0]).slice(0, 14);
     } else if (parsed && typeof parsed === 'object') {
-      for (const [k, v] of Object.entries(parsed)) {
-        if (Array.isArray(v) && v.length > rowCount) {
-          arrayKey = k;
-          rowCount = v.length;
-          if (v[0] && typeof v[0] === 'object') sampleKeys = Object.keys(v[0]).slice(0, 14);
-        }
-      }
+      pickBestArray(parsed, '', 0);
     }
     window.postMessage({
       __pmType: 'JSON_CAPTURE',

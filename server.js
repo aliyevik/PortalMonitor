@@ -7,10 +7,58 @@ const rpa = require('./rpa');
 
 const PORT = process.env.PORT ? Number(process.env.PORT) : 8780;
 const PUBLIC_DIR = path.join(__dirname, 'public');
+const PKG_VERSION = (() => {
+  try { return require('./package.json').version || '2.0.0'; } catch (_) { return '2.0.0'; }
+})();
+
+function syncDirRecursive(srcDir, dstDir) {
+  fs.mkdirSync(dstDir, { recursive: true });
+  for (const ent of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    const s = path.join(srcDir, ent.name);
+    const d = path.join(dstDir, ent.name);
+    if (ent.isDirectory()) syncDirRecursive(s, d);
+    else fs.copyFileSync(s, d);
+  }
+}
+
+function getExtensionDir() {
+  let bundled = '';
+  if (process.env.PM_EXT_DIR && fs.existsSync(process.env.PM_EXT_DIR)) {
+    bundled = process.env.PM_EXT_DIR;
+  } else {
+    const unpacked = path.join(__dirname, 'extension').replace('app.asar', 'app.asar.unpacked');
+    bundled = fs.existsSync(unpacked) ? unpacked : path.join(__dirname, 'extension');
+  }
+
+  // Packaged/portable apps may unpack into temporary AppData\Local\Temp folders,
+  // so copy the extension into a permanent stable location inside DATA_ROOT.
+  const isVolatile = process.env.PM_PACKAGED === '1' || /\\Temp\\/i.test(bundled) || bundled.includes('app.asar');
+  if (isVolatile && bundled && fs.existsSync(bundled)) {
+    const permanent = path.join(db.DATA_ROOT, 'extension');
+    try {
+      syncDirRecursive(bundled, permanent);
+      return permanent;
+    } catch (_) {}
+  }
+  return bundled;
+}
+
+function findChromePath() {
+  const candidates = [
+    process.env.CHROME_PATH,
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    path.join(process.env.LOCALAPPDATA || '', 'Google\\Chrome\\Application\\chrome.exe'),
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+  ].filter(Boolean);
+  return candidates.find((p) => fs.existsSync(p)) || '';
+}
 
 const extState = {
   lastSeenAt: 0,
   pendingCommand: null,
+  pollWaiters: new Set(),
   lastInspect: null,
   lastAnalysis: null,
   lastExtract: null,
@@ -21,6 +69,26 @@ const extState = {
   seq: 0,
 };
 
+function wakePollWaiters() {
+  if (!extState.pollWaiters.size) return;
+  const command = extState.pendingCommand;
+  extState.pendingCommand = null;
+  let dispatched = false;
+  for (const w of [...extState.pollWaiters]) {
+    extState.pollWaiters.delete(w);
+    clearTimeout(w.timer);
+    extState.lastSeenAt = Date.now();
+    try {
+      sendJson(w.res, 200, {
+        ok: true,
+        command: !dispatched ? command : null,
+        abort: Boolean(extState.abortRequested),
+      });
+      dispatched = true;
+    } catch (_) {}
+  }
+}
+
 function extractIsoDate(val) {
   const s = String(val || '').trim();
   let m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
@@ -30,28 +98,70 @@ function extractIsoDate(val) {
   return '';
 }
 
+const AZ_CHAR_MAP = { ə: 'e', Ə: 'E', ö: 'o', Ö: 'O', ü: 'u', Ü: 'U', ğ: 'g', Ğ: 'G', ş: 's', Ş: 'S', ç: 'c', Ç: 'C', ı: 'i', İ: 'I' };
+const NAME_STOP_WORDS = new Set(['OGLU', 'QIZI', 'MMC', 'QSC', 'ASC', 'MEHDUD', 'MESULIYYETLI', 'CEMIYYETI', 'FILIALI', 'FILIAL', 'FERDI', 'SAHIBKAR', 'SHIRKET']);
+
+function normAzTokens(s) {
+  const tr = String(s || '').split('').map((ch) => AZ_CHAR_MAP[ch] || ch).join('').toUpperCase();
+  return tr.replace(/[^A-Z0-9]+/g, ' ').trim().split(/\s+/).filter((w) => w && w.length >= 2 && !NAME_STOP_WORDS.has(w));
+}
+
+function azNamesMatch(a, b) {
+  const ta = normAzTokens(a);
+  const tb = normAzTokens(b);
+  if (!ta.length || !tb.length) return false;
+  const setB = new Set(tb);
+  let overlap = 0;
+  for (const w of ta) if (setB.has(w)) overlap++;
+  const need = Math.min(ta.length, tb.length);
+  if (need >= 2) return overlap >= 2;
+  return ta.length === 1 && tb.length === 1 && ta[0] === tb[0];
+}
+
 function resolveOrCreateCompany(rawCompanyId, activeTaxpayer) {
   let companyId = Number(rawCompanyId || 0);
   const tp = activeTaxpayer || {};
-  if (tp.voen && /^\d{10}$/.test(String(tp.voen))) {
-    const existing = db.listCompanies().find((c) => c.voen === String(tp.voen));
+  const tpVoen = String(tp.voen || '').replace(/\D/g, '');
+  const tpFinRaw = String(tp.identifier || tp.fin || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const tpFin = /^(?=.*\d)[A-Z0-9]{7}$/.test(tpFinRaw) ? tpFinRaw : '';
+  const tpName = String(tp.name || '').trim();
+  const all = db.listCompanies();
+
+  if (tpVoen.length === 10) {
+    const existing = all.find((c) => c.voen === tpVoen);
     if (existing) {
       companyId = existing.id;
     } else {
-      const created = db.addCompany(tp.name || `Şirkət ${tp.voen}`, String(tp.voen));
+      const created = db.addCompany(tpName || `Şirkət ${tpVoen}`, tpVoen);
       companyId = created.id;
       rpa.log(`Yeni şirkət bazası yaradıldı: ${created.name} (${created.voen}) → ${created.db_dir}`);
     }
+  } else if (tpFin || tpName) {
+    const matched = (tpFin ? all.find((c) => c.voen === tpFin) : null)
+      || (tpName ? all.find((c) => azNamesMatch(c.name, tpName)) : null);
+    if (matched) {
+      companyId = matched.id;
+    } else if (tpFin) {
+      const created = db.addCompany(tpName || `Şəxs ${tpFin}`, tpFin);
+      companyId = created.id;
+      rpa.log(`Yeni şəxs/şirkət bazası yaradıldı: ${created.name} (${created.voen}) → ${created.db_dir}`);
+    } else {
+      const selComp = all.find((c) => c.id === companyId);
+      if (selComp && !azNamesMatch(selComp.name, tpName)) {
+        throw new Error(`Diqqət! Portalda «${tpName}» hesabı açıqdır, seçilmiş baza isə «${selComp.name}»-dır. Məlumatın qarışmaması üçün əməliyyat dayandırıldı.`);
+      }
+    }
   }
-  const all = db.listCompanies();
-  if (!companyId || !all.some((c) => c.id === companyId)) {
-    companyId = all[0]?.id || 0;
+
+  const latestAll = db.listCompanies();
+  if (!companyId || !latestAll.some((c) => c.id === companyId)) {
+    companyId = latestAll[0]?.id || 0;
   }
   if (!companyId) {
     throw new Error('Heç bir şirkət bazası yoxdur. Portala daxil olub «1. Tanıt / Analiz et» basın və ya «Şirkətlər» bölməsindən şirkət əlavə edin.');
   }
-  const company = all.find((c) => c.id === companyId) || null;
-  const voen = company ? String(company.voen) : String(tp.voen || '');
+  const company = latestAll.find((c) => c.id === companyId) || null;
+  const voen = company ? String(company.voen) : (tpVoen || tpFin);
   return { company, companyId, voen };
 }
 
@@ -60,14 +170,25 @@ function normalizeExtractedRows(headers, rows) {
     const obj = {};
     (headers || []).forEach((h, i) => { obj[h || `Sütun_${i + 1}`] = cells[i] ?? ''; });
     const findVal = (rx) => {
-      const entry = Object.entries(obj).find(([k]) => rx.test(k));
-      return entry ? entry[1] : '';
+      const entry = Object.entries(obj).find(([k, v]) => {
+        const nk = String(k).replace(/İ/g, 'i').replace(/I/g, 'ı');
+        return rx.test(nk) && String(v ?? '').trim() !== '';
+      });
+      return entry ? String(entry[1]).trim() : '';
     };
+    const empName = findVal(/tam ad|işçinin ad|^işçi$/i);
+    const employer = findVal(/işəgötürən/i);
+    const cp = (empName && employer && empName !== employer)
+      ? `${empName} · ${employer}`
+      : (findVal(/ad|satıcı|alıcı|kontragent|işçi|şirkət/i) || employer);
     return {
       external_id: findVal(/^(id|kod|guid)$/i),
-      doc_no: findVal(/nömr|nomr|seriya|sənəd|müqavilə/i) || cells[0] || '',
-      doc_date: findVal(/tarix|date/i),
-      counterparty: findVal(/ad|satıcı|alıcı|kontragent|işçi|şirkət/i),
+      doc_no: findVal(/sənədin nömr|sənəd nömr|qaimə.*nömr|müqavilə.*nömr|seriya.*nömr|serial|doc.?no|nömrəsi/i)
+        || findVal(/^(?=.*(nömr|nomr|seriya)).*$/i)
+        || findVal(/müqavilə|sənəd/i)
+        || String(cells[1] || cells[0] || '').trim(),
+      doc_date: findVal(/daxilolma tarix|bağlanma tarix|tarix|date/i),
+      counterparty: cp,
       status: findVal(/status|vəziyyət/i),
       raw: obj,
     };
@@ -104,6 +225,16 @@ function sendJson(res, status, obj) {
   res.end(JSON.stringify(obj));
 }
 
+const EXCLUDED_DELETED_STATUSES = new Set(['deleted']);
+const EXCLUDED_CANCELED_STATUSES = new Set(['canceled', 'deletedBySystem']);
+
+function classifyExcludedStatus(status) {
+  const s = String(status || '').trim();
+  if (EXCLUDED_DELETED_STATUSES.has(s)) return 'deleted';
+  if (EXCLUDED_CANCELED_STATUSES.has(s)) return 'canceled';
+  return '';
+}
+
 const STATUS_LABELS_AZ = {
   approvedBySystem: 'Sistem tərəfindən təsdiqləndi',
   approved: 'Təsdiqləndi',
@@ -129,6 +260,48 @@ const server = http.createServer(async (req, res) => {
   try {
     const u = new URL(req.url || '/', `http://127.0.0.1:${PORT}`);
     const p = u.pathname;
+
+    // ---- App Settings & Desktop Shell Helpers
+    if (req.method === 'GET' && p === '/api/app/info') {
+      return sendJson(res, 200, {
+        ok: true,
+        version: PKG_VERSION,
+        port: PORT,
+        electronMode: process.env.ELECTRON_MODE === '1',
+        dataRoot: db.DATA_ROOT,
+        companiesDir: db.COMPANIES_DIR,
+        backupDir: db.BACKUP_DIR,
+        driveLabel: db.DRIVE_LABEL,
+        extDir: getExtensionDir(),
+        chromeFound: Boolean(findChromePath()),
+        config: db.getAppConfig(),
+      });
+    }
+    if (req.method === 'POST' && p === '/api/app/config') {
+      const b = await readJsonBody(req);
+      const next = db.saveAppConfig(b || {});
+      return sendJson(res, 200, { ok: true, config: next });
+    }
+    if (req.method === 'POST' && p === '/api/app/open-data-dir') {
+      execFile('explorer.exe', [db.DATA_ROOT], () => {});
+      return sendJson(res, 200, { ok: true, dir: db.DATA_ROOT });
+    }
+    if (req.method === 'POST' && p === '/api/app/open-extension-dir') {
+      const extDir = getExtensionDir();
+      execFile('explorer.exe', [extDir], () => {});
+      return sendJson(res, 200, { ok: true, dir: extDir });
+    }
+    if (req.method === 'POST' && p === '/api/app/open-chrome') {
+      const b = await readJsonBody(req);
+      const url = String(b.url || 'https://new.e-taxes.gov.az/eportal/login').trim();
+      const chrome = findChromePath();
+      if (chrome) {
+        execFile(chrome, [url], () => {});
+      } else {
+        execFile('cmd.exe', ['/c', 'start', '', url], () => {});
+      }
+      return sendJson(res, 200, { ok: true, url, browser: chrome || 'default' });
+    }
 
     // ---- Companies
     if (req.method === 'GET' && p === '/api/companies') {
@@ -176,6 +349,13 @@ const server = http.createServer(async (req, res) => {
       const portal = u.searchParams.get('portal') || null;
       const docType = u.searchParams.get('docType') || null;
       return sendJson(res, 200, { ok: true, documents: db.listDocuments(companyId, portal, docType) });
+    }
+    if (req.method === 'DELETE' && p === '/api/documents') {
+      const companyId = Number(u.searchParams.get('companyId') || 0);
+      const docId = Number(u.searchParams.get('id') || 0);
+      const result = db.deleteDocument(companyId, docId);
+      rpa.log(`Sənəd silindi (#${docId}, ${result.deleted.doc_no || ''}).`);
+      return sendJson(res, 200, result);
     }
     if (req.method === 'GET' && p === '/api/document-history') {
       const docId = Number(u.searchParams.get('docId'));
@@ -243,13 +423,39 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && p === '/api/ext/poll') {
       extState.lastSeenAt = Date.now();
       const command = extState.pendingCommand;
-      extState.pendingCommand = null;
-      return sendJson(res, 200, { ok: true, command, abort: Boolean(extState.abortRequested) });
+      if (command) {
+        extState.pendingCommand = null;
+        return sendJson(res, 200, { ok: true, command, abort: Boolean(extState.abortRequested) });
+      }
+      const waitMs = Math.max(0, Math.min(Number(u.searchParams.get('wait') || 0), 30000));
+      if (!waitMs) {
+        return sendJson(res, 200, { ok: true, command: null, abort: false });
+      }
+      return await new Promise((resolve) => {
+        const waiter = { res, timer: null };
+        const finish = () => {
+          if (!extState.pollWaiters.has(waiter)) return resolve();
+          extState.pollWaiters.delete(waiter);
+          clearTimeout(waiter.timer);
+          extState.lastSeenAt = Date.now();
+          try {
+            sendJson(res, 200, { ok: true, command: null, abort: Boolean(extState.abortRequested) });
+          } catch (_) {}
+          resolve();
+        };
+        waiter.timer = setTimeout(finish, waitMs);
+        extState.pollWaiters.add(waiter);
+        req.on('close', () => {
+          extState.pollWaiters.delete(waiter);
+          clearTimeout(waiter.timer);
+          resolve();
+        });
+      });
     }
     if (req.method === 'GET' && p === '/api/ext/state') {
       return sendJson(res, 200, {
         ok: true,
-        connected: Date.now() - extState.lastSeenAt < 4500,
+        connected: extState.pollWaiters.size > 0 || (Date.now() - extState.lastSeenAt < 35000),
         seq: extState.seq,
         lastInspect: extState.lastInspect,
         lastAnalysis: extState.lastAnalysis,
@@ -265,6 +471,7 @@ const server = http.createServer(async (req, res) => {
       extState.lastError = null;
       extState.pendingCommand = b;
       rpa.log(`Komanda göndərildi: ${b.action}`);
+      wakePollWaiters();
       return sendJson(res, 200, { ok: true });
     }
     if (req.method === 'POST' && p === '/api/ext/abort') {
@@ -275,12 +482,14 @@ const server = http.createServer(async (req, res) => {
       }
       extState.seq++;
       rpa.log('Yükləmə istifadəçi tərəfindən dayandırıldı.');
+      wakePollWaiters();
       return sendJson(res, 200, { ok: true });
     }
     if (req.method === 'POST' && p === '/api/ext/json-capture') {
       extState.lastSeenAt = Date.now();
       const b = await readJsonBody(req);
-      if (b.capture) {
+      const capUrl = String(b.capture?.url || '');
+      if (b.capture && !/ssoauth|mygovid\.gov\.az|digital\.login\.gov\.az|asanlogin|oauth2|\/scopes\b/i.test(capUrl)) {
         rpa.recentJson.unshift(b.capture);
         if (rpa.recentJson.length > 30) rpa.recentJson.length = 30;
       }
@@ -296,14 +505,19 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && p === '/api/ext/inspect-result') {
       extState.lastSeenAt = Date.now();
       const b = await readJsonBody(req);
+      const hasTaxpayer = Boolean(b.activeTaxpayer?.voen || b.activeTaxpayer?.identifier || b.activeTaxpayer?.name);
       const result = {
         url: b.url || '',
         title: b.title || '',
         portal: b.portal || 'vergi',
+        activeTaxpayer: hasTaxpayer ? b.activeTaxpayer : null,
         frameCount: b.frameCount || 1,
         tables: b.tables || [],
         recentJson: rpa.recentJson.map(({ data, ...meta }) => meta),
       };
+      extState.lastError = null;
+      extState.lastExtract = null;
+      extState.lastAnalysis = null;
       extState.lastInspect = result;
       extState.seq++;
       rpa.log(`Chrome tabı analiz edildi: ${result.frameCount} frame, ${result.tables.length} cədvəl, ${result.recentJson.length} JSON cavab.`);
@@ -313,12 +527,18 @@ const server = http.createServer(async (req, res) => {
       extState.lastSeenAt = Date.now();
       const b = await readJsonBody(req);
       let dbStats = null;
-      const cid = Number(b.companyId || 0);
-      if (b.saveToDb && cid) {
-        const syncId = db.createSyncRun(cid, b.portal || 'vergi', 'Chrome tabından yazılır');
+      const hasTaxpayer = Boolean(b.activeTaxpayer?.voen || b.activeTaxpayer?.identifier || b.activeTaxpayer?.name);
+      const { companyId, company } = (hasTaxpayer || b.companyId || db.listCompanies().length)
+        ? resolveOrCreateCompany(b.companyId, b.activeTaxpayer)
+        : { companyId: Number(b.companyId || 0), company: null };
+      const pagesRead = Number(b.pagesRead || 1);
+      if (b.saveToDb && companyId) {
+        const preDaily = db.ensureDailyBackup(companyId);
+        if (preDaily) rpa.log(`Gündəlik avtomatik backup (yükləmədən əvvəl): ${preDaily.fileName}`);
+        const syncId = db.createSyncRun(companyId, b.portal || 'vergi', 'Portal cədvəlindən yazılır');
         const normalized = normalizeExtractedRows(b.headers, b.rows);
-        dbStats = db.upsertDocuments(cid, b.portal || 'vergi', b.docType || 'custom_table', normalized, syncId);
-        const backup = db.createBackup(null, cid);
+        dbStats = db.upsertDocuments(companyId, b.portal || 'vergi', b.docType || 'custom_table', normalized, syncId);
+        const backup = db.createBackup(null, companyId);
         db.updateSyncRun(syncId, {
           status: 'completed',
           stage: 'Tamamlandı',
@@ -327,12 +547,13 @@ const server = http.createServer(async (req, res) => {
           new_count: dbStats.new_count,
           updated_count: dbStats.updated_count,
           unchanged_count: dbStats.unchanged_count,
-        }, cid);
-        rpa.log(`Bazaya yazıldı: ${dbStats.read_count} oxundu (${dbStats.new_count} yeni, ${dbStats.updated_count} yeniləndi). Backup: ${backup.fileName}`);
+        }, companyId);
+        rpa.log(`Bazaya yazıldı [${company?.name || companyId}] (${pagesRead} səhifə): ${dbStats.read_count} oxundu (${dbStats.new_count} yeni, ${dbStats.updated_count} yeniləndi). Backup: ${backup.fileName}`);
       } else {
-        rpa.log(`Test oxutma tamamlandı: ${(b.rows || []).length} sətir oxundu.`);
+        rpa.log(`Oxutma tamamlandı (${pagesRead} səhifə): ${(b.rows || []).length} sətir oxundu.`);
       }
-      extState.lastExtract = { headers: b.headers || [], rows: b.rows || [], pagesRead: 1, companyId: cid, dbStats };
+      extState.lastError = null;
+      extState.lastExtract = { headers: b.headers || [], rows: b.rows || [], pagesRead, companyId, companyName: company?.name || '', dbStats };
       extState.seq++;
       return sendJson(res, 200, { ok: true, data: extState.lastExtract });
     }
@@ -340,8 +561,8 @@ const server = http.createServer(async (req, res) => {
       extState.lastSeenAt = Date.now();
       const b = await readJsonBody(req);
       const portal = b.portal || 'emas';
-      const hasTaxpayer = b.activeTaxpayer?.voen && /^\d{10}$/.test(String(b.activeTaxpayer.voen));
-      const { company, companyId, voen } = hasTaxpayer || b.companyId || db.listCompanies().length
+      const hasTaxpayer = Boolean(b.activeTaxpayer?.voen || b.activeTaxpayer?.identifier || b.activeTaxpayer?.name);
+      const { company, companyId, voen } = (hasTaxpayer || b.companyId || db.listCompanies().length)
         ? resolveOrCreateCompany(b.companyId, b.activeTaxpayer)
         : { company: null, companyId: 0, voen: '' };
 
@@ -410,7 +631,14 @@ const server = http.createServer(async (req, res) => {
 
       const newTargets = [];
       const changedTargets = [];
+      const activeTargets = [];
       let unchangedCount = 0;
+      let deletedCount = 0;
+      let canceledCount = 0;
+      const excludedByDir = {
+        gelen_qaime: { deleted: 0, canceled: 0 },
+        geden_qaime: { deleted: 0, canceled: 0 },
+      };
 
       for (const entry of rawTargets) {
         const m = entry.listMeta || {};
@@ -420,9 +648,22 @@ const server = http.createServer(async (req, res) => {
         if (voen && senderTin === voen && receiverTin !== voen) rowDocType = 'geden_qaime';
         else if (voen && receiverTin === voen && senderTin !== voen) rowDocType = 'gelen_qaime';
 
+        const portalStatus = String(m.status || '');
+        const exclKind = classifyExcludedStatus(portalStatus);
+        if (exclKind) {
+          if (exclKind === 'deleted') {
+            deletedCount++;
+            if (excludedByDir[rowDocType]) excludedByDir[rowDocType].deleted++;
+          } else {
+            canceledCount++;
+            if (excludedByDir[rowDocType]) excludedByDir[rowDocType].canceled++;
+          }
+          continue;
+        }
+
+        activeTargets.push(entry);
         const keyId = String(entry.id || '');
         const existing = ctx.knownByDirKey.get(`${rowDocType}:${keyId}`) || ctx.knownByKey.get(keyId);
-        const portalStatus = String(m.status || '');
         const portalAmount = m.amount != null ? Number(m.amount) : null;
         const portalType = String(m.type || '');
 
@@ -440,6 +681,7 @@ const server = http.createServer(async (req, res) => {
         }
       }
 
+      const excludedTotal = deletedCount + canceledCount;
       const planId = `plan_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const incrementalTargets = [...newTargets, ...changedTargets];
       extState.pendingPlans.set(planId, {
@@ -453,8 +695,12 @@ const server = http.createServer(async (req, res) => {
         dateTo: dTo,
         hasExplicitDates: Boolean(b.hasExplicitDates),
         incrementalTargets,
-        allTargets: rawTargets,
+        allTargets: activeTargets,
         unchangedCount,
+        deletedCount,
+        canceledCount,
+        excludedTotal,
+        excludedByDir,
       });
       if (extState.pendingPlans.size > 10) {
         const oldestKey = extState.pendingPlans.keys().next().value;
@@ -474,12 +720,92 @@ const server = http.createServer(async (req, res) => {
         hasExplicitDates: Boolean(b.hasExplicitDates),
         rawTotal: Number(b.rawTotal || incomingRaw.length || rawTargets.length),
         filteredOutCount: serverFilteredOut,
-        portalTotal: rawTargets.length,
+        portalTotal: activeTargets.length,
+        portalAllTotal: rawTargets.length,
         portalCounts: b.counts || {},
         dbTotal: ctx.totalInDb,
         dbTotalByDir: ctx.totalByDir,
         lastByDir: ctx.lastByDir,
         overallLast: ctx.overallLast,
+        newCount: newTargets.length,
+        changedCount: changedTargets.length,
+        unchangedCount,
+        deletedCount,
+        canceledCount,
+        excludedTotal,
+        excludedByDir,
+        toFetchCount: incrementalTargets.length,
+        analyzedAt: new Date().toISOString(),
+      };
+      extState.lastAnalysis = summary;
+      extState.lastError = null;
+      extState.lastExtract = null;
+      extState.seq++;
+      const exclNote = excludedTotal > 0 ? `, silinmiş/ləğv götürülmədi: ${excludedTotal} (${deletedCount} silinmiş, ${canceledCount} ləğv)` : '';
+      rpa.log(`Analiz (${company?.name || voen}, ${dFrom}..${dTo}): aktiv ${summary.portalTotal} (kənar tarix atıldı: ${serverFilteredOut}${exclNote}), bazada ${unchangedCount}, yeni ${summary.newCount}, yenilənən ${summary.changedCount}.`);
+      return sendJson(res, 200, { ok: true, summary, incrementalTargets });
+    }
+    if (req.method === 'POST' && p === '/api/ext/analyze-emas') {
+      extState.lastSeenAt = Date.now();
+      const b = await readJsonBody(req);
+      const { company, companyId, voen } = resolveOrCreateCompany(b.companyId, b.activeTaxpayer);
+      const ctx = db.getEmasAnalysisContext(companyId);
+      const incoming = Array.isArray(b.targets) ? b.targets : [];
+
+      const newTargets = [];
+      const changedTargets = [];
+      let unchangedCount = 0;
+      const countsByCat = { emas_muqavile: 0, emas_deyisiklik: 0, emas_xitam: 0 };
+
+      for (const entry of incoming) {
+        const cat = countsByCat[entry.category] !== undefined ? entry.category : 'emas_muqavile';
+        countsByCat[cat]++;
+        const oid = String(entry.docOid || entry.docNo || '').trim();
+        const existing = ctx.knownByDirKey.get(`${cat}:${oid}`) || ctx.knownByDirKey.get(`${cat}:${entry.docNo || ''}`);
+        const st = String(entry.status || '').trim();
+
+        if (!existing) {
+          newTargets.push(entry);
+        } else if (!existing.hasFull || (st && existing.status !== st)) {
+          changedTargets.push(entry);
+        } else {
+          unchangedCount++;
+        }
+      }
+
+      const planId = `emas_plan_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const incrementalTargets = [...newTargets, ...changedTargets];
+      extState.pendingPlans.set(planId, {
+        planId,
+        mode: 'emas_docs',
+        createdAt: Date.now(),
+        companyId,
+        companyName: company?.name || '',
+        companyVoen: voen,
+        docType: 'emas_auto',
+        incrementalTargets,
+        allTargets: incoming,
+        unchangedCount,
+        countsByCat,
+      });
+      if (extState.pendingPlans.size > 10) {
+        const oldestKey = extState.pendingPlans.keys().next().value;
+        extState.pendingPlans.delete(oldestKey);
+      }
+
+      const summary = {
+        mode: 'emas_docs',
+        detectedPortal: 'emas',
+        planId,
+        companyId,
+        companyName: company?.name || '',
+        companyVoen: voen,
+        pageTitle: b.pageTitle || 'ƏMAS',
+        reportId: b.reportId || '',
+        portalTotal: incoming.length,
+        countsByCat,
+        dbTotal: ctx.totalInDb,
+        dbTotalByDir: ctx.totalByDir,
         newCount: newTargets.length,
         changedCount: changedTargets.length,
         unchangedCount,
@@ -490,7 +816,7 @@ const server = http.createServer(async (req, res) => {
       extState.lastError = null;
       extState.lastExtract = null;
       extState.seq++;
-      rpa.log(`Analiz (${company?.name || voen}, ${dFrom}..${dTo}): dövrdə ${summary.portalTotal} (kənar tarix atıldı: ${serverFilteredOut}), bazada ${unchangedCount}, yeni ${summary.newCount}, yenilənən ${summary.changedCount}.`);
+      rpa.log(`ƏMAS Analiz (${company?.name || voen}): cəmi ${incoming.length} (Müqavilə: ${countsByCat.emas_muqavile}, Dəyişiklik: ${countsByCat.emas_deyisiklik}, Xitam: ${countsByCat.emas_xitam}), bazada tam ${unchangedCount}, yüklənəcək ${incrementalTargets.length}.`);
       return sendJson(res, 200, { ok: true, summary, incrementalTargets });
     }
     if (req.method === 'POST' && p === '/api/ext/execute-plan') {
@@ -502,11 +828,42 @@ const server = http.createServer(async (req, res) => {
       const includeUnchanged = Boolean(b.includeUnchanged);
       const selectedTargets = includeUnchanged ? plan.allTargets : plan.incrementalTargets;
       if (!selectedTargets.length) {
-        throw new Error('Yüklənməli yeni və ya dəyişmiş qaimə yoxdur.');
+        throw new Error('Yüklənməli yeni və ya dəyişmiş sənəd yoxdur.');
       }
       const skippedUnchanged = includeUnchanged ? 0 : plan.unchangedCount;
       extState.abortRequested = false;
       extState.lastError = null;
+
+      if (plan.mode === 'emas_docs') {
+        extState.pendingCommand = {
+          action: 'fetch_selected_emas',
+          companyId: plan.companyId,
+          activeTaxpayer: { voen: plan.companyVoen, name: plan.companyName },
+          targets: selectedTargets,
+          skippedUnchanged,
+        };
+        extState.lastExtract = {
+          headers: ['Sənəd №', 'Növ', 'Tarix', 'İşçi / İşəgötürən', 'Əməkhaqqı / Vəzifə', 'Status'],
+          rows: [],
+          pagesRead: 1,
+          companyId: plan.companyId,
+          companyName: plan.companyName || '',
+          inProgress: true,
+          progress: { done: 0, total: selectedTargets.length, skippedUnchanged },
+          dbStats: null,
+        };
+        extState.seq++;
+        rpa.log(`ƏMAS tam yükləmə başladı: ${selectedTargets.length} sənəd (${skippedUnchanged} mövcud ötürülür).`);
+        wakePollWaiters();
+        return sendJson(res, 200, { ok: true, count: selectedTargets.length });
+      }
+
+      const excludedSummary = {
+        deletedCount: plan.deletedCount || 0,
+        canceledCount: plan.canceledCount || 0,
+        excludedTotal: plan.excludedTotal || 0,
+        excludedByDir: plan.excludedByDir || {},
+      };
       extState.pendingCommand = {
         action: 'fetch_selected_invoices',
         companyId: plan.companyId,
@@ -517,6 +874,7 @@ const server = http.createServer(async (req, res) => {
         strictDateFilter: Boolean(plan.hasExplicitDates),
         targets: selectedTargets,
         skippedUnchanged,
+        excludedSummary,
       };
       extState.lastExtract = {
         headers: ['Seriya / Nömrə', 'Tarix', 'Qarşı tərəf', 'ƏDV-siz', 'ƏDV', 'Yekun', 'Tərkibi', 'Status'],
@@ -524,11 +882,12 @@ const server = http.createServer(async (req, res) => {
         pagesRead: 1,
         companyId: plan.companyId,
         inProgress: true,
-        progress: { done: 0, total: selectedTargets.length, skippedUnchanged },
+        progress: { done: 0, total: selectedTargets.length, skippedUnchanged, excludedSummary },
         dbStats: null,
       };
       extState.seq++;
       rpa.log(`Yükləmə başladı: ${selectedTargets.length} qaimə (${skippedUnchanged} mövcud ötürülür).`);
+      wakePollWaiters();
       return sendJson(res, 200, { ok: true, count: selectedTargets.length });
     }
     if (req.method === 'POST' && p === '/api/ext/save-full-invoices') {
@@ -542,9 +901,15 @@ const server = http.createServer(async (req, res) => {
       const groups = new Map();
 
       const previewRows = [];
+      let batchSkippedDeleted = 0;
+      let batchSkippedCanceled = 0;
       for (const entry of list) {
         const d = entry.detail || {};
         const m = entry.listMeta || {};
+        const invStatus = String(d.status || m.status || '');
+        const exclKind = classifyExcludedStatus(invStatus);
+        if (exclKind === 'deleted') { batchSkippedDeleted++; continue; }
+        if (exclKind === 'canceled') { batchSkippedCanceled++; continue; }
         const items = Array.isArray(d.items) ? d.items : [];
         const serial = d.serialNumber || m.serialNumber || entry.id;
         const createdAt = d.createdAt || d.creationDate || m.createdAt || '';
@@ -612,17 +977,34 @@ const server = http.createServer(async (req, res) => {
       const jobId = b.jobId || `single_${Date.now()}`;
       const isFinal = b.final !== false;
       const skippedUnchanged = Number(b.skippedUnchanged ?? b.progress?.skippedUnchanged ?? 0);
+      const exclSum = b.excludedSummary || b.progress?.excludedSummary || null;
       let job = extState.activeJobs.get(jobId);
       if (!job) {
+        const preDaily = db.ensureDailyBackup(companyId);
+        if (preDaily) rpa.log(`Gündəlik avtomatik backup (yükləmədən əvvəl): ${preDaily.fileName}`);
         job = {
           syncId: db.createSyncRun(companyId, 'vergi', 'Tam qaimələr bazaya yazılır'),
-          stats: { read_count: 0, new_count: 0, updated_count: 0, unchanged_count: 0, duplicate_skipped: 0, skippedUnchanged },
+          stats: {
+            read_count: 0,
+            new_count: 0,
+            updated_count: 0,
+            unchanged_count: 0,
+            duplicate_skipped: 0,
+            skippedUnchanged,
+            deletedCount: Number(exclSum?.deletedCount || 0),
+            canceledCount: Number(exclSum?.canceledCount || 0),
+          },
           previewRows: [],
         };
         extState.activeJobs.set(jobId, job);
       } else if (skippedUnchanged && !job.stats.skippedUnchanged) {
         job.stats.skippedUnchanged = skippedUnchanged;
       }
+      if (!exclSum) {
+        job.stats.deletedCount += batchSkippedDeleted;
+        job.stats.canceledCount += batchSkippedCanceled;
+      }
+      job.stats.excludedTotal = (job.stats.deletedCount || 0) + (job.stats.canceledCount || 0);
 
       for (const [gDocType, gItems] of groups.entries()) {
         const st = db.upsertDocuments(companyId, 'vergi', gDocType, gItems, job.syncId);
@@ -665,7 +1047,10 @@ const server = http.createServer(async (req, res) => {
         }, companyId);
         extState.activeJobs.delete(jobId);
         extState.lastAnalysis = null;
-        rpa.log(`Tam qaimələr yazıldı: ${job.stats.read_count} yükləndi (${job.stats.new_count} yeni, ${job.stats.updated_count} yeniləndi, ${job.stats.skippedUnchanged || 0} mövcud ötürüldü). Backup: ${backup.fileName}`);
+        const exclMsg = job.stats.excludedTotal > 0
+          ? ` | Qeyd: ${job.stats.deletedCount} silinmiş, ${job.stats.canceledCount} ləğv edilmiş (cəmi ${job.stats.excludedTotal}) götürülmədi.`
+          : '';
+        rpa.log(`Tam qaimələr yazıldı: ${job.stats.read_count} yükləndi (${job.stats.new_count} yeni, ${job.stats.updated_count} yeniləndi, ${job.stats.skippedUnchanged || 0} mövcud ötürüldü). Backup: ${backup.fileName}${exclMsg}`);
       } else {
         const pr = b.progress || {};
         rpa.log(`Yüklənir: ${pr.done || job.stats.read_count} / ${pr.total || '?'} qaimə...`);
@@ -683,6 +1068,124 @@ const server = http.createServer(async (req, res) => {
       extState.seq++;
       return sendJson(res, 200, { ok: true, companyId, dbStats: job.stats, final: isFinal, abort: Boolean(extState.abortRequested), errors: b.errors || [] });
     }
+    if (req.method === 'POST' && p === '/api/ext/save-emas-batch') {
+      extState.lastSeenAt = Date.now();
+      const b = await readJsonBody(req);
+      const { companyId, company } = resolveOrCreateCompany(b.companyId, b.activeTaxpayer);
+      const list = Array.isArray(b.items) ? b.items : [];
+      const groups = new Map();
+      const previewRows = [];
+
+      for (const entry of list) {
+        const cat = ['emas_muqavile', 'emas_deyisiklik', 'emas_xitam'].includes(entry.category) ? entry.category : 'emas_muqavile';
+        const contEnt = entry.editForm?.EmasContractsEnt?.[0] || {};
+        const contDet = entry.editForm?.EmasContractDetailsEnt?.[0] || {};
+        const iamas = entry.person?.iamasBean || {};
+        const fullName = String(
+          entry.fullName
+          || [iamas.surname, iamas.name, iamas.fatherName].filter(Boolean).join(' ')
+          || ''
+        ).trim();
+        const employer = String(entry.employer || contEnt.employerName || '').trim();
+        const cp = (fullName && employer && fullName !== employer) ? `${fullName} · ${employer}` : (fullName || employer);
+        const salary = entry.salary || contDet.monthlySalary || contDet.salary || '';
+        const position = entry.position || contDet.workPositionText || '';
+        const docNo = String(entry.docNo || entry.docMain?.docNo || entry.docOid || '').trim();
+        const docDate = String(entry.docDate || entry.docMain?.docDate || contDet.beginDate || '').trim();
+
+        const norm = {
+          external_id: String(entry.docOid || docNo),
+          doc_no: docNo,
+          doc_date: docDate,
+          counterparty: cp,
+          status: String(entry.status || ''),
+          raw: {
+            fullEmas: true,
+            docOid: String(entry.docOid || ''),
+            rawDocType: String(entry.rawDocType || entry.docMain?.docType || ''),
+            kindLbl: String(entry.kindLbl || ''),
+            fullName,
+            employer,
+            pin: String(entry.pin || contEnt.pin || iamas.pin || ''),
+            salary,
+            position,
+            summary: entry.summary || {},
+            docMain: entry.docMain || null,
+            editForm: entry.editForm || null,
+            person: entry.person || null,
+            contractInfo: entry.contractInfo || null,
+            lookupLabels: entry.lookupLabels || {},
+          },
+        };
+        if (!groups.has(cat)) groups.set(cat, []);
+        groups.get(cat).push(norm);
+        previewRows.push([
+          docNo,
+          cat === 'emas_xitam' ? 'Etibarlı xitam əmri' : (cat === 'emas_deyisiklik' ? 'Müqaviləyə dəyişiklik' : 'Əmək müqaviləsi'),
+          docDate,
+          cp,
+          [salary ? `${salary} ₼` : '', position].filter(Boolean).join(' · ') || '—',
+          String(entry.status || ''),
+        ]);
+      }
+
+      const jobId = b.jobId || `emas_single_${Date.now()}`;
+      const isFinal = b.final !== false;
+      const skippedUnchanged = Number(b.skippedUnchanged ?? b.progress?.skippedUnchanged ?? 0);
+      let job = extState.activeJobs.get(jobId);
+      if (!job) {
+        const preDaily = db.ensureDailyBackup(companyId);
+        if (preDaily) rpa.log(`Gündəlik avtomatik backup (yükləmədən əvvəl): ${preDaily.fileName}`);
+        job = {
+          syncId: db.createSyncRun(companyId, 'emas', 'ƏMAS tam sənədlər bazaya yazılır'),
+          stats: { read_count: 0, new_count: 0, updated_count: 0, unchanged_count: 0, duplicate_skipped: 0, skippedUnchanged },
+          previewRows: [],
+        };
+        extState.activeJobs.set(jobId, job);
+      }
+      for (const [cat, gItems] of groups.entries()) {
+        const st = db.upsertDocuments(companyId, 'emas', cat, gItems, job.syncId);
+        job.stats.read_count += st.read_count;
+        job.stats.new_count += st.new_count;
+        job.stats.updated_count += st.updated_count;
+        job.stats.unchanged_count += st.unchanged_count;
+        job.stats.duplicate_skipped += st.duplicate_skipped;
+      }
+      job.previewRows.push(...previewRows);
+      if (job.previewRows.length > 200) job.previewRows.length = 200;
+
+      if (isFinal) {
+        const backup = db.createBackup(null, companyId);
+        db.updateSyncRun(job.syncId, {
+          status: 'completed',
+          stage: 'Tamamlandı',
+          finished_at: new Date().toISOString(),
+          read_count: job.stats.read_count,
+          new_count: job.stats.new_count,
+          updated_count: job.stats.updated_count,
+          unchanged_count: job.stats.unchanged_count + (job.stats.skippedUnchanged || 0),
+        }, companyId);
+        extState.activeJobs.delete(jobId);
+        extState.lastAnalysis = null;
+        rpa.log(`ƏMAS tam sənədlər yazıldı [${company?.name || companyId}]: ${job.stats.read_count} oxundu (${job.stats.new_count} yeni, ${job.stats.updated_count} yeniləndi). Backup: ${backup.fileName}`);
+      } else {
+        const pr = b.progress || {};
+        rpa.log(`ƏMAS yüklənir: ${pr.done || job.stats.read_count} / ${pr.total || '?'} sənəd...`);
+      }
+
+      extState.lastExtract = {
+        headers: ['Sənəd №', 'Növ', 'Tarix', 'İşçi / İşəgötürən', 'Əməkhaqqı / Vəzifə', 'Status'],
+        rows: job.previewRows,
+        pagesRead: 1,
+        companyId,
+        companyName: company?.name || '',
+        inProgress: !isFinal,
+        progress: b.progress || null,
+        dbStats: isFinal ? job.stats : null,
+      };
+      extState.seq++;
+      return sendJson(res, 200, { ok: true, companyId, dbStats: job.stats, final: isFinal, abort: Boolean(extState.abortRequested), errors: b.errors || [] });
+    }
     if (req.method === 'GET' && p === '/api/documents/export-csv') {
       const companyId = Number(u.searchParams.get('companyId') || 0);
       const docId = Number(u.searchParams.get('docId') || 0);
@@ -691,43 +1194,130 @@ const server = http.createServer(async (req, res) => {
       const docs = docId
         ? [db.getDocumentById(companyId, docId)].filter(Boolean)
         : db.listDocuments(companyId, portal, docType, 5000);
-      const header = ['Sira', 'Nov', 'Seriya_Nomre', 'Tarix', 'Status', 'Gonderen_VOEN', 'Gonderen_Ad', 'Alan_VOEN', 'Alan_Ad', 'Mal_Adi', 'Mal_Kodu', 'Olcu_Vahidi', 'Miqdar', 'Qiymet', 'Esas_Mebleg', 'EDV', 'Yekun', 'Esas_Qeyd'];
       const escCsv = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-      const lines = [header.join(';')];
-      let rowNum = 1;
-      for (const doc of docs) {
+      const parsedDocs = docs.map((doc) => {
         let pld = {};
         try { pld = JSON.parse(doc.payload_json || '{}'); } catch (_) {}
-        const items = Array.isArray(pld.items) && pld.items.length ? pld.items : [null];
-        for (const it of items) {
-          const cost = it ? Number(it.cost || 0) : Number(pld.costWithoutVat || 0);
-          const vat = it ? (it.vat18 != null ? Number(it.vat18) * 0.18 : Number(it.vatAmount || 0)) : Number(pld.vat || 0);
-          const tot = it ? (cost + vat + Number(it.excise || 0) + Number(it.roadTax || 0)) : Number(pld.amount || 0);
+        return { doc, pld };
+      });
+      const isEmasExport = portal === 'emas' || (parsedDocs.length > 0 && parsedDocs.every(({ doc }) => doc.portal === 'emas'));
+      const hasFullInvoices = parsedDocs.some(({ pld }) => Boolean(pld.fullInvoice || (Array.isArray(pld.items) && pld.items.length)));
+      let lines;
+      if (isEmasExport) {
+        const header = ['Sira', 'Kateqoriya', 'Sened_Nomresi', 'Tarix', 'Status', 'FIN', 'Tam_Adi', 'Dogum_Tarixi', 'Vesiqe', 'Isegoturen', 'Vezife', 'Emek_Haqqi', 'Baslama_Tarixi', 'Bitme_Tarixi', 'Unvan', 'Emek_Funksiyasi'];
+        lines = [header.join(';')];
+        let rowNum = 1;
+        for (const { doc, pld } of parsedDocs) {
+          const contEnt = pld.editForm?.EmasContractsEnt?.[0] || {};
+          const contDet = pld.editForm?.EmasContractDetailsEnt?.[0] || {};
+          const contTxt = pld.editForm?.EmasContractTextDetailsEnt?.[0] || {};
+          const iamas = pld.person?.iamasBean || {};
+          const addr = pld.person?.addressBean || {};
+          const sum = pld.summary || pld;
+          const findS = (rx) => {
+            const e = Object.entries(sum || {}).find(([k, v]) => rx.test(String(k).replace(/İ/g, 'i').replace(/I/g, 'ı')) && v != null && String(v).trim() !== '');
+            return e ? String(e[1]).trim() : '';
+          };
           lines.push([
             rowNum++,
             doc.doc_type,
             doc.doc_no,
             doc.doc_date,
             fmtStatusAz(doc.status),
-            pld.sender?.tin || '',
-            pld.sender?.name || '',
-            pld.receiver?.tin || '',
-            pld.receiver?.name || '',
-            it?.productName || '',
-            it?.productGroup?.code || '',
-            it?.unit || '',
-            it ? Number(it.quantity || 0) : '',
-            it ? Number(it.pricePerUnit || 0) : '',
-            cost.toFixed(2),
-            vat.toFixed(2),
-            tot.toFixed(2),
-            pld.invoiceComment || '',
+            pld.pin || contEnt.pin || iamas.pin || findS(/^f[iİı]n$/i),
+            pld.fullName || [iamas.surname, iamas.name, iamas.fatherName].filter(Boolean).join(' ') || findS(/tam ad/i),
+            iamas.birthDate || findS(/doğum tarix/i),
+            iamas.documentNumber || findS(/seriya nömr/i),
+            pld.employer || contEnt.employerName || findS(/işəgötürən|struktur bölmə/i),
+            pld.position || contDet.workPositionText || findS(/vəzifə/i),
+            pld.salary || contDet.monthlySalary || contDet.salary || findS(/əmək haqqı/i),
+            contDet.beginDate || findS(/başlama tarixi/i),
+            contDet.endDate || findS(/bitmə tarixi|xitam tarixi/i),
+            addr.address || '',
+            contTxt.labourFunction || '',
+          ].map(escCsv).join(';'));
+        }
+      } else if (hasFullInvoices) {
+        const header = ['Sira', 'Nov', 'Seriya_Nomre', 'Tarix', 'Status', 'Gonderen_VOEN', 'Gonderen_Ad', 'Alan_VOEN', 'Alan_Ad', 'Mal_Adi', 'Mal_Kodu', 'Olcu_Vahidi', 'Miqdar', 'Qiymet', 'Esas_Mebleg', 'EDV', 'Yekun', 'Esas_Qeyd'];
+        lines = [header.join(';')];
+        let rowNum = 1;
+        for (const { doc, pld } of parsedDocs) {
+          const items = Array.isArray(pld.items) && pld.items.length ? pld.items : [null];
+          for (const it of items) {
+            const cost = it ? Number(it.cost || 0) : Number(pld.costWithoutVat || 0);
+            const vat = it ? (it.vat18 != null ? Number(it.vat18) * 0.18 : Number(it.vatAmount || 0)) : Number(pld.vat || 0);
+            const tot = it ? (cost + vat + Number(it.excise || 0) + Number(it.roadTax || 0)) : Number(pld.amount || 0);
+            const note = pld.invoiceComment || (!pld.fullInvoice
+              ? [doc.counterparty, ...Object.entries(pld).filter(([, v]) => v != null && typeof v !== 'object').slice(0, 6).map(([k, v]) => `${k}: ${v}`)].filter(Boolean).join(' · ')
+              : '');
+            lines.push([
+              rowNum++,
+              doc.doc_type,
+              doc.doc_no,
+              doc.doc_date,
+              fmtStatusAz(doc.status),
+              pld.sender?.tin || '',
+              pld.sender?.name || (!pld.receiver?.name ? (doc.counterparty || '') : ''),
+              pld.receiver?.tin || '',
+              pld.receiver?.name || '',
+              it?.productName || '',
+              it?.productGroup?.code || '',
+              it?.unit || '',
+              it ? Number(it.quantity || 0) : '',
+              it ? Number(it.pricePerUnit || 0) : '',
+              cost.toFixed(2),
+              vat.toFixed(2),
+              tot.toFixed(2),
+              note,
+            ].map(escCsv).join(';'));
+          }
+        }
+      } else {
+        const SKIP_KEYS = new Set(['fullInvoice', 'fullEmas', 'items', 'rawDocType', 'oid', 'doc_oid', 'docOid', 'source', '_raw']);
+        const collectPairs = (obj, prefix = '', out = {}) => {
+          if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return out;
+          for (const [k, v] of Object.entries(obj)) {
+            if (v == null || SKIP_KEYS.has(k)) continue;
+            const key = prefix ? `${prefix}.${k}` : k;
+            if (typeof v !== 'object') {
+              const s = String(v).trim();
+              if (s !== '') out[key] = s;
+            } else if (!prefix && !Array.isArray(v)) {
+              collectPairs(v, k, out);
+            }
+          }
+          return out;
+        };
+        const flatRows = parsedDocs.map(({ doc, pld }) => ({ doc, flat: collectPairs(pld) }));
+        const extraKeys = [];
+        const seenKeys = new Set();
+        for (const { flat } of flatRows) {
+          for (const k of Object.keys(flat)) {
+            if (!seenKeys.has(k)) {
+              seenKeys.add(k);
+              extraKeys.push(k);
+            }
+          }
+        }
+        const header = ['Sira', 'Portal', 'Nov', 'Sened_Nomresi', 'Tarix', 'Qarsi_Teref', 'Status', ...extraKeys];
+        lines = [header.join(';')];
+        let rowNum = 1;
+        for (const { doc, flat } of flatRows) {
+          lines.push([
+            rowNum++,
+            String(doc.portal || '').toUpperCase(),
+            doc.doc_type || '',
+            doc.doc_no || '',
+            doc.doc_date || '',
+            doc.counterparty || '',
+            fmtStatusAz(doc.status),
+            ...extraKeys.map((k) => flat[k] || ''),
           ].map(escCsv).join(';'));
         }
       }
       const safeName = docId && docs[0]?.doc_no
         ? String(docs[0].doc_no).replace(/[^A-Za-z0-9_-]/g, '_')
-        : `qaimeler_${companyId}`;
+        : `${isEmasExport ? 'emas' : (hasFullInvoices ? 'qaimeler' : 'senedler')}_${companyId}`;
       res.writeHead(200, {
         'Content-Type': 'text/csv; charset=utf-8',
         'Content-Disposition': `attachment; filename="${safeName}.csv"`,
@@ -755,6 +1345,12 @@ const server = http.createServer(async (req, res) => {
       if (b.extraBackupDir !== undefined) db.setSetting('extra_backup_dir', b.extraBackupDir);
       const resBackup = db.createBackup(b.extraBackupDir || null, companyId || null);
       return sendJson(res, 200, { ok: true, backup: resBackup, backups: db.listBackups(companyId || null) });
+    }
+    if (req.method === 'POST' && p === '/api/backups/restore') {
+      const b = await readJsonBody(req);
+      const resRestore = db.restoreBackup(b.companyId, b.fileName);
+      rpa.log(`Baza ehtiyat nüsxədən bərpa edildi: ${resRestore.fileName}`);
+      return sendJson(res, 200, resRestore);
     }
 
     // ---- Static files
@@ -805,6 +1401,25 @@ server.listen(PORT, '127.0.0.1', () => {
     });
   }
   console.log(`PortalMonitor server running at http://127.0.0.1:${PORT}`);
+  console.log(`Data root: ${db.DATA_ROOT}`);
   console.log(`DB path: ${db.DB_PATH}`);
   console.log(`Backup dir: ${db.BACKUP_DIR}`);
+  db.saveAppConfig({ port: PORT });
+});
+
+function gracefulShutdown() {
+  for (const w of [...extState.pollWaiters]) {
+    extState.pollWaiters.delete(w);
+    clearTimeout(w.timer);
+    try { w.res.end(); } catch (_) {}
+  }
+  try { db.closeAllDbs(); } catch (_) {}
+  try { server.closeAllConnections?.(); } catch (_) {}
+  try { server.close(() => process.exit(0)); } catch (_) { process.exit(0); }
+  setTimeout(() => process.exit(0), 600);
+}
+process.on('SIGTERM', gracefulShutdown);
+process.on('SIGINT', gracefulShutdown);
+process.on('message', (msg) => {
+  if (msg === 'shutdown' || msg?.type === 'shutdown') gracefulShutdown();
 });
