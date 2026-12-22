@@ -849,7 +849,7 @@ function triggerInvoicePrint(doc, pdfMode = false) {
 }
 
 function exportSingleInvoiceCsv(docId) {
-  window.location.href = `/api/documents/export-csv?companyId=${activeCompanyId}&docId=${encodeURIComponent(docId)}`;
+  window.location.href = `/api/documents/export-excel?companyId=${activeCompanyId}&docId=${encodeURIComponent(docId)}`;
 }
 
 function wakeExtension() {
@@ -2558,14 +2558,37 @@ document.addEventListener('DOMContentLoaded', async () => {
     const heading = $('#docsHeading')?.textContent || 'Sənədlər Siyahısı';
     triggerHtmlPrint(buildPrintableDocsListHtml(items, heading, true), `senedler_pdf_${activeCompanyId}`);
   });
-  $('#btnExportDocsCsv').addEventListener('click', () => {
-    if (hasActiveColumnFilters()) {
-      exportFilteredDocsClientCsv(getFilteredDocItems());
-      return;
-    }
+  $('#btnExportDocsCsv').addEventListener('click', async () => {
     const portal = $('#filterPortal').value;
     const docType = $('#filterDocType')?.value || '';
-    let url = `/api/documents/export-csv?companyId=${activeCompanyId}`;
+    if (hasActiveColumnFilters()) {
+      const items = getFilteredDocItems();
+      const docIds = items.map((x) => x.doc.id).filter(Boolean);
+      if (!docIds.length) { notice('İxrac ediləcək sənəd tapılmadı.', 'info'); return; }
+      try {
+        const res = await fetch('/api/documents/export-excel', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ companyId: activeCompanyId, docIds, portal, docType }),
+        });
+        if (!res.ok) throw new Error('Excel ixracı zamanı xəta baş verdi.');
+        const blob = await res.blob();
+        const cd = res.headers.get('Content-Disposition') || '';
+        const fnMatch = cd.match(/filename="([^"]+)"/i);
+        const fname = fnMatch ? fnMatch[1] : `qaimeler_filtr_${activeCompanyId}.xlsx`;
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = fname;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+      } catch (e) {
+        notice(e.message, 'err');
+      }
+      return;
+    }
+    let url = `/api/documents/export-excel?companyId=${activeCompanyId}`;
     if (portal) url += `&portal=${encodeURIComponent(portal)}`;
     if (docType) url += `&docType=${encodeURIComponent(docType)}`;
     window.location.href = url;
@@ -2971,8 +2994,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         let pld = {};
         try { pld = JSON.parse(doc.payload_json || '{}'); } catch (_) {}
         const items = Array.isArray(pld.items) ? pld.items : [];
+        const notes = [pld.invoiceComment, pld.invoiceComment2, pld.extraNote].filter(Boolean).join(' · ');
         const html = `
-          <div class="card" style="background:#F4F8FD;">
+          <div class="card" style="background:var(--bg-subtle);">
             <div class="row" style="justify-content:space-between;">
               <div><strong>Göndərən:</strong> ${esc(pld.sender?.tin || '')} / ${esc(pld.sender?.name || '')}</div>
               <div><strong>Tarix:</strong> ${esc(fmtAzDate(pld.createdAt || doc.doc_date))}</div>
@@ -2981,25 +3005,43 @@ document.addEventListener('DOMContentLoaded', async () => {
               <div><strong>Alan:</strong> ${esc(pld.receiver?.tin || '')} / ${esc(pld.receiver?.name || '')}</div>
               <div><strong>Status:</strong> ${esc(fmtStatus(pld.status || doc.status))}</div>
             </div>
-            <div style="margin-top:6px;"><strong>Əsas qeyd:</strong> ${esc(pld.invoiceComment || '—')}</div>
-            <div style="margin-top:8px; font-weight:700; color:#0B2E59;">
-              Əsas məbləğ: ${Number(pld.costWithoutVat || 0).toFixed(2)} ₼ · ƏDV: ${Number(pld.vat || 0).toFixed(2)} ₼ · Yekun: ${Number(pld.amount || 0).toFixed(2)} ₼
+            ${notes ? `<div style="margin-top:6px;"><strong>Qeyd:</strong> ${esc(notes)}</div>` : ''}
+            <div style="margin-top:8px; font-weight:700; color:var(--blue);">
+              Əsas məbləğ: ${Number(pld.costWithoutVat || 0).toFixed(2)} ₼
+              ${Number(pld.excise || 0) ? ` · Aksiz: ${Number(pld.excise).toFixed(2)} ₼` : ''}
+              ${Number(pld.roadTax || 0) ? ` · Yol vergisi: ${Number(pld.roadTax).toFixed(2)} ₼` : ''}
+              · ƏDV: ${Number(pld.vat || 0).toFixed(2)} ₼ · Yekun: ${Number(pld.amount || 0).toFixed(2)} ₼
             </div>
           </div>
           <div class="table-wrap"><table>
-            <thead><tr><th>№</th><th>Malın / xidmətin adı</th><th>Kod</th><th>Vahid</th><th>Miqdar</th><th>Qiymət</th><th>Məbləğ</th><th>ƏDV</th></tr></thead>
+            <thead><tr>
+              <th>№</th><th>Malın / xidmətin adı</th><th>Kod</th><th>Qrup</th><th>Vahid</th>
+              <th>Miqdar</th><th>Qiymət</th><th>Cəmi dəyər</th><th>Aksiz</th>
+              <th>ƏDV 18% bazası</th><th>ƏDV-dən azad</th><th>ƏDV 0%</th><th>ƏDV</th><th>Yol vergisi</th><th>Yekun</th>
+            </tr></thead>
             <tbody>
               ${items.map((it, idx) => {
-                const vat = it.vat18 != null ? Number(it.vat18) * 0.18 : Number(it.vatAmount || 0);
+                const cost = Number(it.cost || 0);
+                const excise = Number(it.excise || 0);
+                const roadTax = Number(it.roadTax || 0);
+                const vat = it.vatAmount != null ? Number(it.vatAmount) : (it.vat18 != null ? Number(it.vat18) * 0.18 : 0);
+                const tot = it.totalAmount != null ? Number(it.totalAmount) : (cost + excise + roadTax + vat);
                 return `<tr>
                   <td>${idx + 1}</td>
                   <td>${esc(it.productName || '')}</td>
-                  <td>${esc(it.productGroup?.code || '')}</td>
+                  <td>${esc(it.productGroup?.code || it.productCode || '')}</td>
+                  <td>${esc(it.productGroup?.name || '')}</td>
                   <td>${esc(it.unit || '')}</td>
                   <td>${Number(it.quantity || 0)}</td>
                   <td>${Number(it.pricePerUnit || 0).toFixed(4)}</td>
-                  <td>${Number(it.cost || 0).toFixed(2)}</td>
+                  <td>${cost.toFixed(2)}</td>
+                  <td>${excise.toFixed(2)}</td>
+                  <td>${Number(it.vat18 || 0).toFixed(2)}</td>
+                  <td>${Number(it.vatFree ?? it.withoutVat ?? it.notTaxable ?? 0).toFixed(2)}</td>
+                  <td>${Number(it.vat0 || 0).toFixed(2)}</td>
                   <td>${vat.toFixed(2)}</td>
+                  <td>${roadTax.toFixed(2)}</td>
+                  <td><strong>${tot.toFixed(2)}</strong></td>
                 </tr>`;
               }).join('')}
             </tbody>

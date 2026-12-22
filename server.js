@@ -4,6 +4,7 @@ const path = require('path');
 const { execFile } = require('child_process');
 const db = require('./db');
 const rpa = require('./rpa');
+const excelExporter = require('./excelExporter');
 
 const PORT = process.env.PORT ? Number(process.env.PORT) : 8780;
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -1120,8 +1121,11 @@ const server = http.createServer(async (req, res) => {
         const isOut = rowDocType === 'geden_qaime';
         const cp = isOut ? receiver : sender;
         const cpText = [cp.tin, cp.name].filter(Boolean).join(' / ');
-        const sumVat = items.reduce((s, it) => s + (it.vat18 != null ? Number(it.vat18) * 0.18 : Number(it.vatAmount || 0)), 0);
+        const sumVat = items.reduce((s, it) => s + (it.vatAmount != null ? Number(it.vatAmount) : (it.vat18 != null ? Number(it.vat18) * 0.18 : 0)), 0);
         const sumCost = items.reduce((s, it) => s + Number(it.cost || 0), 0);
+        const sumVat18 = items.reduce((s, it) => s + Number(it.vat18 || 0), 0);
+        const sumVat0 = items.reduce((s, it) => s + Number(it.vat0 || 0), 0);
+        const sumVatFree = items.reduce((s, it) => s + Number(it.vatFree ?? it.withoutVat ?? it.notTaxable ?? 0), 0);
         const totalAmount = Number(d.amount ?? m.amount ?? (sumCost + sumVat));
         const vatAmount = Number(d.vat ?? m.vat ?? sumVat);
         const norm = {
@@ -1136,19 +1140,30 @@ const server = http.createServer(async (req, res) => {
             sourceSystem: entry.sourceSystem || 'avis',
             serialNumber: serial,
             createdAt,
+            approvedAt: d.approvedAt || d.approveDate || m.approvedAt || '',
+            updatedAt: d.updatedAt || d.modifiedAt || m.updatedAt || '',
             status: d.status || m.status || '',
             kind: d.kind || m.kind || '',
             type: d.type || m.type || '',
+            contractNumber: d.contractNumber || d.contractNo || '',
+            contractDate: d.contractDate || '',
+            relatedSerialNumber: d.relatedInvoiceSerialNumber || d.parentSerialNumber || d.baseInvoiceSerialNumber || '',
             sender,
             receiver,
             amount: Math.round(totalAmount * 100) / 100,
             costWithoutVat: Math.round((d.costWithoutVat ?? m.costWithoutVat ?? sumCost) * 100) / 100,
             vat: Math.round(vatAmount * 100) / 100,
+            vat18: Math.round(Number(d.vat18 ?? m.vat18 ?? sumVat18) * 100) / 100,
+            vat0: Math.round(Number(d.vat0 ?? m.vat0 ?? sumVat0) * 100) / 100,
+            vatFree: Math.round(Number(d.vatFree ?? d.withoutVat ?? m.vatFree ?? sumVatFree) * 100) / 100,
             roadTax: Number(d.roadTax ?? m.roadTax ?? 0),
             excise: Number(d.excise ?? m.excise ?? 0),
             invoiceComment: d.invoiceComment || '',
             invoiceComment2: d.invoiceComment2 || '',
+            extraNote: d.additionalNote || d.note || '',
             items,
+            rawDetail: d,
+            rawListMeta: m,
           },
         };
         if (!groups.has(rowDocType)) groups.set(rowDocType, []);
@@ -1404,6 +1419,40 @@ const server = http.createServer(async (req, res) => {
       };
       extState.seq++;
       return sendJson(res, 200, { ok: true, companyId, dbStats: job.stats, final: isFinal, abort: Boolean(extState.abortRequested), errors: b.errors || [] });
+    }
+    if ((req.method === 'GET' || req.method === 'POST') && p === '/api/documents/export-excel') {
+      const b = req.method === 'POST' ? await readJsonBody(req) : {};
+      const companyId = Number((req.method === 'POST' ? b.companyId : u.searchParams.get('companyId')) || 0);
+      const docId = Number((req.method === 'POST' ? b.docId : u.searchParams.get('docId')) || 0);
+      const docIds = Array.isArray(b.docIds) ? b.docIds.map(Number).filter((n) => n > 0) : [];
+      const portal = (req.method === 'POST' ? b.portal : u.searchParams.get('portal')) || null;
+      const docType = (req.method === 'POST' ? b.docType : u.searchParams.get('docType')) || null;
+
+      let docs;
+      if (docId) {
+        docs = [db.getDocumentById(companyId, docId)].filter(Boolean);
+      } else if (docIds.length) {
+        const wanted = new Set(docIds);
+        const allDocs = db.listDocuments(companyId, portal, docType, 5000);
+        docs = allDocs.filter((d) => wanted.has(Number(d.id)));
+      } else {
+        docs = db.listDocuments(companyId, portal, docType, 5000);
+      }
+
+      const buf = await excelExporter.generateExcelBuffer({
+        docs,
+        portal,
+        singleDoc: Boolean(docId && docs.length === 1),
+      });
+      const safeName = docId && docs[0]?.doc_no
+        ? String(docs[0].doc_no).replace(/[^A-Za-z0-9_-]/g, '_')
+        : `${portal === 'emas' ? 'emas' : (portal === 'vergi' ? 'qaimeler' : 'senedler')}_${companyId}_${new Date().toISOString().slice(0, 10)}`;
+      res.writeHead(200, {
+        'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'Content-Disposition': `attachment; filename="${safeName}.xlsx"`,
+        'Content-Length': buf.length,
+      });
+      return res.end(buf);
     }
     if (req.method === 'GET' && p === '/api/documents/export-csv') {
       const companyId = Number(u.searchParams.get('companyId') || 0);
