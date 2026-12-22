@@ -980,14 +980,21 @@ const server = http.createServer(async (req, res) => {
       extState.seq++;
       if (b.reportId) {
         try {
-          const existingFlow = db.listFlows('emas').find((f) => f.is_active && f.doc_type === 'emas_auto');
+          const flowDocType = ['emas_muqavile', 'emas_deyisiklik', 'emas_xitam'].includes(b.docType)
+            ? b.docType
+            : 'emas_auto';
+          const existingFlow = db.listFlows('emas').find((f) => f.is_active && f.doc_type === flowDocType);
           let exSteps = {};
           try { exSteps = JSON.parse(existingFlow?.steps_json || '{}'); } catch (_) {}
           if (exSteps.reportId !== b.reportId || (b.pageUrl && exSteps.url !== b.pageUrl)) {
             db.saveFlow({
               portal: 'emas',
-              doc_type: 'emas_auto',
-              title: b.pageTitle || 'ƏMAS · Müqavilə / Dəyişiklik / Xitam',
+              doc_type: flowDocType,
+              title: b.pageTitle || (flowDocType === 'emas_muqavile'
+                ? 'ƏMAS · Qüvvədə olan əmək müqavilələri'
+                : (flowDocType === 'emas_deyisiklik'
+                  ? 'ƏMAS · Əmək müqaviləsinə dəyişiklik'
+                  : (flowDocType === 'emas_xitam' ? 'ƏMAS · Etibarlı xitam əmrləri' : 'ƏMAS · Müqavilə / Dəyişiklik / Xitam'))),
               steps: {
                 mode: 'emas-report',
                 reportId: b.reportId,

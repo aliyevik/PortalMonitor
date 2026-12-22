@@ -414,6 +414,20 @@ function buildListEmasCode(options) {
       rawRows = [...tbl.temp];
     }
     if (!rawRows.length) {
+      if (tbl || reportId) {
+        return {
+          ok: true,
+          hasMagus: true,
+          empty: true,
+          activeTaxpayer: detectTaxpayer(),
+          reportId,
+          reportAttrs: attrs,
+          pageTitle: document.title || '',
+          pageUrl: location.href,
+          counts: { emas_muqavile: 0, emas_deyisiklik: 0, emas_xitam: 0 },
+          targets: [],
+        };
+      }
       return { ok: true, hasMagus: false };
     }
 
@@ -1091,10 +1105,11 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         await setOverlayStatus(`✓ Müqavilə sənədi (${cap.docNo}) bazaya yazıldı`);
         return { ok: true, summary: { mode: 'emas_single_doc', docNo: cap.docNo, companyId: saved?.companyId || cmd.companyId }, dbStats: saved?.dbStats || null };
       }
-      if (lst?.ok && lst.hasMagus && lst.targets?.length) {
+      if (lst?.ok && lst.hasMagus && (lst.targets?.length || lst.empty)) {
         const analyzed = await apiReq('POST', '/api/ext/analyze-emas', {
           companyId: cmd.companyId || null,
           activeTaxpayer: lst.activeTaxpayer || null,
+          docType: cmd.docType || 'emas_auto',
           reportId: lst.reportId || '',
           reportAttrs: lst.reportAttrs || {},
           pageTitle: lst.pageTitle || '',
@@ -1103,6 +1118,10 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           targets: lst.targets || [],
         });
         const s = analyzed?.summary || {};
+        if (lst.empty && !(lst.targets?.length)) {
+          await setOverlayStatus('✓ ƏMAS bölmə boşdur (0 sənəd)');
+          return { ok: true, upToDate: true, empty: true, summary: s };
+        }
         await setOverlayStatus(s.toFetchCount > 0
           ? `ƏMAS analiz: ${s.newCount} yeni, ${s.changedCount} yenilənən`
           : `✓ ƏMAS baza aktualdır (${s.unchangedCount || 0})`);
@@ -1581,17 +1600,18 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       const host = location.hostname.toLowerCase();
       const isAuthHost = /mygovid\\.gov\\.az|digital\\.login\\.gov\\.az|asanlogin\\.my\\.gov\\.az|imza\\.e-social\\.gov\\.az/i.test(host);
 
-      if (!isAuthHost && cfg.portalKey === 'vergi' && (host.includes('e-taxes.gov.az') || host === '127.0.0.1')) {
-        const setNativeValQuick = (el, val) => {
-          el.focus();
-          if (el._valueTracker) el._valueTracker.setValue('__pm_reset__');
-          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
-          if (setter) setter.call(el, val);
-          else el.value = val;
-          el.dispatchEvent(new Event('input', { bubbles: true }));
-          el.dispatchEvent(new Event('change', { bubbles: true }));
-        };
+      const setNativeValQuick = (el, val) => {
+        el.focus();
+        if (el._valueTracker) el._valueTracker.setValue('__pm_reset__');
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+        if (setter) setter.call(el, val);
+        else el.value = val;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'Enter' }));
+      };
 
+      if (!isAuthHost && cfg.portalKey === 'vergi' && (host.includes('e-taxes.gov.az') || host === '127.0.0.1')) {
         const certNodes = [...document.querySelectorAll('.certificate, .ant-list-item')].filter(vis);
         const hasPickerHeading = /təmsil etdiyiniz|vergi ödəyicisini seç|ödəyicisini seçin|profil seç/.test(txt);
         if (hasPickerHeading || certNodes.length > 0) {
@@ -1645,13 +1665,124 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       }
 
       if (!isAuthHost && cfg.portalKey === 'emas' && (host.includes('e-social.gov.az') || host.includes('sosial.gov.az'))) {
-        if (typeof window.magus?.callApi === 'function' || document.querySelector('#documentListTable, .magus-sidebar')) {
-          return { state: 'authenticated' };
-        }
+        const hasMagus = typeof window.magus?.callApi === 'function' || Boolean(document.querySelector('#documentListTable, .magus-sidebar'));
         const isEroomApp = host.includes('eroom') && !document.querySelector('a.login-button');
-        if (isEroomApp && document.querySelector('[href*="logout"], .user-profile, .contracts-list')) {
+        const hesabCandidates = [...document.querySelectorAll('button, a, li, div, span')]
+          .filter((el) => vis(el) && el.getBoundingClientRect().left < 460 && /^hesabı\\s*dəyiş$/.test(foldAz(el.innerText || '')))
+          .sort((a, b) => (a.children.length - b.children.length) || ((a.innerText || '').length - (b.innerText || '').length));
+        const hesabBtn = hesabCandidates[0] || null;
+        const isLoggedIn = hasMagus || Boolean(hesabBtn) || (isEroomApp && Boolean(document.querySelector('[href*="logout"], .user-profile, .contracts-list')));
+
+        if (isLoggedIn) {
+          const voen = String(cfg.targetVoen || '').replace(/\\D/g, '').trim();
+          if (voen.length === 10) {
+            const cfgObj = (typeof config !== 'undefined' && config && typeof config === 'object') ? config : window.config;
+            const activeAccNum = String(cfgObj?.accountNumber || '').replace(/\\D/g, '');
+            if (activeAccNum === voen) {
+              return { state: 'authenticated' };
+            }
+            if (!activeAccNum && hesabBtn) {
+              const hesabTop = hesabBtn.getBoundingClientRect().top;
+              const headerHasVoen = [...document.querySelectorAll('div, span, p, h1, h2, h3, h4, h5, a')]
+                .some((el) => {
+                  if (!vis(el)) return false;
+                  const r = el.getBoundingClientRect();
+                  return r.left < 460 && r.bottom <= hesabTop + 8 && String(el.innerText || '').includes(voen);
+                });
+              if (headerHasVoen) return { state: 'authenticated' };
+            }
+
+            if (window.__pmEmasPickedVoen === voen && Date.now() - (window.__pmEmasPickedAt || 0) < 7000) {
+              return { state: 'selecting_company', voen };
+            }
+
+            const searchInp = [...document.querySelectorAll('input')].find((el) => {
+              if (!vis(el) || el.type === 'hidden' || el.type === 'checkbox' || el.type === 'radio') return false;
+              const r = el.getBoundingClientRect();
+              if (r.left > 480) return false;
+              const meta = foldAz([el.placeholder, el.getAttribute('aria-label'), el.name, el.id].filter(Boolean).join(' '));
+              return /hesab\\s*üzrə\\s*axtar|axtar|search/.test(meta);
+            });
+            const listOpen = Boolean(searchInp) || /fiziki\\s*\\/\\s*hüquqi\\s*şəxs\\s*hesablar/.test(txt);
+
+            if (!listOpen) {
+              if (hesabBtn) {
+                if (Date.now() - (window.__pmEmasOpenedMenuAt || 0) > 1400) {
+                  window.__pmEmasOpenedMenuAt = Date.now();
+                  const clickTarget = hesabBtn.closest('button, a, li, [role="button"]') || hesabBtn;
+                  clickTarget.click();
+                }
+                return { state: 'opening_account_menu', voen };
+              }
+              const burger = [...document.querySelectorAll('button, a, [role="button"], i, svg')].find((el) => {
+                if (!vis(el)) return false;
+                const r = el.getBoundingClientRect();
+                if (r.top > 95 || r.left > 420 || r.width > 64 || r.height > 64) return false;
+                const t = (el.innerText || '').trim();
+                const cls = String(el.className || '');
+                return t.length === 0 && (/menu|burger|toggle|bars|sidebar/i.test(cls) || el.closest('[class*="menu"], [class*="burger"], [class*="toggle"], [class*="sidebar"]'));
+              });
+              if (burger && Date.now() - (window.__pmEmasOpenedSidebarAt || 0) > 1400) {
+                window.__pmEmasOpenedSidebarAt = Date.now();
+                (burger.closest('button, a, [role="button"]') || burger).click();
+                return { state: 'opening_account_menu', voen };
+              }
+              return { state: 'opening_account_menu', voen };
+            }
+
+            const minTop = searchInp
+              ? searchInp.getBoundingClientRect().bottom - 2
+              : (hesabBtn ? hesabBtn.getBoundingClientRect().bottom : 80);
+
+            const accMatches = [...document.querySelectorAll('li, a, button, [role="option"], [role="button"], div, span')]
+              .filter((el) => {
+                if (!vis(el) || el.tagName === 'INPUT') return false;
+                const r = el.getBoundingClientRect();
+                if (r.left > 480 || r.top < minTop - 6) return false;
+                const raw = (el.innerText || '').trim();
+                if (!raw || raw.length > 260 || !raw.includes(voen)) return false;
+                const f = foldAz(raw);
+                if (f.includes('hesabı dəyiş') || f.includes('fiziki/hüquqi şəxs')) return false;
+                return true;
+              })
+              .sort((a, b) => {
+                const aBtn = /^(A|BUTTON|LI)$/.test(a.tagName) ? 0 : 1;
+                const bBtn = /^(A|BUTTON|LI)$/.test(b.tagName) ? 0 : 1;
+                if (a !== b && a.contains(b)) return 1;
+                if (a !== b && b.contains(a)) return -1;
+                if (aBtn !== bBtn) return aBtn - bBtn;
+                return (a.innerText || '').trim().length - (b.innerText || '').trim().length;
+              });
+
+            const pick = accMatches[0] || null;
+            if (pick) {
+              const parentClick = pick.closest('a, button, li, [role="option"], [role="button"]');
+              const clickEl = (parentClick && (parentClick.innerText || '').trim().length < 280) ? parentClick : pick;
+              window.__pmEmasPickedVoen = voen;
+              window.__pmEmasPickedAt = Date.now();
+              clickEl.scrollIntoView({ block: 'center' });
+              clickEl.click();
+              return { state: 'selecting_company', voen };
+            }
+
+            if (searchInp) {
+              const curValDigits = String(searchInp.value || '').replace(/\\D/g, '');
+              if (window.__pmEmasSearchedVoen !== voen || curValDigits !== voen) {
+                window.__pmEmasSearchedVoen = voen;
+                window.__pmEmasSearchedAt = Date.now();
+                setNativeValQuick(searchInp, voen);
+                return { state: 'searching_voen', voen };
+              }
+              if (Date.now() - (window.__pmEmasSearchedAt || 0) < 4500) {
+                return { state: 'searching_voen', voen };
+              }
+              return { state: 'need_company_pick', voen };
+            }
+            return { state: 'need_company_pick', voen };
+          }
           return { state: 'authenticated' };
         }
+
         const loginA = [...document.querySelectorAll('a.login-button, a[href*="eroom.e-social.gov.az"], a, button')]
           .find((el) => vis(el) && (/eroom\\.e-social\\.gov\\.az|ssoasan/i.test(el.href || '') || foldAz(el.innerText || '') === 'daxil ol'));
         if (loginA && cfg.allowFill) {
@@ -1920,10 +2051,12 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         return { ok: true };
       }
 
-      if (res?.state === 'selecting_company' || res?.state === 'searching_voen') {
-        const stepMsg = res.state === 'searching_voen'
-          ? `VÖEN (${comp.voen}) axtarılır...`
-          : `VÖEN (${comp.voen}) seçilir...`;
+      if (res?.state === 'opening_account_menu' || res?.state === 'selecting_company' || res?.state === 'searching_voen') {
+        const stepMsg = res.state === 'opening_account_menu'
+          ? '«Hesabı dəyiş» açılır...'
+          : (res.state === 'searching_voen'
+            ? `VÖEN (${comp.voen}) axtarılır...`
+            : `VÖEN (${comp.voen}) seçilir...`);
         if (lastStepNote !== res.state) {
           lastStepNote = res.state;
           await syncReport({ status: 'running', verificationCode: '', steps: { auth: stepMsg }, message: `${comp.name}: ${stepMsg}`, logLine: `${portalKey.toUpperCase()}: ${stepMsg}` });
@@ -2153,57 +2286,324 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         }
       }
 
-      // 2. EMAS
+      // 2. EMAS (Hesabı dəyiş -> VÖEN -> Qüvvədə olan əmək müqavilələri -> Dəyişiklik -> Etibarlı xitam əmrləri)
       if (portals.emas) {
         const ctrlE = await pullSyncControl(myGen);
         if (ctrlE?.superseded || myGen !== localSyncGen) return;
         if (ctrlE?.abort) { await syncReport({ status: 'stopped', verificationCode: '' }); return; }
-        const emasFlow = activeFlows.find((f) => f.portal === 'emas');
-        let emasSteps = {};
-        try { emasSteps = JSON.parse(emasFlow?.steps_json || '{}'); } catch (_) {}
-        const emasUrl = cmd.portalUrls?.emas || emasSteps.url || emasDefaultUrl;
-        const authRes = await ensurePortalAuthenticated(win, comp, 'emas', emasUrl, !loadedInitial, myGen);
+
+        const emasStartUrl = cmd.portalUrls?.emas || emasDefaultUrl;
+        const authRes = await ensurePortalAuthenticated(win, comp, 'emas', emasStartUrl, !loadedInitial, myGen);
         loadedInitial = true;
         if (authRes.superseded || myGen !== localSyncGen) return;
         if (authRes.aborted) { await syncReport({ status: 'stopped', verificationCode: '' }); return; }
+
         if (authRes.ok) {
           await dismissPortalModals(win, myGen);
-          if (!cmd.portalUrls?.emas && !emasSteps.reportId && !emasSteps.url) {
-            const clickedEmas = await win.webContents.executeJavaScript(`(() => {
+
+          const collapseAccountDropdown = async () => {
+            await win.webContents.executeJavaScript(`(() => {
               const foldAz = (s) => String(s || '').replace(/İ/g, 'i').toLowerCase().replace(/\\u0307/g, '').replace(/\\s+/g, ' ').trim();
               const vis = (el) => { if (!el) return false; const st = getComputedStyle(el); const r = el.getBoundingClientRect(); return st.visibility !== 'hidden' && st.display !== 'none' && r.width > 0 && r.height > 0; };
-              if (document.querySelector('[id*="grid"], table tbody tr')) return false;
-              const nav = [...document.querySelectorAll('a, [role="menuitem"], li, button')].filter(vis)
-                .find((el) => /əmas|əmək\\s*müqavil/.test(foldAz(el.innerText || '')) && (el.innerText || '').trim().length < 60);
-              if (nav) { nav.click(); return true; }
+              const searchOpen = [...document.querySelectorAll('input')].some((el) => vis(el) && el.getBoundingClientRect().left < 480 && /hesab\\s*üzrə\\s*axtar|axtar|search/.test(foldAz(el.placeholder || '')));
+              const listOpen = searchOpen || /fiziki\\s*\\/\\s*hüquqi\\s*şəxs\\s*hesablar/.test(foldAz(document.body?.innerText || ''));
+              if (!listOpen) return false;
+              const btn = [...document.querySelectorAll('button, a, li, div, span')]
+                .filter((el) => vis(el) && el.getBoundingClientRect().left < 460 && /^hesabı\\s*dəyiş$/.test(foldAz(el.innerText || '')))
+                .sort((a, b) => a.children.length - b.children.length)[0];
+              if (btn) { (btn.closest('button, a, li, [role="button"]') || btn).click(); return true; }
               return false;
             })()`).catch(() => false);
-            if (clickedEmas) {
-              await sleepInterruptible(1200, myGen);
+          };
+
+          const getEmasPageSig = async () => win.webContents.executeJavaScript(`(() => {
+            let reportId = '';
+            let hasRows = false;
+            for (const el of document.querySelectorAll('*')) {
+              const t = el.__vue__?.$root?.$refs?.magusBiTable || (el.__vue__?.reportId && Array.isArray(el.__vue__?.temp) ? el.__vue__ : null);
+              if (t && t.reportId) {
+                reportId = String(t.reportId);
+                hasRows = Array.isArray(t.temp) && t.temp.length > 0;
+                break;
+              }
+            }
+            const sp = new URLSearchParams(location.search);
+            if (!reportId && sp.get('reportId')) reportId = String(sp.get('reportId'));
+            const hasDomTable = Boolean(document.querySelector('#documentListTable, table tbody tr'));
+            const spinning = Boolean(document.querySelector('.ant-spin-spinning, .v-progress-circular, .spinner-border:not(.d-none), .magus-loader'));
+            return { url: location.href, reportId, hasRows, hasDomTable, spinning };
+          })()`).catch(() => ({ url: '', reportId: '', hasRows: false, hasDomTable: false, spinning: false }));
+
+          const waitForEmasSectionReady = async (prevSig, timeoutMs = 8000) => {
+            const t0 = Date.now();
+            while (Date.now() - t0 < timeoutMs && !stopped && myGen === localSyncGen) {
+              if (!win || win.isDestroyed()) return false;
+              if (!win.webContents.isLoading()) {
+                const sig = await getEmasPageSig();
+                const changed = sig.url !== prevSig.url || (sig.reportId && sig.reportId !== prevSig.reportId);
+                if ((changed || sig.reportId) && !sig.spinning) {
+                  await sleepInterruptible(650, myGen);
+                  return true;
+                }
+              }
+              if (!(await sleepInterruptible(420, myGen))) return false;
+            }
+            await sleepInterruptible(400, myGen);
+            return true;
+          };
+
+          const clickSectionInDom = async (sec, useSecondary = false) => win.webContents.executeJavaScript(`((cfg) => {
+            const foldAz = (s) => String(s || '').replace(/İ/g, 'i').toLowerCase().replace(/\\u0307/g, '').replace(/\\s+/g, ' ').trim();
+            const vis = (el) => { if (!el) return false; const st = getComputedStyle(el); const r = el.getBoundingClientRect(); return st.visibility !== 'hidden' && st.display !== 'none' && r.width > 0 && r.height > 0; };
+            const rx = new RegExp(cfg.pattern, 'i');
+            const exRx = cfg.exclude ? new RegExp(cfg.exclude, 'i') : null;
+            const matchTxt = (raw) => {
+              const f = foldAz(raw);
+              if (!f || f.length > 140) return false;
+              if (exRx && exRx.test(f)) return false;
+              return rx.test(f);
+            };
+
+            // 1. Visible sidebar or nav menu links
+            const visLinks = [...document.querySelectorAll('a, li, button, [role="menuitem"], .nav-link, .menu-item, span, div')]
+              .filter((el) => {
+                if (!vis(el) || el.closest('#__pmFloatingBar')) return false;
+                if (el.children.length > 4) return false;
+                return matchTxt(el.innerText || '');
+              })
+              .sort((a, b) => {
+                const aSide = a.getBoundingClientRect().left < 460 ? 0 : 1;
+                const bSide = b.getBoundingClientRect().left < 460 ? 0 : 1;
+                if (aSide !== bSide) return aSide - bSide;
+                const aTag = /^(A|BUTTON|LI)$/.test(a.tagName) ? 0 : 1;
+                const bTag = /^(A|BUTTON|LI)$/.test(b.tagName) ? 0 : 1;
+                if (aTag !== bTag) return aTag - bTag;
+                return (a.innerText || '').trim().length - (b.innerText || '').trim().length;
+              });
+
+            for (const el of visLinks) {
+              const card = el.closest('.card, [class*="card"], [class*="box"], [class*="tile"], [class*="widget"]');
+              if (card && el.getBoundingClientRect().left >= 400) {
+                const goBtn = [...card.querySelectorAll('a, button')].find((b) => vis(b) && /keçid\\s*et|daxil\\s*ol|bax|aç/.test(foldAz(b.innerText || '')));
+                if (goBtn) {
+                  goBtn.scrollIntoView({ block: 'center' });
+                  goBtn.click();
+                  return { ok: true, via: 'dashboard_card', text: (el.innerText || '').trim() };
+                }
+              }
+              const clickTarget = el.closest('a, button, li, [role="menuitem"]') || el;
+              if (clickTarget && (clickTarget.innerText || '').trim().length < 220) {
+                clickTarget.scrollIntoView({ block: 'center' });
+                clickTarget.click();
+                return { ok: true, via: 'menu_click', text: (el.innerText || '').trim() };
+              }
+            }
+
+            // 2. Hidden direct <a href="..."> in collapsed sidebar submenus
+            const hiddenA = [...document.querySelectorAll('a[href]')]
+              .filter((a) => {
+                const href = String(a.getAttribute('href') || '').trim();
+                if (!href || href === '#' || /^javascript:/i.test(href)) return false;
+                return matchTxt(a.textContent || a.getAttribute('title') || '');
+              })
+              .sort((a, b) => (a.textContent || '').trim().length - (b.textContent || '').trim().length)[0];
+            if (hiddenA) {
+              return { ok: true, via: 'hidden_href', navUrl: hiddenA.href, text: (hiddenA.textContent || '').trim() };
+            }
+
+            return { ok: false };
+          })(${JSON.stringify({
+            pattern: useSecondary ? sec.secondaryRx : sec.primaryRx,
+            exclude: sec.excludeRx,
+          })})`).catch(() => ({ ok: false }));
+
+          const expandEmasSidebarParents = async (parentRx) => win.webContents.executeJavaScript(`((pat) => {
+            const foldAz = (s) => String(s || '').replace(/İ/g, 'i').toLowerCase().replace(/\\u0307/g, '').replace(/\\s+/g, ' ').trim();
+            const vis = (el) => { if (!el) return false; const st = getComputedStyle(el); const r = el.getBoundingClientRect(); return st.visibility !== 'hidden' && st.display !== 'none' && r.width > 0 && r.height > 0; };
+            const rx = new RegExp(pat, 'i');
+            let clicked = 0;
+            const parents = [...document.querySelectorAll('a, button, li, [role="menuitem"], .nav-link, div, span')]
+              .filter((el) => {
+                if (!vis(el) || el.closest('#__pmFloatingBar')) return false;
+                const r = el.getBoundingClientRect();
+                if (r.left > 460) return false;
+                const f = foldAz(el.innerText || '');
+                if (!f || f.length > 65) return false;
+                if (/hesabı\\s*dəyiş|çıxış|təlimat|vətəndaş/.test(f)) return false;
+                if (el.children.length > 3) return false;
+                return rx.test(f);
+              })
+              .sort((a, b) => a.children.length - b.children.length);
+            const seen = new Set();
+            for (const p of parents) {
+              const tgt = p.closest('a, button, li, [role="menuitem"]') || p;
+              if (seen.has(tgt)) continue;
+              const isExpanded = tgt.getAttribute('aria-expanded') === 'true' || tgt.classList.contains('open') || tgt.classList.contains('active');
+              if (isExpanded) continue;
+              seen.add(tgt);
+              tgt.click();
+              clicked++;
+              if (clicked >= 4) break;
+            }
+            return clicked;
+          })(${JSON.stringify(parentRx)})`).catch(() => 0);
+
+          const EMAS_SECTIONS = [
+            {
+              docType: 'emas_muqavile',
+              label: 'Qüvvədə olan əmək müqavilələri',
+              shortLabel: 'Qüvvədə müqavilələr',
+              primaryRx: 'qüvvədə\\s*olan\\s*əmək\\s*müqavil|qüvvədə\\s*müqavil',
+              secondaryRx: 'əmək\\s*müqavilələri$',
+              excludeRx: 'gözləyən|ləğv|xitam|dəyişiklik|arxiv|etibarsız',
+              parentRx: 'əmək\\s*müqavil|müqavilə|əmas|sənəd|kadr|reyestr',
+            },
+            {
+              docType: 'emas_deyisiklik',
+              label: 'Əmək müqaviləsinə dəyişiklik',
+              shortLabel: 'Müqaviləyə dəyişiklik',
+              primaryRx: 'əmək\\s*müqavil.{0,14}dəyişiklik|müqaviləyə\\s*dəyişiklik|müqavilələrə\\s*dəyişiklik',
+              secondaryRx: 'dəyişiklik.{0,14}müqavil|qüvvədə.{0,12}dəyişiklik|etibarlı.{0,12}dəyişiklik',
+              excludeRx: 'gözləyən|ləğv|etibarsız|yeni\\s*yarat',
+              parentRx: 'əmək\\s*müqavil|müqavilə|dəyişiklik|əmas|sənəd|kadr',
+            },
+            {
+              docType: 'emas_xitam',
+              label: 'Etibarlı xitam əmrləri',
+              shortLabel: 'Etibarlı xitam əmrləri',
+              primaryRx: 'etibarlı\\s*xitam|xitam\\s*əmrlər|əmək\\s*müqavil.{0,14}xitam',
+              secondaryRx: 'xitam',
+              excludeRx: 'gözləyən|ləğv|etibarsız|yeni\\s*yarat',
+              parentRx: 'xitam|əmr|əmək\\s*müqavil|əmas|sənəd|kadr',
+            },
+          ];
+
+          await collapseAccountDropdown();
+          await sleepInterruptible(350, myGen);
+
+          let emasNewTotal = 0;
+          let emasUpdTotal = 0;
+          let emasSectionsOk = 0;
+          let emasSectionsTried = 0;
+          const emasSecNotes = [];
+
+          for (const sec of EMAS_SECTIONS) {
+            const ctrlSec = await pullSyncControl(myGen);
+            if (ctrlSec?.superseded || myGen !== localSyncGen) return;
+            if (ctrlSec?.abort) { await syncReport({ status: 'stopped', verificationCode: '' }); return; }
+
+            emasSectionsTried++;
+            await syncReport({
+              portal: 'emas',
+              steps: { emas: `${sec.shortLabel} açılır...` },
+              logLine: `ƏMAS: «${sec.label}» bölməsinə keçilir...`,
+            });
+
+            const secFlow = activeFlows.find((f) => f.portal === 'emas' && f.doc_type === sec.docType);
+            let secSteps = {};
+            try { secSteps = JSON.parse(secFlow?.steps_json || '{}'); } catch (_) {}
+
+            const prevSig = await getEmasPageSig();
+            let navigated = false;
+            let usedSavedFlow = false;
+
+            if (!cmd.portalUrls?.emas && secSteps.url && secSteps.url.includes('e-social.gov.az') && !secSteps.url.endsWith('/core.dashboard')) {
+              await loadAndWait(win, secSteps.url, 12000).catch(() => false);
               await dismissPortalModals(win, myGen);
+              await waitForEmasSectionReady(prevSig, 6500);
+              const sigAfter = await getEmasPageSig();
+              if (sigAfter.reportId || sigAfter.hasDomTable) {
+                navigated = true;
+                usedSavedFlow = true;
+              }
+            }
+
+            if (!navigated) {
+              const tryNavigatePasses = async () => {
+                await collapseAccountDropdown();
+                let hit = await clickSectionInDom(sec, false);
+                if (!hit.ok) {
+                  const expCnt = await expandEmasSidebarParents(sec.parentRx);
+                  if (expCnt > 0) {
+                    await sleepInterruptible(550, myGen);
+                    hit = await clickSectionInDom(sec, false);
+                  }
+                }
+                if (!hit.ok) {
+                  hit = await clickSectionInDom(sec, true);
+                }
+                if (hit.ok) {
+                  if (hit.navUrl) {
+                    await loadAndWait(win, hit.navUrl, 12000).catch(() => false);
+                  }
+                  await waitForEmasSectionReady(prevSig, 7500);
+                  await dismissPortalModals(win, myGen);
+                  return true;
+                }
+                return false;
+              };
+
+              navigated = await tryNavigatePasses();
+              if (!navigated && !cmd.portalUrls?.emas) {
+                const curU = win && !win.isDestroyed() ? (win.webContents.getURL() || '') : '';
+                if (!curU.includes('/core.dashboard')) {
+                  await loadAndWait(win, emasDefaultUrl, 12000).catch(() => false);
+                  await sleepInterruptible(700, myGen);
+                  await dismissPortalModals(win, myGen);
+                  navigated = await tryNavigatePasses();
+                }
+              }
+            }
+
+            if (!navigated && !cmd.portalUrls?.emas) {
+              await syncReport({ logLine: `ƏMAS: «${sec.label}» menyuda tapılmadı — növbəti bölməyə keçilir.` });
+              continue;
+            }
+
+            await syncReport({
+              portal: 'emas',
+              steps: { emas: `${sec.shortLabel} oxunur...` },
+              logLine: `ƏMAS: «${sec.label}» oxunur...`,
+            });
+
+            const emRes = await runAnalyzeInvoices({
+              companyId: comp.id,
+              portal: 'emas',
+              docType: sec.docType,
+              reportId: usedSavedFlow ? (secSteps.reportId || '') : '',
+              attributes: usedSavedFlow ? (secSteps.attributes || {}) : {},
+              _fromAutoSync: true,
+            }, true).catch((e) => ({ ok: false, error: e.message }));
+
+            if (emRes?.ok) {
+              emasSectionsOk++;
+              const nNew = Number(emRes.dbStats?.new_count || 0);
+              const nUpd = Number(emRes.dbStats?.updated_count || 0);
+              emasNewTotal += nNew;
+              emasUpdTotal += nUpd;
+              const sTxt = emRes.dbStats
+                ? `+${nNew} yeni${nUpd ? `, ${nUpd} yenilənən` : ''}`
+                : (emRes.empty ? '0 sənəd' : 'aktual');
+              emasSecNotes.push(`${sec.shortLabel}: ${sTxt}`);
+              await syncReport({ logLine: `ƏMAS · ${sec.label}: ${sTxt}` });
+            } else {
+              await syncReport({ logLine: `ƏMAS · ${sec.label} xətası: ${emRes?.error || 'oxunmadı'}` });
             }
           }
-          await syncReport({ portal: 'emas', steps: { emas: 'Müqavilələr oxunur...' }, logLine: 'ƏMAS müqavilələri yoxlanılır...' });
-          const emRes = await runAnalyzeInvoices({
-            companyId: comp.id,
-            portal: 'emas',
-            docType: 'emas_auto',
-            reportId: emasSteps.reportId || '',
-            attributes: emasSteps.attributes || {},
-            _fromAutoSync: true,
-          }, true).catch((e) => ({ ok: false, error: e.message }));
-          const eMsg = emRes?.dbStats
-            ? `+${emRes.dbStats.new_count} yeni, ${emRes.dbStats.updated_count} yenilənən`
-            : (emRes?.upToDate ? 'aktual' : (emRes?.ok ? 'oxundu' : (emRes?.error || 'yol seçilməyib')));
-          if (emRes?.ok) {
+
+          if (emasSectionsOk > 0) {
             compOkPortals++; totalOkPortals++;
-            await syncReport({ steps: { emas: `✓ ${eMsg}` }, logLine: `ƏMAS: ${eMsg}` });
+            const eMsg = (emasNewTotal > 0 || emasUpdTotal > 0)
+              ? `+${emasNewTotal} yeni, ${emasUpdTotal} yenilənən (${emasSectionsOk}/${emasSectionsTried} bölmə)`
+              : `aktual (${emasSectionsOk}/${emasSectionsTried} bölmə)`;
+            await syncReport({ steps: { emas: `✓ ${eMsg}` }, logLine: `ƏMAS tamamlandı: ${emasSecNotes.join(' · ')}` });
             compNotes.push(`ƏMAS: ${eMsg}`);
           } else {
             compFailPortals++; totalFailPortals++;
+            const eMsg = 'ƏMAS bölmələri tapılmadı (Qüvvədə olan əmək müqavilələri / Dəyişiklik / Xitam)';
             lastFailMessage = eMsg;
-            await syncReport({ steps: { emas: `⚠ ${eMsg}` }, logLine: `ƏMAS xətası: ${eMsg}` });
-            compNotes.push(`ƏMAS: ⚠ ${eMsg}`);
+            await syncReport({ steps: { emas: `⚠ bölmə tapılmadı` }, logLine: `ƏMAS xətası: ${eMsg}` });
+            compNotes.push(`ƏMAS: ⚠ bölmə tapılmadı`);
           }
         } else {
           compFailPortals++; totalFailPortals++;
