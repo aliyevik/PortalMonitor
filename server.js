@@ -546,6 +546,7 @@ const server = http.createServer(async (req, res) => {
         action: 'auto_sync_companies',
         companyIds: targets.map((c) => c.id),
         showWindow,
+        freshLogin: Boolean(b.freshLogin),
         syncGen: extState.syncGeneration,
         commandId: `sync_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       };

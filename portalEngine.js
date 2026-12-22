@@ -860,6 +860,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
   let polling = false;
   let pollAbort = null;
   let stopped = false;
+  const failedCompanySet = new Set();
 
   const baseUrl = `http://127.0.0.1:${port}`;
 
@@ -930,7 +931,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     const wantShow = opts.show !== undefined ? Boolean(opts.show) : true;
     const targetPart = opts.partition ? String(opts.partition) : (currentPartition || PARTITION);
 
-    if (portalWin && !portalWin.isDestroyed() && targetPart !== currentPartition) {
+    if (portalWin && !portalWin.isDestroyed() && (opts.recreate || targetPart !== currentPartition)) {
       try { portalWin.destroy(); } catch (_) {}
       portalWin = null;
     }
@@ -949,7 +950,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       const curPortal = detectPortal(cur);
       const switchedIntent = reqPortal !== 'other' && curPortal === 'other' && prevIntent !== reqPortal;
       const switchedSite = reqPortal !== 'other' && curPortal !== 'other' && curPortal !== reqPortal;
-      if (opts.forceReload || !cur || cur === 'about:blank' || switchedSite || switchedIntent) {
+      if (opts.forceReload || !cur || cur === 'about:blank' || isAuthPortalUrl(cur) || switchedSite || switchedIntent) {
         portalWin.loadURL(url);
       }
       return portalWin;
@@ -2020,11 +2021,29 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
   async function ensurePortalAuthenticated(win, comp, portalKey, targetUrl, skipInitialNav = false, expectedLocalGen = localSyncGen) {
     await syncReport({ status: 'running', portal: portalKey, steps: { auth: 'Yoxlanılır...' }, logLine: `${comp.name}: ${portalKey.toUpperCase()} portalına keçilir...` });
     const curNow = win && !win.isDestroyed() ? (win.webContents.getURL() || '') : '';
-    if (skipInitialNav && (win.webContents.isLoading() || curNow === targetUrl)) {
+    if (skipInitialNav && !isAuthPortalUrl(curNow) && (win.webContents.isLoading() || curNow === targetUrl)) {
       await waitInFlightLoad(win, 9000);
     } else {
       const okLoad = await loadAndWait(win, targetUrl, 10000);
       if (!okLoad) return { ok: false, aborted: expectedLocalGen === localSyncGen, superseded: expectedLocalGen !== localSyncGen };
+    }
+    if (win && !win.isDestroyed()) {
+      for (const f of win.webContents.mainFrame.framesInSubtree) {
+        await f.executeJavaScript(`(() => {
+          delete window.__pmAsanFilledKey;
+          delete window.__pmAsanSubmitAt;
+          delete window.__pmAsanSubmitRetries;
+          delete window.__pmPickedVoenKey;
+          delete window.__pmPickedVoenAt;
+          delete window.__pmVoenSearched;
+          delete window.__pmEmasPickedVoen;
+          delete window.__pmEmasPickedAt;
+          delete window.__pmEmasSearchedVoen;
+          delete window.__pmEmasSearchedAt;
+          delete window.__pmEmasOpenedMenuAt;
+          delete window.__pmEmasOpenedSidebarAt;
+        })()`).catch(() => {});
+      }
     }
 
     const cred = { phone: comp.asanPhone || '', userId: comp.asanUserId || '' };
@@ -2192,6 +2211,8 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       const part = partitionForSessionKey(comp.sessionKey);
       const wantShow = ctrl0 ? Boolean(ctrl0.desiredVisible) : initShow;
       const portals = comp.syncPortals || { vergi: true, emas: true, isb: false, gomruk: false };
+      const portalWasOpen = Boolean(cmd._portalWasOpen) || Boolean(portalWin && !portalWin.isDestroyed());
+      const needFreshLogin = Boolean(cmd.freshLogin) || failedCompanySet.has(comp.id) || portalWasOpen;
 
       await syncReport({
         status: 'running',
@@ -2200,15 +2221,30 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         voen: comp.voen,
         verificationCode: '',
         steps: {
-          auth: 'Hazırlanır',
+          auth: needFreshLogin ? 'Təmiz giriş hazırlanır...' : 'Hazırlanır',
           vergi: portals.vergi ? 'Növbədə' : 'Seçilməyib',
           emas: portals.emas ? 'Növbədə' : 'Seçilməyib',
           isb: portals.isb ? 'Növbədə' : 'Seçilməyib',
           gomruk: portals.gomruk ? 'Növbədə' : 'Seçilməyib',
         },
         message: `${comp.name} yenilənir...`,
-        logLine: `Başladıldı: ${comp.name} (${comp.voen})`,
+        logLine: needFreshLogin
+          ? `Başladıldı (təmiz giriş — pəncərə və sessiya yenilənir): ${comp.name} (${comp.voen})`
+          : `Başladıldı: ${comp.name} (${comp.voen})`,
       });
+
+      // Always close any leftover open portal window before starting so stale tabs never block retry
+      if (portalWin && !portalWin.isDestroyed()) {
+        try { portalWin.destroy(); } catch (_) {}
+        portalWin = null;
+      }
+      if (needFreshLogin) {
+        try {
+          const pSession = session.fromPartition(part);
+          await pSession.clearStorageData();
+          await pSession.clearCache();
+        } catch (_) {}
+      }
 
       const vergiStartUrl = cmd.portalUrls?.vergi || PORTAL_URLS.vergi;
       const emasDefaultUrl = cmd.portalUrls?.emas || 'https://eroom.e-social.gov.az/core.dashboard';
@@ -2218,7 +2254,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         ? vergiStartUrl
         : (portals.emas ? emasDefaultUrl : (portals.isb ? isbStartUrl : gomrukStartUrl));
 
-      const win = openPortal(firstPortalUrl, { show: wantShow, partition: part, forceReload: false });
+      const win = openPortal(firstPortalUrl, { show: wantShow, partition: part, forceReload: true, recreate: true });
       const compNotes = [];
       let loadedInitial = false;
       let compOkPortals = 0;
@@ -2695,6 +2731,12 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         }
       }
 
+      if (compFailPortals > 0 || compOkPortals === 0) {
+        failedCompanySet.add(comp.id);
+      } else {
+        failedCompanySet.delete(comp.id);
+      }
+
       if (compOkPortals > 0) {
         const prefix = compFailPortals > 0 ? '⚠ Qismən: ' : '';
         await syncReport({ companyDone: { id: comp.id, summary: prefix + compNotes.join(' · ') } });
@@ -2775,9 +2817,16 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     if (cmd.action === 'auto_sync_companies') {
       localSyncGen++;
       activeServerSyncGen = Number(cmd.syncGen || 0);
-      if (cmdBusy && activeRunPromise) {
-        await Promise.race([activeRunPromise, new Promise((r) => setTimeout(r, 2500))]).catch(() => {});
+      // Immediately destroy any stuck open portal window so a retry unblocks cleanly
+      if (portalWin && !portalWin.isDestroyed()) {
+        cmd._portalWasOpen = true;
+        try { portalWin.destroy(); } catch (_) {}
+        portalWin = null;
       }
+      if (cmdBusy && activeRunPromise) {
+        await Promise.race([activeRunPromise, new Promise((r) => setTimeout(r, 2000))]).catch(() => {});
+      }
+      cmdBusy = false;
     }
     if (cmdBusy) {
       return { ok: false, busy: true, error: 'Başqa əməliyyat hələ davam edir.' };
@@ -2795,8 +2844,10 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         }
       })
       .finally(() => {
-        cmdBusy = false;
-        activeRunPromise = null;
+        if (myGen === localSyncGen) {
+          cmdBusy = false;
+          activeRunPromise = null;
+        }
       });
     return { ok: true, started: true };
   }

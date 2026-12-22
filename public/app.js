@@ -2420,7 +2420,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     return { id: Number(cid), asanPhone: phone.trim(), asanUserId: uid.trim(), syncPortals: portals };
   };
 
-  const startBgSync = async (companyIds) => {
+  const startBgSync = async (companyIds, opts = {}) => {
     try {
       for (const cid of companyIds) {
         if ($(`[data-comp-card="${cid}"]`)) {
@@ -2429,10 +2429,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
       if (companyIds.length === 1) await persistActiveCompany(companyIds[0]);
       const showWindow = !($('#chkBgSyncMode')?.checked !== false);
+      const freshLogin = Boolean(opts.freshLogin);
       const hasIpcTrigger = Boolean(window.pmDesktop?.triggerCommand);
       const res = await api('/api/sync/start', {
         method: 'POST',
-        body: JSON.stringify({ companyIds, showWindow, viaIpc: hasIpcTrigger }),
+        body: JSON.stringify({ companyIds, showWindow, freshLogin, viaIpc: hasIpcTrigger }),
       });
       if (hasIpcTrigger && res.command) {
         const ipcRes = await window.pmDesktop.triggerCommand(res.command).catch(() => null);
@@ -2446,7 +2447,9 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
       renderBgSyncState(res.bgSync);
       await loadCompanies();
-      notice(showWindow ? 'Yeniləmə pəncərədə başladıldı.' : 'Alt-fonda avto-yeniləmə başladıldı...', 'info');
+      notice(freshLogin
+        ? 'Portal pəncərəsi yenidən açılır və ASAN İmza ilə təmiz giriş başladıldı...'
+        : (showWindow ? 'Yeniləmə pəncərədə başladıldı.' : 'Alt-fonda avto-yeniləmə başladıldı...'), 'info');
     } catch (e) { notice(e.message, 'err'); }
   };
 
@@ -2454,6 +2457,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     const ids = companies.map((c) => c.id);
     if (!ids.length) { notice('Əvvəlcə şirkət bazası əlavə edin.', 'err'); return; }
     startBgSync(ids);
+  });
+  $('#btnFreshRetrySync')?.addEventListener('click', () => {
+    const targetId = activeCompanyId || companies[0]?.id;
+    if (!targetId) { notice('Əvvəlcə şirkət bazası əlavə edin.', 'err'); return; }
+    startBgSync([targetId], { freshLogin: true });
   });
   $('#btnShowBgWindow')?.addEventListener('click', async () => {
     if (window.pmDesktop?.setPortalVisible) await window.pmDesktop.setPortalVisible(true);
