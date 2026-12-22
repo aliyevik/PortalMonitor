@@ -35,10 +35,17 @@ let updateState = {
   packaged: app.isPackaged,
 };
 
-if (!app.requestSingleInstanceLock()) {
+if (process.env.PM_MULTI_INSTANCE !== '1' && !app.requestSingleInstanceLock()) {
   app.quit();
   process.exit(0);
 }
+
+process.on('uncaughtException', (err) => {
+  console.error('[PortalMonitor main] uncaughtException:', err?.stack || err);
+});
+process.on('unhandledRejection', (err) => {
+  console.error('[PortalMonitor main] unhandledRejection:', err?.stack || err);
+});
 
 app.on('second-instance', () => {
   if (mainWindow) {

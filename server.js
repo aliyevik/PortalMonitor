@@ -84,22 +84,33 @@ const extState = {
   },
 };
 
+function isDesktopOnlyCommand(cmd) {
+  return Boolean(cmd && cmd.action === 'auto_sync_companies');
+}
+
 function wakePollWaiters() {
   if (!extState.pollWaiters.size) return;
   const command = extState.pendingCommand;
-  extState.pendingCommand = null;
+  const desktopOnly = isDesktopOnlyCommand(command);
+  const waiters = [...extState.pollWaiters];
   let dispatched = false;
-  for (const w of [...extState.pollWaiters]) {
+  for (const w of waiters) {
+    if (command && desktopOnly && w.client !== 'desktop') continue;
     extState.pollWaiters.delete(w);
     clearTimeout(w.timer);
     extState.lastSeenAt = Date.now();
+    let payloadCmd = null;
+    if (command && !dispatched && (!desktopOnly || w.client === 'desktop')) {
+      payloadCmd = command;
+      extState.pendingCommand = null;
+      dispatched = true;
+    }
     try {
       sendJson(w.res, 200, {
         ok: true,
-        command: !dispatched ? command : null,
+        command: payloadCmd,
         abort: Boolean(extState.abortRequested),
       });
-      dispatched = true;
     } catch (_) {}
   }
 }
@@ -458,24 +469,26 @@ const server = http.createServer(async (req, res) => {
     // ---- Chrome Extension Bridge (/api/ext/*)
     if (req.method === 'GET' && p === '/api/ext/poll') {
       extState.lastSeenAt = Date.now();
+      const client = String(u.searchParams.get('client') || 'ext');
       const command = extState.pendingCommand;
-      if (command) {
+      const canClaim = Boolean(command) && (!isDesktopOnlyCommand(command) || client === 'desktop');
+      if (canClaim) {
         extState.pendingCommand = null;
         return sendJson(res, 200, { ok: true, command, abort: Boolean(extState.abortRequested) });
       }
       const waitMs = Math.max(0, Math.min(Number(u.searchParams.get('wait') || 0), 30000));
       if (!waitMs) {
-        return sendJson(res, 200, { ok: true, command: null, abort: false });
+        return sendJson(res, 200, { ok: true, command: null, abort: Boolean(extState.abortRequested) });
       }
       return await new Promise((resolve) => {
-        const waiter = { res, timer: null };
+        const waiter = { res, client, timer: null };
         const finish = () => {
           if (!extState.pollWaiters.has(waiter)) return resolve();
           extState.pollWaiters.delete(waiter);
           clearTimeout(waiter.timer);
           extState.lastSeenAt = Date.now();
           try {
-            sendJson(res, 200, { ok: true, command: null, abort: Boolean(extState.abortRequested) });
+            sendJson(waiter.res, 200, { ok: true, command: null, abort: Boolean(extState.abortRequested) });
           } catch (_) {}
           resolve();
         };
@@ -528,14 +541,18 @@ const server = http.createServer(async (req, res) => {
         logs: [`[${new Date().toTimeString().slice(0, 8)}] Növbəyə alındı: ${targets.map((c) => c.name).join(', ')}`],
         updatedAt: new Date().toISOString(),
       };
-      extState.pendingCommand = {
+      const command = {
         action: 'auto_sync_companies',
         companyIds: targets.map((c) => c.id),
         showWindow,
+        commandId: `sync_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       };
       extState.seq++;
-      wakePollWaiters();
-      return sendJson(res, 200, { ok: true, bgSync: extState.bgSync });
+      if (!b.viaIpc) {
+        extState.pendingCommand = command;
+        wakePollWaiters();
+      }
+      return sendJson(res, 200, { ok: true, bgSync: extState.bgSync, command });
     }
     if (req.method === 'POST' && p === '/api/sync/toggle-window') {
       const b = await readJsonBody(req);

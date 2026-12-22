@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('pmDesktop', {
   setPortalVisible: (visible) => ipcRenderer.invoke('pm-desktop:set-portal-visible', visible),
   clearPortalSession: () => ipcRenderer.invoke('pm-desktop:clear-portal-session'),
   getPortalStatus: () => ipcRenderer.invoke('pm-desktop:get-portal-status'),
+  triggerCommand: (cmd) => ipcRenderer.invoke('pm-portal:trigger-command', cmd),
   getUpdateState: () => ipcRenderer.invoke('pm:get-update-state'),
   checkUpdates: () => ipcRenderer.invoke('pm:check-updates'),
   downloadUpdate: () => ipcRenderer.invoke('pm:download-update'),

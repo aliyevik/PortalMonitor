@@ -2265,10 +2265,21 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
       if (companyIds.length === 1) await persistActiveCompany(companyIds[0]);
       const showWindow = !($('#chkBgSyncMode')?.checked !== false);
+      const hasIpcTrigger = Boolean(window.pmDesktop?.triggerCommand);
       const res = await api('/api/sync/start', {
         method: 'POST',
-        body: JSON.stringify({ companyIds, showWindow }),
+        body: JSON.stringify({ companyIds, showWindow, viaIpc: hasIpcTrigger }),
       });
+      if (hasIpcTrigger && res.command) {
+        const ipcRes = await window.pmDesktop.triggerCommand(res.command).catch(() => null);
+        if (!ipcRes || (!ipcRes.ok && !ipcRes.deduped)) {
+          if (ipcRes?.busy) {
+            notice(ipcRes.error || 'Başqa əməliyyat hələ davam edir.', 'err');
+            return;
+          }
+          await api('/api/ext/command', { method: 'POST', body: JSON.stringify(res.command) });
+        }
+      }
       renderBgSyncState(res.bgSync);
       await loadCompanies();
       notice(showWindow ? 'Yeniləmə pəncərədə başladıldı.' : 'Alt-fonda avto-yeniləmə başladıldı...', 'info');

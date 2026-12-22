@@ -854,6 +854,12 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
   function apiReq(method, p, body) {
     return new Promise((resolve, reject) => {
       const data = body ? JSON.stringify(body) : null;
+      let settled = false;
+      const done = (fn, val) => {
+        if (settled) return;
+        settled = true;
+        fn(val);
+      };
       const req = http.request({
         host: '127.0.0.1',
         port,
@@ -862,12 +868,17 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         headers: data ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } : {},
       }, (res) => {
         let buf = '';
+        res.setEncoding('utf8');
         res.on('data', (c) => { buf += c; });
         res.on('end', () => {
-          try { resolve(JSON.parse(buf)); } catch (_) { resolve({}); }
+          try { done(resolve, JSON.parse(buf)); } catch (_) { done(resolve, {}); }
         });
+        res.on('error', (err) => done(reject, err));
       });
-      req.on('error', reject);
+      req.setTimeout(32000, () => {
+        req.destroy(new Error(`HTTP timeout: ${method} ${p}`));
+      });
+      req.on('error', (err) => done(reject, err));
       if (data) req.write(data);
       req.end();
     });
@@ -1472,7 +1483,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     return !stopped;
   }
 
-  async function loadAndWait(win, targetUrl, timeoutMs = 15000) {
+  async function loadAndWait(win, targetUrl, timeoutMs = 10000) {
     if (!win || win.isDestroyed()) return false;
     await new Promise((resolve) => {
       let settled = false;
@@ -1480,21 +1491,67 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         if (settled) return;
         settled = true;
         clearTimeout(t);
+        win.webContents.removeListener('did-finish-load', onFinish);
+        win.webContents.removeListener('did-fail-load', onFail);
+        win.webContents.removeListener('did-stop-loading', onStop);
+        resolve();
+      };
+      const onFinish = () => done();
+      const onStop = () => setTimeout(done, 250);
+      const onFail = (_e, errCode) => {
+        if (errCode !== -3) done();
+      };
+      const t = setTimeout(done, timeoutMs);
+      win.webContents.once('did-finish-load', onFinish);
+      win.webContents.on('did-fail-load', onFail);
+      win.webContents.on('did-stop-loading', onStop);
+      win.loadURL(targetUrl).catch(() => done());
+    });
+    return sleepInterruptible(600);
+  }
+
+  async function waitInFlightLoad(win, timeoutMs = 9000) {
+    if (!win || win.isDestroyed()) return true;
+    if (!win.webContents.isLoading()) return true;
+    await new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(t);
         win.webContents.removeListener('did-finish-load', done);
+        win.webContents.removeListener('did-stop-loading', done);
         resolve();
       };
       const t = setTimeout(done, timeoutMs);
       win.webContents.once('did-finish-load', done);
-      win.loadURL(targetUrl).catch(() => done());
+      win.webContents.once('did-stop-loading', () => setTimeout(done, 250));
     });
-    return sleepInterruptible(900);
+    return sleepInterruptible(450);
   }
 
   function buildProbeAndFillAsanScript(cred, portalKey, targetVoen, allowFill) {
     return `((cfg) => {
-      const txt = String(document.body?.innerText || '').trim();
-      const vis = (el) => Boolean(el && el.offsetParent !== null && (el.getBoundingClientRect().width > 0 || el.getBoundingClientRect().height > 0));
-      const captchaEl = [...document.querySelectorAll('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="turnstile"], .g-recaptcha, [id*="captcha" i]:not([type="hidden"]), img[src*="captcha" i]')].find(vis);
+      const foldAz = (s) => String(s || '').replace(/İ/g, 'i').replace(/I/g, 'ı').toLowerCase();
+      const rawTxt = String(document.body?.innerText || '').trim();
+      const txt = foldAz(rawTxt);
+      const vis = (el) => {
+        if (!el) return false;
+        const st = getComputedStyle(el);
+        if (st.visibility === 'hidden' || st.display === 'none' || Number(st.opacity) === 0) return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      };
+
+      // Ignore invisible reCAPTCHA badge/anchor (used on e-social.gov.az public landing)
+      const isInteractiveCaptcha = (el) => {
+        if (!vis(el)) return false;
+        const src = String(el.getAttribute('src') || '').toLowerCase();
+        if (src.includes('size=invisible') || src.includes('recaptcha/api2/anchor')) return false;
+        if (el.closest('.grecaptcha-badge')) return false;
+        return true;
+      };
+      const captchaEl = [...document.querySelectorAll('iframe[src*="recaptcha/api2/bframe"], iframe[src*="hcaptcha"], iframe[src*="turnstile"], .g-recaptcha, [id*="captcha" i]:not([type="hidden"]), img[src*="captcha" i]')].find(isInteractiveCaptcha);
       if (captchaEl) return { state: 'captcha' };
 
       const host = location.hostname.toLowerCase();
@@ -1504,7 +1561,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         const jwt = localStorage.getItem('aztax-jwt') || '';
         const onLoginPath = /\\/eportal\\/login/i.test(location.pathname);
         if (jwt && !onLoginPath) {
-          if (/təmsil etdiyiniz|vergi ödəyicisini seç|profil seç/i.test(txt)) {
+          if (/təmsil etdiyiniz|vergi ödəyicisini seç|profil seç/.test(txt)) {
             const voen = String(cfg.targetVoen || '').trim();
             if (voen) {
               const cand = [...document.querySelectorAll('button, a, tr, [role="option"], [role="button"], .card, li')]
@@ -1518,64 +1575,102 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       }
 
       if (!isAuthHost && cfg.portalKey === 'emas' && (host.includes('e-social.gov.az') || host.includes('sosial.gov.az'))) {
-        if (typeof window.magus?.callApi === 'function' || document.querySelector('#documentListTable, .magus-sidebar, [class*="dashboard"]')) {
+        if (typeof window.magus?.callApi === 'function' || document.querySelector('#documentListTable, .magus-sidebar')) {
           return { state: 'authenticated' };
+        }
+        const isEroomApp = host.includes('eroom') && !document.querySelector('a.login-button');
+        if (isEroomApp && document.querySelector('[href*="logout"], .user-profile, .contracts-list')) {
+          return { state: 'authenticated' };
+        }
+        const loginA = [...document.querySelectorAll('a.login-button, a[href*="eroom.e-social.gov.az"], a, button')]
+          .find((el) => vis(el) && (/eroom\\.e-social\\.gov\\.az|ssoasan/i.test(el.href || '') || foldAz(el.innerText || '') === 'daxil ol'));
+        if (loginA && cfg.allowFill) {
+          loginA.click();
+          return { state: 'navigating_auth' };
         }
       }
 
       if (!isAuthHost && cfg.portalKey === 'isb' && host.includes('isb.az')) {
-        const loginLink = [...document.querySelectorAll('a, button')].find((el) => vis(el) && /daxil ol|mygov|asan/i.test(el.innerText || '') && !/çıxış/i.test(el.innerText || ''));
+        const loginLink = [...document.querySelectorAll('a[href*="/sso/"], a, button')]
+          .find((el) => vis(el) && (/\\/sso\\/init/i.test(el.getAttribute('href') || '') || /daxil ol|mygov|asan/.test(foldAz(el.innerText || ''))) && !/çıxış/.test(foldAz(el.innerText || '')));
         if (!loginLink) return { state: 'authenticated' };
         if (cfg.allowFill) { loginLink.click(); return { state: 'navigating_auth' }; }
       }
 
       // Check for waiting PIN1 4-digit code screen
-      const codeContextMatch = txt.match(/(?:yoxlama\\s*kodu|təsdiq\\s*kodu|verification\\s*code|təhlükəsizlik\\s*kodu)[\\s:\\-]*([0-9]{4})/i);
+      const codeContextMatch = txt.match(/(?:yoxlama\\s*kodu|təsdiq\\s*kodu|verification\\s*code|təhlükəsizlik\\s*kodu)[\\s:\\-]*([0-9]{4})/);
       if (codeContextMatch) {
         return { state: 'waiting_pin1', code: codeContextMatch[1] };
       }
+      if (/yoxlama\\s*kodu|təsdiq\\s*kodu|pin1/.test(txt)) {
+        const near4 = (rawTxt.match(/\\b\\d{4}\\b/g) || []).find((n) => !/^(202[0-9]|19[0-9]{2}|0\\d{3})$/.test(n));
+        if (near4) return { state: 'waiting_pin1', code: near4 };
+      }
 
-      // If on login screen and ASAN İmza tab not yet open, click it cleanly
       const findInputs = () => {
-        const inputs = [...document.querySelectorAll('input')].filter((el) => vis(el) && !['hidden', 'checkbox', 'radio', 'submit', 'button'].includes(el.type));
+        const inputs = [...document.querySelectorAll('input')].filter((el) => vis(el) && !['hidden', 'checkbox', 'radio', 'submit', 'button', 'search', 'file'].includes(el.type));
         const labelOf = (el) => {
           const id = el.id ? document.querySelector('label[for="' + CSS.escape(el.id) + '"]')?.innerText : '';
-          const wrap = el.closest('.form-group, .field, .ant-form-item, .el-form-item, .v-input, mat-form-field, div')?.innerText || '';
-          return [id, el.name, el.id, el.placeholder, el.getAttribute('aria-label'), el.getAttribute('formcontrolname'), wrap].filter(Boolean).join(' ');
+          const wrap = el.closest('.form-group, .field, .ant-form-item, .el-form-item, .v-input, mat-form-field, form > div, div')?.innerText || '';
+          return foldAz([id, el.name, el.id, el.placeholder, el.getAttribute('aria-label'), el.getAttribute('formcontrolname'), wrap].filter(Boolean).join(' '));
         };
-        const phoneInp = inputs.find((el) => /mobil|telefon|phone|tel|nömrə|nomre/i.test(labelOf(el)) || el.type === 'tel');
-        const uidInp = inputs.find((el) => el !== phoneInp && /user\\s*id|userid|istifadəçi\\s*id|asan\\s*id|fərdi\\s*id|şəxsi\\s*id|id/i.test(labelOf(el)));
-        return { inputs, phoneInp, uidInp, labelOf };
+        const prefixSel = [...document.querySelectorAll('select')].find((el) => {
+          if (!vis(el)) return false;
+          const attr = foldAz([el.name, el.id, el.getAttribute('formcontrolname')].filter(Boolean).join(' '));
+          if (/prefix|prefiks/.test(attr)) return true;
+          return [...el.options].some((o) => o.value === '50' || o.value === '050');
+        });
+        const phoneInp = inputs.find((el) => /mobil|telefon|phone|tel|nömrə|nomre/.test(labelOf(el)) || el.type === 'tel');
+        const uidInp = inputs.find((el) => el !== phoneInp && /user\\s*id|userid|istifadəçi\\s*id|asan\\s*id|fərdi\\s*id|şəxsi\\s*id|\\bpin\\b|\\bid\\b/.test(labelOf(el)));
+        return { inputs, prefixSel, phoneInp, uidInp };
       };
 
-      let { phoneInp, uidInp } = findInputs();
+      let { prefixSel, phoneInp, uidInp } = findInputs();
+
+      // Navigate into ASAN İmza form if not yet visible
       if (!phoneInp || !uidInp) {
-        const asanTab = [...document.querySelectorAll('button, a, [role="tab"], li, div.tab, span')]
-          .filter(vis)
-          .find((el) => /asan\\s*imza/i.test(String(el.innerText || '')) || el.querySelector('img[alt*="asan" i]'));
-        if (asanTab && cfg.allowFill) {
-          asanTab.click();
+        const clickables = [...document.querySelectorAll('a.login-item-link, button, a, [role="button"], [role="tab"], .tab-btn, div, span')].filter(vis);
+        const asanCands = clickables
+          .filter((el) => /asan\\s*imza/.test(foldAz((el.innerText || '') + ' ' + (el.querySelector('img')?.alt || ''))) && (el.innerText || '').trim().length < 50)
+          .sort((a, b) => {
+            if (a !== b && a.contains(b)) return 1;
+            if (a !== b && b.contains(a)) return -1;
+            return (a.innerText || '').trim().length - (b.innerText || '').trim().length;
+          });
+        const asanTarget = asanCands[0] || null;
+        if (asanTarget && cfg.allowFill) {
+          asanTarget.click();
           return { state: 'switched_asan_tab' };
+        }
+        // mygovid.gov.az starts on "QR kod" tab -> switch to "Digər üsullar"
+        const digerTab = [...document.querySelectorAll('button.tab-btn, [role="tab"], button, a')].filter(vis)
+          .find((el) => !el.classList.contains('active') && /digər üsullar|other methods/.test(foldAz(el.innerText || '')));
+        if (digerTab && cfg.allowFill) {
+          digerTab.click();
+          return { state: 'opened_other_methods' };
         }
       }
 
-      ({ phoneInp, uidInp } = findInputs());
+      ({ prefixSel, phoneInp, uidInp } = findInputs());
       if (phoneInp && uidInp) {
         if (!cfg.phone || !cfg.userId) return { state: 'missing_creds' };
         const fillKey = cfg.phone + ':' + cfg.userId + ':' + location.href.slice(0, 60);
         if (window.__pmAsanFilledKey === fillKey) {
-          const fallbackCode = (txt.match(/\\b\\d{4}\\b/g) || []).find((n) => !/^(202[0-9]|19[0-9]{2}|0\\d{3})$/.test(n)) || '';
+          const errEl = [...document.querySelectorAll('.ant-message-error, .ant-notification-notice-error, .ant-form-item-explain-error, .input-error, [class*="error-msg"], .alert-danger')]
+            .find((el) => vis(el) && (el.innerText || '').trim().length > 2);
+          if (errEl) return { state: 'auth_error', error: (errEl.innerText || '').trim().slice(0, 140) };
+          const fallbackCode = (rawTxt.match(/\\b\\d{4}\\b/g) || []).find((n) => !/^(202[0-9]|19[0-9]{2}|0\\d{3})$/.test(n)) || '';
           return { state: 'waiting_pin1', code: fallbackCode };
         }
         if (!cfg.allowFill) return { state: 'needs_login' };
 
         const rawDigits = String(cfg.phone).replace(/\\D/g, '');
         const short9 = rawDigits.length >= 9 ? rawDigits.slice(-9) : rawDigits;
+        const prefix2 = short9.slice(0, 2);
+        const rest7 = short9.length >= 9 ? short9.slice(2) : short9;
         const maxLen = Number(phoneInp.getAttribute('maxlength') || 0);
         const ph = String(phoneInp.placeholder || '');
         const siblingTxt = String(phoneInp.parentElement?.innerText || '');
-        const wants9Only = (maxLen > 0 && maxLen <= 12) || siblingTxt.includes('+994') || /^\\(?5[015]|\\(?7[07]/.test(ph);
-        const phoneVal = wants9Only ? short9 : ('+994' + short9);
 
         const setNativeVal = (el, val) => {
           el.focus();
@@ -1586,15 +1681,35 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           el.dispatchEvent(new Event('change', { bubbles: true }));
           el.dispatchEvent(new Event('blur', { bubbles: true }));
         };
+
+        let phoneVal;
+        if (prefixSel || maxLen === 7) {
+          if (prefixSel) {
+            const opt = [...prefixSel.options].find((o) => o.value === prefix2 || o.value === ('0' + prefix2) || o.textContent.trim() === ('0' + prefix2));
+            if (opt) {
+              prefixSel.value = opt.value;
+              prefixSel.dispatchEvent(new Event('input', { bubbles: true }));
+              prefixSel.dispatchEvent(new Event('change', { bubbles: true }));
+              prefixSel.dispatchEvent(new Event('blur', { bubbles: true }));
+            }
+          }
+          phoneVal = rest7;
+        } else {
+          const wants9Only = (maxLen > 0 && maxLen <= 12) || siblingTxt.includes('+994') || /^00[\\s-]*000/.test(ph) || /^\\(?5[015]|^\\(?7[07]/.test(ph);
+          phoneVal = wants9Only ? short9 : ('+994' + short9);
+        }
+
         setNativeVal(phoneInp, phoneVal);
         setNativeVal(uidInp, String(cfg.userId).trim());
         window.__pmAsanFilledKey = fillKey;
 
-        const submitBtn = [...document.querySelectorAll('button, input[type="submit"], [role="button"]')]
-          .filter((el) => vis(el) && !el.disabled)
-          .find((el) => el.type === 'submit' || /daxil ol|giriş|irəli|təsdiq|login|continue/i.test(String(el.innerText || el.value || '')));
+        const submitCands = [...document.querySelectorAll('#loginPageSignInButton, .submit-button, button, input[type="submit"], [role="button"], [class*="submit-btn"]')]
+          .filter((el) => vis(el) && !el.disabled && !el.classList.contains('gov-toggle-btn') && !el.classList.contains('tab-btn'));
+        const submitBtn = submitCands.find((el) => el.id === 'loginPageSignInButton' || el.classList.contains('submit-button'))
+          || submitCands.find((el) => /daxil\\s*ol|giriş|irəli|təsdiq|login|continue/.test(foldAz(el.innerText || el.value || '')))
+          || submitCands.find((el) => el.type === 'submit');
         if (submitBtn) {
-          submitBtn.click();
+          setTimeout(() => { try { submitBtn.click(); } catch (_) {} }, 120);
           return { state: 'submitted_asan' };
         }
       }
@@ -1602,15 +1717,21 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     })(${JSON.stringify({ phone: cred.phone, userId: cred.userId, portalKey, targetVoen, allowFill })})`;
   }
 
-  async function ensurePortalAuthenticated(win, comp, portalKey, targetUrl) {
+  async function ensurePortalAuthenticated(win, comp, portalKey, targetUrl, skipInitialNav = false) {
     await syncReport({ status: 'running', portal: portalKey, steps: { auth: 'Yoxlanılır...' }, logLine: `${comp.name}: ${portalKey.toUpperCase()} portalına keçilir...` });
-    const okLoad = await loadAndWait(win, targetUrl, 16000);
-    if (!okLoad) return { ok: false, aborted: true };
+    const curNow = win && !win.isDestroyed() ? (win.webContents.getURL() || '') : '';
+    if (skipInitialNav && (win.webContents.isLoading() || curNow === targetUrl)) {
+      await waitInFlightLoad(win, 9000);
+    } else {
+      const okLoad = await loadAndWait(win, targetUrl, 10000);
+      if (!okLoad) return { ok: false, aborted: true };
+    }
 
     const cred = { phone: comp.asanPhone || '', userId: comp.asanUserId || '' };
     const startedAt = Date.now();
     let lastPausedSeq = -1;
     let filledOnce = false;
+    let lastStepNote = '';
 
     while (Date.now() - startedAt < 180000 && !stopped) {
       const ctrl = await pullSyncControl();
@@ -1627,6 +1748,19 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       if (res?.state === 'authenticated') {
         await syncReport({ status: 'running', verificationCode: '', steps: { auth: '✓ Aktivdir' }, logLine: `${portalKey.toUpperCase()} sessiyası hazırdır.` });
         return { ok: true };
+      }
+
+      if (res?.state === 'switched_asan_tab' || res?.state === 'opened_other_methods' || res?.state === 'navigating_auth') {
+        if (lastStepNote !== res.state) {
+          lastStepNote = res.state;
+          await syncReport({ status: 'running', steps: { auth: 'ASAN formu açılır...' }, logLine: `${portalKey.toUpperCase()}: ASAN İmza giriş formuna keçilir...` });
+        }
+        if (!(await sleepInterruptible(850))) return { ok: false, aborted: true };
+        continue;
+      }
+
+      if (res?.state === 'auth_error') {
+        return { ok: false, error: res.error || 'ASAN İmza məlumatları qəbul edilmədi.' };
       }
 
       if (res?.state === 'submitted_asan') {
@@ -1663,7 +1797,6 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             filledOnce = false;
             break;
           }
-          // Also auto-resume if user already logged in inside shown window!
           let chk = null;
           try { chk = await win.webContents.executeJavaScript(buildProbeAndFillAsanScript(cred, portalKey, comp.voen, false)); } catch (_) {}
           if (chk?.state === 'authenticated') {
@@ -1674,7 +1807,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         }
       }
 
-      if (!(await sleepInterruptible(1300))) return { ok: false, aborted: true };
+      if (!(await sleepInterruptible(1000))) return { ok: false, aborted: true };
     }
     return { ok: false, error: `${portalKey.toUpperCase()} giriş vaxtı bitdi (PIN1 təsdiqlənmədi).` };
   }
@@ -1714,12 +1847,19 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         logLine: `Başladıldı: ${comp.name} (${comp.voen})`,
       });
 
-      const win = openPortal(PORTAL_URLS.vergi, { show: wantShow, partition: part, forceReload: false });
+      const vergiStartUrl = cmd.portalUrls?.vergi || PORTAL_URLS.vergi;
+      const emasDefaultUrl = cmd.portalUrls?.emas || 'https://eroom.e-social.gov.az/core.dashboard';
+      const isbStartUrl = cmd.portalUrls?.isb || PORTAL_URLS.isb;
+      const firstPortalUrl = portals.vergi ? vergiStartUrl : (portals.emas ? emasDefaultUrl : isbStartUrl);
+
+      const win = openPortal(firstPortalUrl, { show: wantShow, partition: part, forceReload: false });
       const compNotes = [];
+      let loadedInitial = false;
 
       // 1. VERGI
       if (portals.vergi) {
-        const authRes = await ensurePortalAuthenticated(win, comp, 'vergi', PORTAL_URLS.vergi);
+        const authRes = await ensurePortalAuthenticated(win, comp, 'vergi', vergiStartUrl, !loadedInitial);
+        loadedInitial = true;
         if (authRes.aborted) { await syncReport({ status: 'stopped' }); return; }
         if (authRes.ok) {
           await syncReport({ portal: 'vergi', steps: { vergi: 'Qaimələr oxunur...' }, logLine: 'Vergi qaimələri yoxlanılır...' });
@@ -1754,8 +1894,9 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         const emasFlow = activeFlows.find((f) => f.portal === 'emas');
         let emasSteps = {};
         try { emasSteps = JSON.parse(emasFlow?.steps_json || '{}'); } catch (_) {}
-        const emasUrl = emasSteps.url || PORTAL_URLS.emas;
-        const authRes = await ensurePortalAuthenticated(win, comp, 'emas', emasUrl);
+        const emasUrl = cmd.portalUrls?.emas || emasSteps.url || emasDefaultUrl;
+        const authRes = await ensurePortalAuthenticated(win, comp, 'emas', emasUrl, !loadedInitial);
+        loadedInitial = true;
         if (authRes.aborted) { await syncReport({ status: 'stopped' }); return; }
         if (authRes.ok) {
           await syncReport({ portal: 'emas', steps: { emas: 'Müqavilələr oxunur...' }, logLine: 'ƏMAS müqavilələri yoxlanılır...' });
@@ -1782,8 +1923,9 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         const isbFlows = activeFlows.filter((f) => f.portal === 'isb');
         let isbSteps = {};
         try { isbSteps = JSON.parse(isbFlows[0]?.steps_json || '{}'); } catch (_) {}
-        const isbUrl = isbSteps.url || PORTAL_URLS.isb;
-        const authRes = await ensurePortalAuthenticated(win, comp, 'isb', isbUrl);
+        const isbUrl = cmd.portalUrls?.isb || isbSteps.url || isbStartUrl;
+        const authRes = await ensurePortalAuthenticated(win, comp, 'isb', isbUrl, !loadedInitial);
+        loadedInitial = true;
         if (authRes.aborted) { await syncReport({ status: 'stopped' }); return; }
         if (authRes.ok) {
           let ran = 0;
@@ -1844,26 +1986,54 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     }
   }
 
+  const recentCommandIds = new Set();
+
+  function triggerCommand(cmd) {
+    if (!cmd || !cmd.action) return { ok: false, error: 'Etibarsız əmr.' };
+    if (cmd.commandId) {
+      if (recentCommandIds.has(cmd.commandId)) return { ok: true, deduped: true };
+      recentCommandIds.add(cmd.commandId);
+      if (recentCommandIds.size > 50) {
+        const first = recentCommandIds.values().next().value;
+        recentCommandIds.delete(first);
+      }
+    }
+    if (cmdBusy) {
+      return { ok: false, busy: true, error: 'Başqa əməliyyat hələ davam edir.' };
+    }
+    cmdBusy = true;
+    Promise.resolve()
+      .then(() => runCommand(cmd))
+      .catch(async (e) => {
+        const msg = `Portal xətası: ${e?.message || e}`;
+        await apiReq('POST', '/api/ext/error', { message: msg }).catch(() => {});
+        if (cmd.action === 'auto_sync_companies') {
+          await syncReport({ status: 'error', message: msg, logLine: msg });
+        }
+      })
+      .finally(() => {
+        cmdBusy = false;
+      });
+    return { ok: true, started: true };
+  }
+
   async function startBridgeLoop() {
     if (polling || stopped) return;
     polling = true;
     try {
       while (!stopped) {
-        const res = await apiReq('GET', '/api/ext/poll?wait=25000').catch(() => null);
-        if (stopped) break;
-        if (!res) {
-          await new Promise((r) => setTimeout(r, 1000));
-          continue;
-        }
-        if (res.ok && res.command && !cmdBusy) {
-          cmdBusy = true;
-          try {
-            await runCommand(res.command);
-          } catch (e) {
-            await apiReq('POST', '/api/ext/error', { message: `Portal xətası: ${e.message}` }).catch(() => {});
-          } finally {
-            cmdBusy = false;
+        try {
+          const res = await apiReq('GET', '/api/ext/poll?wait=25000&client=desktop').catch(() => null);
+          if (stopped) break;
+          if (!res) {
+            await new Promise((r) => setTimeout(r, 1000));
+            continue;
           }
+          if (res.ok && res.command) {
+            triggerCommand(res.command);
+          }
+        } catch (_) {
+          await new Promise((r) => setTimeout(r, 1000));
         }
       }
     } finally {
@@ -1913,6 +2083,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       visible: currentVisible && Boolean(portalWin && !portalWin.isDestroyed()),
       url: portalWin && !portalWin.isDestroyed() ? portalWin.webContents.getURL() : '',
     }));
+    ipcMain.handle('pm-portal:trigger-command', (_e, cmd) => triggerCommand(cmd));
   }
 
   function stop() {
@@ -1924,6 +2095,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
   return {
     registerHandlers,
     startBridgeLoop,
+    triggerCommand,
     openPortal,
     setVisible,
     clearSession,
