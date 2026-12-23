@@ -193,7 +193,14 @@ function resolveOrCreateCompany(rawCompanyId, activeTaxpayer) {
 }
 
 function normalizeExtractedRows(headers, rows, extraMeta = {}) {
-  return (rows || []).map((cells) => {
+  const seenKeys = new Map();
+  const edvPeriod = String(extraMeta.edvPeriod || '').trim();
+  const declType = String(extraMeta.declType || '').trim();
+  const declDate = String(extraMeta.declDate || '').trim();
+  const declNo = String(extraMeta.declNo || '').trim();
+  const docType = String(extraMeta.docType || '').trim();
+
+  return (rows || []).map((cells, rowIdx) => {
     const obj = {};
     (headers || []).forEach((h, i) => { obj[h || `Sütun_${i + 1}`] = cells[i] ?? ''; });
     const findVal = (rx) => {
@@ -205,30 +212,53 @@ function normalizeExtractedRows(headers, rows, extraMeta = {}) {
     };
     const empName = findVal(/tam ad|işçinin ad|^işçi$/i);
     const employer = findVal(/işəgötürən/i);
-    const cp = (empName && employer && empName !== employer)
-      ? `${empName} · ${employer}`
-      : (findVal(/ad|satıcı|alıcı|kontragent|işçi|şirkət/i) || employer);
+    const sellerVoen = findVal(/(mal\s*göndərən|satıc|təqdim\s*edən|qarşı\s*tərəf).*vöen|\bvöen\b/i);
+    const sellerName = findVal(/(mal\s*göndərən|satıc|təqdim\s*edən|qarşı\s*tərəf).*(ad|ad[iı])|kontragent|təchizatçı/i);
+    let cp = '';
+    if (empName && employer && empName !== employer) {
+      cp = `${empName} · ${employer}`;
+    } else if (sellerName) {
+      cp = sellerVoen && !sellerName.includes(sellerVoen) ? `${sellerVoen} / ${sellerName}` : sellerName;
+    } else {
+      cp = findVal(/ad|satıcı|alıcı|kontragent|işçi|şirkət/i) || sellerVoen || employer;
+    }
     const finVal = findVal(/^f[iİı]n$/i) || findVal(/\bf[iİı]n\b/i);
-    const docNo = findVal(/^(?!.*xitam).*(sənədin nömr|sənəd nömr|qaimə.*nömr|ə\/m|a\/m|müq\.?\s*n[oö]|müqavilə.*nömr|seriya.*nömr|serial|doc.?no|nömrəsi)/i)
+    const docNo = findVal(/^(?!.*xitam).*(qaimə.*seriy|qaimə.*nömr|elektron\s*qaimə|e-?qaimə|seriya.*nömr|sənədin nömr|sənəd nömr|ə\/m|a\/m|müq\.?\s*n[oö]|müqavilə.*nömr|serial|doc.?no|nömrəsi)/i)
       || findVal(/^(?!.*xitam)(?=.*(nömr|nomr|seriya)).*$/i)
       || findVal(/^(?!.*xitam).*(müqavilə|sənəd)/i)
       || finVal
       || String(cells[1] || cells[0] || '').trim();
     const rawExtId = findVal(/^(id|kod|guid)$/i);
-    const extId = rawExtId || (finVal && docNo && docNo !== finVal ? `${docNo}::${finVal}` : '');
-    const docDate = findVal(/^(?!.*(doğum|birth)).*(üzləşmə.*tarix|daxilolma tarix|bağlanma tarix|imza.*tarix|başlama.*tarix|tarix|date)/i)
+    let extId = rawExtId || (finVal && docNo && docNo !== finVal ? `${docNo}::${finVal}` : '');
+    if (docType === 'vergi_evezlesen' || edvPeriod) {
+      const basePart = rawExtId || docNo || `row_${rowIdx + 1}`;
+      const scope = edvPeriod || 'latest';
+      const baseKey = `edv_${scope}::${basePart}`;
+      const nSeen = (seenKeys.get(baseKey) || 0) + 1;
+      seenKeys.set(baseKey, nSeen);
+      extId = nSeen > 1 ? `${baseKey}#${nSeen}` : baseKey;
+    }
+    const docDate = findVal(/^(?!.*(doğum|birth)).*(üzləşmə.*tarix|qaimə.*tarix|təqdim.*tarix|daxilolma tarix|bağlanma tarix|imza.*tarix|başlama.*tarix|tarix|date)/i)
+      || declDate
       || String(extraMeta.syncDate || '').trim()
       || findVal(/tarix|date/i);
     const statusVal = findVal(/sığorta.*status|sığorta.*vəziyyət|status|vəziyyət/i)
       || Object.values(obj).map((v) => String(v ?? '').trim()).find((v) => /^(sığortasız|sigortasiz|sığortalı|sigortali|sığortalanmayıb|sığortalanıb)$/i.test(v))
-      || findVal(/sığorta/i);
+      || findVal(/sığorta/i)
+      || (docType === 'vergi_evezlesen' ? declType : '');
+    const enrichedRaw = { ...obj };
+    if (extraMeta.syncDate && !enrichedRaw['Son üzləşmə vaxtı']) enrichedRaw['Son üzləşmə vaxtı'] = extraMeta.syncDate;
+    if (edvPeriod && !enrichedRaw['ƏDV dövrü']) enrichedRaw['ƏDV dövrü'] = edvPeriod;
+    if (declType && !enrichedRaw['Bəyannamə növü']) enrichedRaw['Bəyannamə növü'] = declType;
+    if (declDate && !enrichedRaw['Bəyannamə tarixi']) enrichedRaw['Bəyannamə tarixi'] = declDate;
+    if (declNo && !enrichedRaw['Bəyannamə №']) enrichedRaw['Bəyannamə №'] = declNo;
     return {
       external_id: extId,
       doc_no: docNo,
       doc_date: docDate,
       counterparty: cp,
       status: statusVal,
-      raw: extraMeta.syncDate && !obj['Son üzləşmə vaxtı'] ? { ...obj, 'Son üzləşmə vaxtı': extraMeta.syncDate } : obj,
+      raw: enrichedRaw,
     };
   });
 }
@@ -536,6 +566,8 @@ const server = http.createServer(async (req, res) => {
       const targets = rawIds.map((cid) => db.getCompanyRow(Number(cid))).filter(Boolean);
       if (!targets.length) throw new Error('Yeniləmək üçün şirkət bazası tapılmadı.');
       const showWindow = Boolean(b.showWindow);
+      const syncPeriod = b.syncPeriod && typeof b.syncPeriod === 'object' ? b.syncPeriod : null;
+      const periodNote = syncPeriod?.azLabel ? ` · Dövr: ${syncPeriod.azLabel}` : '';
       extState.abortRequested = false;
       extState.lastError = null;
       extState.syncGeneration = (extState.syncGeneration || 0) + 1;
@@ -546,12 +578,13 @@ const server = http.createServer(async (req, res) => {
         voen: targets[0].voen,
         portal: '',
         verificationCode: '',
-        message: `Başladılır (${targets.length} baza)...`,
+        periodLabel: syncPeriod?.azLabel || '',
+        message: `Başladılır (${targets.length} baza${periodNote})...`,
         steps: { auth: '—', vergi: '—', emas: '—', isb: '—', gomruk: '—' },
         windowVisible: showWindow,
         desiredVisible: showWindow,
         resumeSeq: extState.bgSync.resumeSeq || 0,
-        logs: [`[${new Date().toTimeString().slice(0, 8)}] Növbəyə alındı: ${targets.map((c) => c.name).join(', ')}`],
+        logs: [`[${new Date().toTimeString().slice(0, 8)}] Növbəyə alındı: ${targets.map((c) => c.name).join(', ')}${periodNote}`],
         updatedAt: new Date().toISOString(),
       };
       const command = {
@@ -559,6 +592,9 @@ const server = http.createServer(async (req, res) => {
         companyIds: targets.map((c) => c.id),
         showWindow,
         freshLogin: Boolean(b.freshLogin),
+        syncPeriod,
+        dateFrom: b.dateFrom || syncPeriod?.dateFrom || null,
+        dateTo: b.dateTo || syncPeriod?.dateTo || null,
         syncGen: extState.syncGeneration,
         commandId: `sync_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       };
@@ -711,8 +747,18 @@ const server = http.createServer(async (req, res) => {
         const preDaily = db.ensureDailyBackup(companyId);
         if (preDaily) rpa.log(`Gündəlik avtomatik backup (yükləmədən əvvəl): ${preDaily.fileName}`);
         const syncId = db.createSyncRun(companyId, b.portal || 'vergi', 'Portal cədvəlindən yazılır');
-        const normalized = normalizeExtractedRows(b.headers, b.rows, { syncDate: b.meta?.syncDate || '' });
+        const normalized = normalizeExtractedRows(b.headers, b.rows, {
+          syncDate: b.meta?.syncDate || '',
+          edvPeriod: b.meta?.edvPeriod || '',
+          declType: b.meta?.declType || '',
+          declDate: b.meta?.declDate || '',
+          declNo: b.meta?.declNo || '',
+          docType: b.docType || 'custom_table',
+        });
         dbStats = db.upsertDocuments(companyId, b.portal || 'vergi', b.docType || 'custom_table', normalized, syncId);
+        if (b.docType === 'vergi_evezlesen' && b.meta?.replaceEdvPeriod && b.meta?.edvPeriod) {
+          dbStats.removed_count = db.reconcileEdvPeriodDocuments(companyId, b.meta.edvPeriod, dbStats.keep_keys);
+        }
         const backup = db.createBackup(null, companyId);
         db.updateSyncRun(syncId, {
           status: 'completed',
@@ -728,7 +774,7 @@ const server = http.createServer(async (req, res) => {
         rpa.log(`Oxutma tamamlandı (${pagesRead} səhifə): ${(b.rows || []).length} sətir oxundu.`);
       }
       extState.lastError = null;
-      extState.lastExtract = { headers: b.headers || [], rows: b.rows || [], pagesRead, companyId, companyName: company?.name || '', dbStats };
+      extState.lastExtract = { headers: b.headers || [], rows: b.rows || [], pagesRead, companyId, companyName: company?.name || '', meta: b.meta || null, docType: b.docType || '', dbStats };
       extState.seq++;
       return sendJson(res, 200, { ok: true, data: extState.lastExtract });
     }
@@ -753,6 +799,7 @@ const server = http.createServer(async (req, res) => {
           return 'isb_isciler';
         }
         if (portal === 'isb' && /hesab[\s-]*faktura|faktura/.test(hdrTxt)) return 'isb_faktura';
+        if (portal === 'vergi' && /əvəzləş|qaimə.*seriy|mal\s*göndərən.*vöen/.test(hdrTxt)) return 'vergi_evezlesen';
         return '';
       };
       extState.lastInspect = {
@@ -763,8 +810,9 @@ const server = http.createServer(async (req, res) => {
         tables,
         recentJson: rpa.recentJson.map(({ data, ...meta }) => meta),
       };
+      const edvPrev = b.edvPreview && typeof b.edvPreview === 'object' ? b.edvPreview : null;
       extState.lastAnalysis = {
-        mode: 'portal_dom',
+        mode: edvPrev ? 'edv_evezlesme' : 'portal_dom',
         detectedPortal: portal,
         url: b.url || '',
         title: b.title || '',
@@ -773,6 +821,12 @@ const server = http.createServer(async (req, res) => {
         companyVoen: voen,
         taxpayerAutoDetected: Boolean(hasTaxpayer),
         dbTotal: portalCount,
+        ...(edvPrev ? {
+          edvPeriod: edvPrev.periodLabel || '',
+          declType: edvPrev.declTypeLabel || '',
+          declDate: edvPrev.submitDateStr || '',
+          declNo: edvPrev.docNo || '',
+        } : {}),
         tablesCount: tables.length,
         tables: tables.map((t) => ({
           selector: t.selector,
@@ -786,7 +840,9 @@ const server = http.createServer(async (req, res) => {
       extState.lastError = null;
       extState.lastExtract = null;
       extState.seq++;
-      rpa.log(`Portal tanındı (${portal.toUpperCase()}): ${company?.name || 'şirkət seçilməyib'}, ${tables.length} cədvəl tapıldı.`);
+      rpa.log(edvPrev
+        ? `Vergi ƏDV Əvəzləşmə tapıldı: ${edvPrev.periodLabel || 'Sonuncu'} · ${edvPrev.declTypeLabel || ''}`
+        : `Portal tanındı (${portal.toUpperCase()}): ${company?.name || 'şirkət seçilməyib'}, ${tables.length} cədvəl tapıldı.`);
       return sendJson(res, 200, { ok: true, summary: extState.lastAnalysis });
     }
     if (req.method === 'POST' && p === '/api/ext/error') {

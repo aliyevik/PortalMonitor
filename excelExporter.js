@@ -1044,6 +1044,96 @@ function buildIsbIscilerWorkbook(wb, parsedDocs) {
   ws.getColumn(1).width = 6;
 }
 
+function buildVergiEvezlesenWorkbook(wb, parsedDocs) {
+  const ws = wb.addWorksheet('ƏDV Əvəzləşmə (Əlavə 1)', {
+    pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
+  });
+  const SKIP = new Set(['source', '_raw', 'fullInvoice', 'fullEmas']);
+  const portalCols = [];
+  const seenCols = new Set();
+  for (const { pld } of parsedDocs) {
+    if (!pld || typeof pld !== 'object') continue;
+    for (const k of Object.keys(pld)) {
+      if (SKIP.has(k) || /^#?$/i.test(String(k).trim()) || /^row_?index$/i.test(k)) continue;
+      if (!seenCols.has(k)) {
+        seenCols.add(k);
+        portalCols.push(k);
+      }
+    }
+  }
+  const headers = ['№', ...portalCols];
+  const hdr = ws.getRow(1);
+  headers.forEach((h, i) => { hdr.getCell(i + 1).value = h; });
+  styleHeaderRow(hdr);
+
+  const numericColIdxs = portalCols
+    .map((k, i) => ({ k: k.replace(/İ/g, 'i').replace(/I/g, 'ı').toLowerCase(), i }))
+    .filter(({ k }) => /(məbləğ|ədv|əvəzləş.*məbl|yekun|cəm|bazası|dəyər|aksiz|yol\s*verg)/.test(k) && !/(vöen|voen|tarix|dövr|nömr|seriy|qaimə|status|ad|kodu|növ)/.test(k))
+    .map(({ i }) => i);
+  const numericSet = new Set(numericColIdxs);
+
+  let rIdx = 2;
+  parsedDocs.forEach(({ pld }, idx) => {
+    const row = ws.getRow(rIdx);
+    const vals = [
+      idx + 1,
+      ...portalCols.map((k, colI) => {
+        const rawVal = pld?.[k];
+        if (rawVal == null || rawVal === '') return '';
+        if (numericSet.has(colI)) {
+          const s = String(rawVal).replace(/[^\d.,\-]/g, '').replace(',', '.');
+          const n = Number(s);
+          if (s && Number.isFinite(n)) return Math.round(n * 100) / 100;
+        }
+        return String(rawVal).trim();
+      }),
+    ];
+    vals.forEach((v, ci) => {
+      const c = row.getCell(ci + 1);
+      c.value = v;
+      c.font = { name: 'Calibri', size: 10, color: { argb: 'FF0F172A' } };
+      c.border = THIN_BORDER;
+      if (idx % 2 === 1) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF6F9FD' } };
+      if (typeof v === 'number' && ci > 0) {
+        c.numFmt = '#,##0.00';
+        c.alignment = { vertical: 'middle', horizontal: 'right' };
+      } else {
+        c.alignment = { vertical: 'middle', horizontal: ci === 0 ? 'center' : 'left' };
+      }
+    });
+    row.height = 20;
+    rIdx++;
+  });
+
+  if (parsedDocs.length > 0 && numericColIdxs.length > 0) {
+    const lastRow = rIdx - 1;
+    const totRow = ws.getRow(rIdx);
+    totRow.getCell(2).value = `CƏMİ (${parsedDocs.length} qaimə)`;
+    for (const ni of numericColIdxs) {
+      const sCol = ni + 2;
+      const colL = colLetter(sCol);
+      const sc = totRow.getCell(sCol);
+      sc.value = { formula: `SUM(${colL}2:${colL}${lastRow})` };
+      sc.numFmt = '#,##0.00';
+      sc.alignment = { vertical: 'middle', horizontal: 'right' };
+    }
+    for (let ci = 1; ci <= headers.length; ci++) {
+      const c = totRow.getCell(ci);
+      c.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FF0F243E' } };
+      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2ECF8' } };
+      c.border = TOTAL_BORDER;
+    }
+    totRow.height = 24;
+  }
+
+  if (parsedDocs.length > 0) {
+    ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: parsedDocs.length + 1, column: headers.length } };
+  }
+  ws.views = [{ state: 'frozen', ySplit: 1 }];
+  autoFitColumns(ws, 9, 44, 1);
+  ws.getColumn(1).width = 6;
+}
+
 async function generateExcelBuffer({ docs = [], isbRefDocs = [], portal = null, singleDoc = false }) {
   const wb = new ExcelJS.Workbook();
   wb.creator = 'PortalMonitor';
@@ -1058,12 +1148,15 @@ async function generateExcelBuffer({ docs = [], isbRefDocs = [], portal = null, 
   const isbIndex = buildIsbIndexForExcel([...docs.filter((d) => d.portal === 'isb'), ...(isbRefDocs || [])]);
   const isEmasExport = portal === 'emas' || (parsedDocs.length > 0 && parsedDocs.every(({ doc }) => doc.portal === 'emas'));
   const isIsbIscilerExport = parsedDocs.length > 0 && parsedDocs.every(({ doc }) => doc.portal === 'isb' && doc.doc_type === 'isb_isciler');
+  const isVergiEvezlesenExport = parsedDocs.length > 0 && parsedDocs.every(({ doc }) => doc.portal === 'vergi' && doc.doc_type === 'vergi_evezlesen');
   const hasFullInvoices = parsedDocs.some(({ pld }) => Boolean(pld.fullInvoice || (Array.isArray(pld.items) && pld.items.length)));
 
   if (singleDoc && parsedDocs.length === 1 && hasFullInvoices) {
     buildSingleInvoiceSheet(wb, parsedDocs[0].doc, parsedDocs[0].pld);
   } else if (isIsbIscilerExport) {
     buildIsbIscilerWorkbook(wb, parsedDocs);
+  } else if (isVergiEvezlesenExport) {
+    buildVergiEvezlesenWorkbook(wb, parsedDocs);
   } else if (isEmasExport) {
     buildEmasWorkbook(wb, parsedDocs, isbIndex);
   } else if (hasFullInvoices) {

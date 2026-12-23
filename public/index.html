@@ -118,6 +118,11 @@
             </div>
 
             <div class="hub-dash-actions">
+              <div class="period-picker-pill" title="Yeniləmə zamanı gətiriləcək hesabat dövrü (ƏDV Əvəzləşmə və Qaimələr)">
+                <span>📅 Dövr:</span>
+                <select id="syncPeriodYear" aria-label="Hesabat ili"></select>
+                <select id="syncPeriodMonth" aria-label="Hesabat ayı"></select>
+              </div>
               <label class="bg-mode-pill" title="Yeniləmə zamanı portal pəncərəsi gizli işləsin">
                 <input id="chkBgSyncMode" type="checkbox" checked />
                 <span>🔇 Alt fonda gizli</span>
@@ -511,12 +516,21 @@
               </div>
             </div>
             <div id="invDirField" class="field vergi-inv-field">
-              <label for="invDirSelect">İstiqamət</label>
+              <label for="invDirSelect">İstiqamət / Bölmə</label>
               <select id="invDirSelect">
                 <option value="both">Hər ikisi (Gələnlər + Göndərilənlər)</option>
+                <option value="both_and_edv">Qaimələr + ƏDV Əvəzləşmə (Əlavə 1 Excel)</option>
+                <option value="vergi_evezlesen">ƏDV Əvəzləşmə (Bəyannamə Əlavə 1 Excel)</option>
                 <option value="gelen_qaime">Yalnız Gələnlər (Alış)</option>
                 <option value="geden_qaime">Yalnız Göndərilənlər (Satış)</option>
               </select>
+            </div>
+            <div id="pilotPeriodField" class="field vergi-inv-field">
+              <label for="pilotPeriodYear">Hesabat dövrü (ƏDV / Qaimə)</label>
+              <div class="row" style="gap:6px; align-items:center;">
+                <select id="pilotPeriodYear" aria-label="Oxuma ili"></select>
+                <select id="pilotPeriodMonth" aria-label="Oxuma ayı"></select>
+              </div>
             </div>
             <div id="invDateFromField" class="field vergi-inv-field">
               <label id="lblInvDateFrom" for="invDateFrom">Başlanğıc tarix (boş = 01.01.2026)</label>

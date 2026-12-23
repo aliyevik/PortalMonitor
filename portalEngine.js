@@ -47,19 +47,25 @@ const PAGE_OVERLAY_JS = `
       const res = e.data.res;
       if (res?.ok && res.summary) {
         const s = res.summary;
-        st.textContent = s.toFetchCount > 0
-          ? 'Bazada ' + s.unchangedCount + ' var · Yeni: ' + s.newCount + (s.changedCount ? ' (+' + s.changedCount + ' yenilənən)' : '')
-          : '✓ Baza aktualdır (' + s.unchangedCount + ' qaimə)';
+        if (s.mode === 'edv_evezlesme') {
+          st.textContent = s.bannerText || ('✓ ƏDV Əvəzləşmə hazırdır (' + (s.edvPeriod || 'Sonuncu') + ')');
+        } else {
+          st.textContent = s.toFetchCount > 0
+            ? 'Bazada ' + s.unchangedCount + ' var · Yeni: ' + s.newCount + (s.changedCount ? ' (+' + s.changedCount + ' yenilənən)' : '')
+            : '✓ Baza aktualdır (' + s.unchangedCount + ' qaimə)';
+        }
       } else {
         st.textContent = '⚠ ' + (res?.error || 'Xəta');
       }
     }
     if (e.data.__pmType === 'QUICK_FETCH_RES') {
       const res = e.data.res;
-      if (res?.upToDate) {
+      if (res?.upToDate && res?.mode !== 'edv_evezlesme') {
         st.textContent = '✓ Baza aktualdır (' + (res.summary?.unchangedCount || 0) + ' qaimə)';
       } else if (res?.ok && res.dbStats) {
-        st.textContent = '✓ ' + res.dbStats.new_count + ' yeni, ' + res.dbStats.updated_count + ' yenilənən yazıldı';
+        st.textContent = '✓ ' + res.dbStats.new_count + ' yeni, ' + res.dbStats.updated_count + ' yenilənən yazıldı' + (res.edvPeriod ? ' (' + res.edvPeriod + ')' : '');
+      } else if (res?.ok && res.empty) {
+        st.textContent = '✓ Əlavə 1 boşdur (0 sətir)';
       } else {
         st.textContent = '⚠ ' + (res?.error || 'Xəta');
       }
@@ -870,6 +876,7 @@ function buildPickerCode(mode) {
 
 function createPortalEngine({ port, iconPath, getMainWindow }) {
   let portalWin = null;
+  const childWins = new Set();
   let activePortalIntent = 'vergi';
   let currentPartition = PARTITION;
   let currentVisible = true;
@@ -878,6 +885,237 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
   let pollAbort = null;
   let stopped = false;
   const failedCompanySet = new Set();
+
+  const AZ_MONTHS = ['', 'Yanvar', 'Fevral', 'Mart', 'Aprel', 'May', 'İyun', 'İyul', 'Avqust', 'Sentyabr', 'Oktyabr', 'Noyabr', 'Dekabr'];
+  const AZ_MONTH_PATTERNS = [
+    null, /yanvar|jan/, /fevral|feb/, /mart|mar/, /aprel|apr/, /may/, /iyun|jun/,
+    /iyul|jul/, /avqust|aug/, /sentyabr|sep/, /oktyabr|oct/, /noyabr|nov/, /dekabr|dec/,
+  ];
+
+  function parsePeriodChoice(opts = {}) {
+    const sp = opts.syncPeriod && typeof opts.syncPeriod === 'object' ? opts.syncPeriod : null;
+    let year = Number(sp?.year || opts.periodYear || 0);
+    let month = Number(sp?.month || opts.periodMonth || 0);
+    const rawFrom = opts.dateFrom ? String(opts.dateFrom).slice(0, 10) : '';
+    const rawTo = opts.dateTo ? String(opts.dateTo).slice(0, 10) : '';
+    if (!year && rawFrom && /^\d{4}-\d{2}-\d{2}$/.test(rawFrom)) {
+      const mFrom = rawFrom.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      const mTo = rawTo.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      if (mFrom && mTo && mFrom[1] === mTo[1] && mFrom[2] === mTo[2]) {
+        year = Number(mFrom[1]);
+        month = Number(mFrom[2]);
+      } else if (mFrom && mTo && mFrom[1] === mTo[1] && mFrom[2] === '01' && mFrom[3] === '01' && mTo[2] === '12' && mTo[3] === '31') {
+        year = Number(mFrom[1]);
+        month = 0;
+      }
+    }
+    if (year < 2000 || year > 2100) year = 0;
+    if (month < 1 || month > 12) month = 0;
+    const mm = month ? String(month).padStart(2, '0') : '';
+    const lastDay = (year && month) ? new Date(year, month, 0).getDate() : 31;
+    const dateFrom = rawFrom || (year ? (month ? `${year}-${mm}-01` : `${year}-01-01`) : '');
+    const dateTo = rawTo || (year ? (month ? `${year}-${mm}-${String(lastDay).padStart(2, '0')}` : `${year}-12-31`) : '');
+    const azLabel = year ? (month ? `${mm}.${year}` : `${year}`) : '';
+    const azTextLabel = year ? (month ? `${AZ_MONTHS[month]} ${year}` : `${year}`) : 'Avtomatik (Sonuncu)';
+    return {
+      year,
+      month,
+      mm,
+      isoYm: year ? (month ? `${year}-${mm}` : `${year}`) : '',
+      mmYyyy: (year && month) ? `${mm}.${year}` : '',
+      azLabel,
+      azTextLabel,
+      dateFrom,
+      dateTo,
+      isAutoLatest: !year,
+    };
+  }
+
+  function closeChildPopups() {
+    for (const cw of [...childWins]) {
+      try { if (cw && !cw.isDestroyed()) cw.close(); } catch (_) {}
+    }
+    childWins.clear();
+  }
+
+  function getAllLiveFrames(win) {
+    const out = [];
+    const wins = [win, ...childWins].filter((w) => w && !w.isDestroyed());
+    for (const w of wins) {
+      try {
+        const frames = w.webContents.mainFrame.framesInSubtree;
+        for (let fi = 0; fi < frames.length; fi++) {
+          out.push({ win: w, frame: frames[fi], frameIndex: fi, isChildWin: w !== win });
+        }
+      } catch (_) {}
+    }
+    return out;
+  }
+
+  async function hwClickPoint(targetWin, pt, expectedGen = localSyncGen) {
+    if (!targetWin || targetWin.isDestroyed() || !pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return false;
+    try {
+      targetWin.webContents.focus();
+      targetWin.webContents.sendInputEvent({ type: 'mouseMove', x: pt.x, y: pt.y });
+      targetWin.webContents.sendInputEvent({ type: 'mouseDown', x: pt.x, y: pt.y, button: 'left', clickCount: 1 });
+      await sleepInterruptible(45, expectedGen);
+      if (targetWin && !targetWin.isDestroyed()) {
+        targetWin.webContents.sendInputEvent({ type: 'mouseUp', x: pt.x, y: pt.y, button: 'left', clickCount: 1 });
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function parseDownloadedExcelFile(filePath, mode = 'isb_isciler') {
+    const buf = fs.readFileSync(filePath);
+    if (!buf || !buf.length) return { headers: [], rows: [] };
+    if (buf[0] === 0xD0 && buf[1] === 0xCF && buf[2] === 0x11 && buf[3] === 0xE0) {
+      return { headers: [], rows: [], binaryXls: true };
+    }
+    let grid = [];
+    const fmtCell = (v) => {
+      if (v == null) return '';
+      if (v instanceof Date) {
+        const d = String(v.getDate()).padStart(2, '0');
+        const m = String(v.getMonth() + 1).padStart(2, '0');
+        const y = v.getFullYear();
+        return `${d}.${m}.${y}`;
+      }
+      if (typeof v === 'object') {
+        if (Array.isArray(v.richText)) return v.richText.map((x) => x.text || '').join('').trim();
+        if (v.result !== undefined) return fmtCell(v.result);
+        if (v.text !== undefined) return String(v.text).trim();
+      }
+      return String(v).replace(/\s+/g, ' ').trim();
+    };
+    const decHtml = (s) => String(s || '')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    if (buf[0] === 0x50 && buf[1] === 0x4B) {
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.readFile(filePath);
+      const ws = wb.worksheets.find((s) => s.actualRowCount > 0) || wb.worksheets[0];
+      if (ws) {
+        const maxC = Math.max(ws.columnCount || 0, 1);
+        ws.eachRow({ includeEmpty: false }, (row) => {
+          const arr = [];
+          const rowCols = Math.max(maxC, row.cellCount || 0);
+          for (let ci = 1; ci <= rowCols; ci++) {
+            arr.push(fmtCell(row.getCell(ci).value));
+          }
+          if (arr.some((x) => x !== '')) grid.push(arr);
+        });
+      }
+    } else {
+      const headTxt = buf.slice(0, 4096).toString('utf8');
+      if (/<table\b|<tr\b/i.test(headTxt)) {
+        const full = buf.toString('utf8');
+        const trMatches = full.match(/<tr\b[\s\S]*?<\/tr>/gi) || [];
+        for (const tr of trMatches) {
+          const cells = tr.match(/<t[hd]\b[\s\S]*?<\/t[hd]>/gi) || [];
+          const arr = cells.map((c) => decHtml(c));
+          if (arr.some((x) => x !== '')) grid.push(arr);
+        }
+      } else if (/<\?xml[\s\S]{0,400}<Workbook|<Row\b/i.test(headTxt)) {
+        const full = buf.toString('utf8');
+        const rowMatches = full.match(/<(?:\w+:)?Row\b[\s\S]*?<\/(?:\w+:)?Row>/gi) || [];
+        for (const rXml of rowMatches) {
+          const cells = rXml.match(/<(?:\w+:)?Cell\b[\s\S]*?<\/(?:\w+:)?Cell>/gi) || [];
+          const arr = cells.map((cXml) => decHtml(cXml));
+          if (arr.some((x) => x !== '')) grid.push(arr);
+        }
+      } else {
+        const lines = buf.toString('utf8').replace(/^\uFEFF/, '').split(/\r?\n/).filter((l) => l.trim());
+        const sep = lines[0]?.includes(';') ? ';' : (lines[0]?.includes('\t') ? '\t' : ',');
+        grid = lines.map((l) => l.split(sep).map((c) => c.replace(/^"|"$/g, '').trim()));
+      }
+    }
+    if (!grid.length) return { headers: [], rows: [] };
+
+    const hdrRx = mode === 'vergi_evezlesen'
+      ? /seriya|qaimə|e-?qaimə|vöen|voen|mal\s*göndər|satıc|ədv|edv|əvəzləş|məbləğ|yekun|tarix|sıra|nömr/
+      : /f[iı]n|tam\s*ad|müq\.?\s*n[oö]|sığorta|əmək\s*haqq|status|vəzifə/;
+
+    let hdrIdx = 0;
+    for (let i = 0; i < Math.min(12, grid.length); i++) {
+      const rowTxt = grid[i].join(' ').replace(/İ/g, 'i').toLowerCase().replace(/\u0307/g, '');
+      const nonEmpty = grid[i].filter((x) => x !== '').length;
+      if (nonEmpty >= 3 && hdrRx.test(rowTxt)) {
+        hdrIdx = i;
+        break;
+      }
+    }
+    const rawHdr = grid[hdrIdx] || [];
+    const keepCols = [];
+    for (let c = 0; c < rawHdr.length; c++) {
+      const hasColData = Boolean(rawHdr[c]) || grid.slice(hdrIdx + 1).some((r) => Boolean(r[c]));
+      if (hasColData) keepCols.push(c);
+    }
+    const headers = keepCols.map((c, idx) => rawHdr[c] || `Sütun_${idx + 1}`);
+    const rows = grid
+      .slice(hdrIdx + 1)
+      .map((r) => keepCols.map((c) => r[c] ?? ''))
+      .filter((r) => r.filter((x) => x !== '').length >= 2)
+      .filter((r) => {
+        const firstTwo = [r[0], r[1], r[2]].map((x) => String(x || '').replace(/İ/g, 'i').toLowerCase().replace(/\u0307/g, '').trim());
+        if (firstTwo.some((t) => /^(cəmi|yekun|ümumi\s*cəm|total|итого)\b/.test(t))) return false;
+        return true;
+      });
+    return { headers, rows };
+  }
+
+  async function downloadPortalExcel(win, tgtWin, tgtFrame, info, myGen, prefix = 'export') {
+    let dlTempPath = '';
+    let gotWillDownload = false;
+    try {
+      const dlPromise = new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          try { win.webContents.session.removeListener('will-download', onDl); } catch (_) {}
+          resolve(null);
+        }, 20000);
+        const onDl = (_ev, item) => {
+          gotWillDownload = true;
+          const fname = String(item.getFilename() || `${prefix}.xlsx`).replace(/[^\w.\-]/g, '_');
+          dlTempPath = path.join(os.tmpdir(), `pm_${prefix}_${Date.now()}_${fname}`);
+          try { item.setSavePath(dlTempPath); } catch (_) {}
+          item.once('done', (_e2, state) => {
+            clearTimeout(timer);
+            resolve(state === 'completed' ? dlTempPath : null);
+          });
+        };
+        win.webContents.session.once('will-download', onDl);
+      });
+
+      const attrSel = info?.attrSel || '[data-pm-excel-dl="1"]';
+      const attrName = attrSel.replace(/^\[|\]$/g, '').split('=')[0];
+      await tgtFrame.executeJavaScript(`(() => {
+        const el = document.querySelector(${JSON.stringify(attrSel)});
+        if (el) {
+          el.removeAttribute(${JSON.stringify(attrName)});
+          el.scrollIntoView({ block: 'center', inline: 'center' });
+          el.click();
+        }
+      })()`).catch(() => {});
+
+      await sleepInterruptible(1600, myGen);
+      if (!gotWillDownload && info?.point && tgtWin && !tgtWin.isDestroyed()) {
+        await hwClickPoint(tgtWin, info.point, myGen);
+      }
+
+      const completedPath = await dlPromise;
+      return { completedPath, dlTempPath, gotWillDownload };
+    } catch (e) {
+      return { completedPath: null, dlTempPath, gotWillDownload, error: e?.message || String(e) };
+    }
+  }
 
   const baseUrl = `http://127.0.0.1:${port}`;
 
@@ -1021,6 +1259,19 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       return { action: 'deny' };
     });
 
+    portalWin.webContents.on('did-create-window', (cw) => {
+      childWins.add(cw);
+      cw.on('closed', () => childWins.delete(cw));
+      cw.webContents.on('did-finish-load', async () => {
+        if (!cw || cw.isDestroyed()) return;
+        try {
+          for (const f of cw.webContents.mainFrame.framesInSubtree) {
+            await f.executeJavaScript(HOOK_JS).catch(() => {});
+          }
+        } catch (_) {}
+      });
+    });
+
     portalWin.webContents.on('did-finish-load', async () => {
       if (!portalWin || portalWin.isDestroyed()) return;
       try {
@@ -1037,6 +1288,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     });
 
     portalWin.on('closed', () => {
+      closeChildPopups();
       portalWin = null;
     });
 
@@ -1183,11 +1435,16 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       return { ok: true, summary: s };
     }
 
+    if (cmd.docType === 'vergi_evezlesen') {
+      return runVergiEdvEvezlesme(win, { id: cmd.companyId || null }, { ...cmd, previewOnly: !autoExecute }, localSyncGen);
+    }
+
     await setOverlayStatus('Portal analiz edilir...');
+    const pChoice = parsePeriodChoice(cmd);
     const lst = await win.webContents.executeJavaScript(buildListInvoicesCode({
-      docType: cmd.docType || 'both',
-      dateFrom: cmd.dateFrom || null,
-      dateTo: cmd.dateTo || null,
+      docType: (cmd.docType === 'both_and_edv') ? 'both' : (cmd.docType || 'both'),
+      dateFrom: cmd.dateFrom || pChoice.dateFrom || null,
+      dateTo: cmd.dateTo || pChoice.dateTo || null,
       singleIfOpen: Boolean(cmd.singleIfOpen),
     }));
     if (!lst?.ok) {
@@ -1200,7 +1457,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     const analyzed = await apiReq('POST', '/api/ext/analyze-invoices', {
       companyId: cmd.companyId || null,
       activeTaxpayer: lst.activeTaxpayer || null,
-      docType: cmd.docType || 'both',
+      docType: (cmd.docType === 'both_and_edv') ? 'both' : (cmd.docType || 'both'),
       dateFrom: lst.dateFrom || null,
       dateTo: lst.dateTo || null,
       hasExplicitDates: Boolean(lst.hasExplicitDates),
@@ -1216,25 +1473,33 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
 
     if (autoExecute) {
       const targets = cmd.forceAll ? (lst.targets || []) : (analyzed.incrementalTargets || []);
-      if (!targets.length) return { ok: true, upToDate: true, summary: s };
-      const res = await fetchAndSaveBatches(win, {
-        companyId: s.companyId || cmd.companyId || null,
-        activeTaxpayer: lst.activeTaxpayer || null,
-        docType: cmd.docType || 'both',
-        dateFrom: lst.dateFrom || null,
-        dateTo: lst.dateTo || null,
-        strictDateFilter: Boolean(lst.hasExplicitDates),
-        targets,
-        counts: lst.counts || {},
-        skippedUnchanged: cmd.forceAll ? 0 : (s.unchangedCount || 0),
-        excludedSummary: {
-          deletedCount: s.deletedCount || 0,
-          canceledCount: s.canceledCount || 0,
-          excludedTotal: s.excludedTotal || 0,
-          excludedByDir: s.excludedByDir || {},
-        },
-      });
-      return { ok: true, summary: s, dbStats: res?.dbStats || null };
+      let invResult = { ok: true, upToDate: true, summary: s };
+      if (targets.length) {
+        const res = await fetchAndSaveBatches(win, {
+          companyId: s.companyId || cmd.companyId || null,
+          activeTaxpayer: lst.activeTaxpayer || null,
+          docType: (cmd.docType === 'both_and_edv') ? 'both' : (cmd.docType || 'both'),
+          dateFrom: lst.dateFrom || null,
+          dateTo: lst.dateTo || null,
+          strictDateFilter: Boolean(lst.hasExplicitDates),
+          targets,
+          counts: lst.counts || {},
+          skippedUnchanged: cmd.forceAll ? 0 : (s.unchangedCount || 0),
+          excludedSummary: {
+            deletedCount: s.deletedCount || 0,
+            canceledCount: s.canceledCount || 0,
+            excludedTotal: s.excludedTotal || 0,
+            excludedByDir: s.excludedByDir || {},
+          },
+        });
+        invResult = { ok: true, summary: s, dbStats: res?.dbStats || null };
+      }
+      if (cmd.docType === 'both_and_edv') {
+        const edvRes = await runVergiEdvEvezlesme(win, { id: s.companyId || cmd.companyId || null }, cmd, localSyncGen)
+          .catch((e) => ({ ok: false, error: e.message }));
+        return { ...invResult, edvResult: edvRes };
+      }
+      return invResult;
     }
     return { ok: true, summary: s };
   }
@@ -1687,6 +1952,805 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       win.webContents.once('did-stop-loading', () => setTimeout(done, 250));
     });
     return sleepInterruptible(450);
+  }
+
+  /**
+   * Vergi (e-Taxes) ƏDV Əvəzləşmə (Bəyannamə Əlavə 1) avtomatlaşdırması:
+   * Bəyannamələr -> Əlavə dəyər vergisi -> Göndərilən bəyannamələr ->
+   * Seçilmiş dövr üzrə mütləq sonuncu (Cari / Dəqiqləşdirilmiş / Kameral) bəyannamə ->
+   * Əlavə 1 (Əvəzləşdirmə üçün elektron qaimələr) -> Excel yüklə və bazaya yaz.
+   */
+  async function runVergiEdvEvezlesme(win, comp, opts = {}, expectedGen = localSyncGen) {
+    const periodOpt = parsePeriodChoice(opts);
+    const isPreviewOnly = Boolean(opts.previewOnly);
+    const reportEdv = async (stepTxt, logLine) => {
+      if (opts._fromAutoSync) {
+        await syncReport({ portal: 'vergi', ...(stepTxt ? { steps: { vergi: stepTxt } } : {}), ...(logLine ? { logLine } : {}) });
+      } else if (stepTxt) {
+        await setOverlayStatus(stepTxt);
+      }
+    };
+
+    const failEdv = async (msg) => {
+      if (!opts._fromAutoSync) {
+        await apiReq('POST', '/api/ext/error', { message: msg }).catch(() => {});
+        await setOverlayStatus(`⚠ ${msg}`);
+      }
+      return { ok: false, error: msg, mode: 'edv_evezlesme' };
+    };
+
+    try {
+      await reportEdv(
+        periodOpt.year ? `ƏDV Əvəzləşmə (${periodOpt.azLabel})...` : 'ƏDV Əvəzləşmə (Bəyannamələr)...',
+        `Vergi ƏDV: Bəyannamələr → Əlavə dəyər vergisi açılır (${periodOpt.azTextLabel})...`
+      );
+
+      // Step 0: Detect if we are already on Əlavə 1 OR on ƏDV Declarations list
+      const detectEdvState = async () => {
+        const frames = getAllLiveFrames(win);
+        for (const item of frames) {
+          const st = await item.frame.executeJavaScript(`(() => {
+            const foldAz = (s) => String(s || '').replace(/İ/g, 'i').toLowerCase().replace(/\\u0307/g, '').replace(/\\s+/g, ' ').trim();
+            const vis = (el) => { if (!el) return false; const s = getComputedStyle(el); const r = el.getBoundingClientRect(); return s.visibility !== 'hidden' && s.display !== 'none' && r.width > 0 && r.height > 0; };
+            const bodyTxt = foldAz(document.body?.innerText || '');
+            const visExcelBtn = [...document.querySelectorAll('button, a, [role="button"], input[type="button"], input[type="submit"]')].find((b) => {
+              if (!vis(b) || b.closest('#__pmFloatingBar')) return false;
+              const m = foldAz((b.innerText || b.value || '') + ' ' + (b.title || '') + ' ' + (b.getAttribute('aria-label') || '') + ' ' + (b.className || '') + ' ' + (b.getAttribute('href') || ''));
+              const hasIcon = Boolean(b.querySelector('.fa-file-excel, .fa-file-excel-o, [class*="file-excel"], [data-icon*="excel"]'));
+              return hasIcon || /excel|\\bxlsx\\b|\\bxls\\b|excelə\\s*(ixrac|yüklə)|excele\\s*yukle|^ixrac$/.test(m);
+            });
+            const hasElave1Table = [...document.querySelectorAll('table, [role="grid"], .ant-table')].some((tbl) => {
+              if (!vis(tbl)) return false;
+              const hTxt = foldAz([...tbl.querySelectorAll('th, [role="columnheader"]')].map((x) => x.innerText || x.textContent || '').join(' '));
+              return /qaimə|seriya|mal\\s*göndər|əvəzləş/.test(hTxt) && !/bəyannamə|kameral|dəqiqləş/.test(hTxt);
+            });
+            const hasElave1Heading = [...document.querySelectorAll('h1, h2, h3, h4, h5, caption, .card-title, .panel-title')].some((el) => {
+              if (!vis(el) || el.closest('#__pmFloatingBar, button, a, [role="tab"]')) return false;
+              return /əvəzləşdirmə\\s*üçün\\s*(elektron\\s*)?qaimə/.test(foldAz(el.innerText || ''));
+            });
+            const onElave1View = Boolean(visExcelBtn || hasElave1Table || (hasElave1Heading && /əvəzləşdirmə\\s*üçün/.test(bodyTxt)));
+            const hasElave1Tab = [...document.querySelectorAll('a, button, [role="tab"], li, div, span')].some((el) => {
+              if (!vis(el) || el.closest('#__pmFloatingBar')) return false;
+              const t = foldAz(el.innerText || '');
+              return t.length <= 120 && (/əlavə\\s*1[\\s:\\-–]*əvəzləş|əvəzləşdirmə\\s*üçün\\s*(elektron\\s*)?qaimə/.test(t) || /^əlavə\\s*№?\\s*1$/.test(t));
+            });
+            const hasSentDeclCue = /göndəril(ən|miş)\\s*bəyannamə|təqdim\\s*(edilmiş|olunmuş)\\s*bəyannamə|hesabat\\s*dövrü|dəqiqləşdirilmiş|kameral/.test(bodyTxt)
+              && Boolean(document.querySelector('table, [role="grid"], .ant-table, .dx-datagrid, [data-decl-row]'));
+            return { onElave1View, hasElave1Tab, hasSentDeclCue };
+          })()`).catch(() => null);
+          if (st && (st.onElave1View || st.hasElave1Tab || st.hasSentDeclCue)) {
+            return { ...st, win: item.win, frame: item.frame, frameIndex: item.frameIndex };
+          }
+        }
+        return { onElave1View: false, hasElave1Tab: false, hasSentDeclCue: false };
+      };
+
+      let curState = await detectEdvState();
+      if (!curState.onElave1View && !curState.hasElave1Tab && !curState.hasSentDeclCue) {
+        await dismissPortalModals(win, expectedGen);
+
+        // Step 1A: Click "Əlavə dəyər vergisi" directly if visible, else click "Bəyannamələr" first
+        const clickNavTarget = async (mode) => {
+          const frames = getAllLiveFrames(win);
+          for (const item of frames) {
+            const clicked = await item.frame.executeJavaScript(`((m) => {
+              const foldAz = (s) => String(s || '').replace(/İ/g, 'i').toLowerCase().replace(/\\u0307/g, '').replace(/\\s+/g, ' ').trim();
+              const vis = (el) => { if (!el) return false; const s = getComputedStyle(el); const r = el.getBoundingClientRect(); return s.visibility !== 'hidden' && s.display !== 'none' && r.width > 0 && r.height > 0; };
+              // Expand collapsed sidebar toggle if menu text isn't visible yet
+              const toggler = document.querySelector('.ant-layout-sider-trigger, [class*="sider-trigger"], [aria-label*="menu" i], .navbar-toggler, [data-testid*="menu-toggle"]');
+              if (toggler && vis(toggler) && !window.__pmVergiMenuExpanded) {
+                const aside = toggler.closest('aside, nav, [class*="sider"]');
+                if (aside && aside.getBoundingClientRect().width < 110) {
+                  window.__pmVergiMenuExpanded = true;
+                  toggler.click();
+                }
+              }
+              const allCands = [...document.querySelectorAll('a, button, li, [role="menuitem"], [role="button"], .ant-menu-item, .ant-menu-submenu-title, .card, div, span')]
+                .filter((el) => vis(el) && !el.closest('#__pmFloatingBar'));
+              const matchOne = (rx, excludeRx = null) => allCands
+                .filter((el) => {
+                  const t = foldAz(el.innerText || '');
+                  if (!t || t.length > 95) return false;
+                  if (excludeRx && excludeRx.test(t)) return false;
+                  return rx.test(t);
+                })
+                .sort((a, b) => (a.children?.length || 0) - (b.children?.length || 0) || (a.innerText || '').length - (b.innerText || '').length)[0];
+
+              let target = null;
+              if (m === 'edv') {
+                target = matchOne(/^əlavə\\s*dəyər\\s*vergisi(?:\\s*bəyannaməsi)?$|^ədv\\s*bəyannaməsi?$|^əlavə\\s*dəyər\\s*vergisi\\b|^ədv$/i, /depozit|qaytar|idxal|gömrük|əvəzləşdirmə\\s*üçün/);
+              } else {
+                target = matchOne(/^bəyannamələr$/i) || matchOne(/bəyannamə(?:lər)?(?:\\s*və\\s*hesabat)?/i, /gömrük|ygb|yeni\\s*bəyannamə|əlavə\\s*dəyər|dəqiqləş|kameral|göndəril/);
+              }
+              if (!target) return null;
+              const clickable = target.closest('a, button, [role="menuitem"], [role="button"], li, .ant-menu-submenu-title') || target;
+              clickable.scrollIntoView({ block: 'center', inline: 'center' });
+              const br = clickable.getBoundingClientRect();
+              try { clickable.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true })); } catch (_) {}
+              clickable.click();
+              return { clicked: true, text: (clickable.innerText || '').trim().slice(0, 70), isMainWin: window === window.top, point: { x: Math.round(br.left + br.width * 0.5), y: Math.round(br.top + br.height * 0.5) } };
+            })(${JSON.stringify(mode)})`).catch(() => null);
+            if (clicked?.clicked) return { ...clicked, win: item.win };
+          }
+          return null;
+        };
+
+        const edvDirect = await clickNavTarget('edv');
+        if (!edvDirect) {
+          const declNav = await clickNavTarget('beyanname');
+          if (declNav) {
+            await waitInFlightLoad(win, 8000);
+            await sleepInterruptible(850, expectedGen);
+            if (!(await detectEdvState()).hasSentDeclCue) {
+              const edvStep = await clickNavTarget('edv');
+              if (!edvStep && declNav.point && declNav.isMainWin) {
+                await hwClickPoint(declNav.win, declNav.point, expectedGen);
+                await waitInFlightLoad(win, 8000);
+                await sleepInterruptible(850, expectedGen);
+                await clickNavTarget('edv');
+              }
+            }
+          }
+        }
+        await waitInFlightLoad(win, 10000);
+        await sleepInterruptible(900, expectedGen);
+        await dismissPortalModals(win, expectedGen);
+      }
+
+      // Step 2: Switch to "Göndərilən / Göndərilmiş" declarations tab, bump page size, apply period filter
+      curState = await detectEdvState();
+      if (!curState.onElave1View && !curState.hasElave1Tab) {
+        const prepFrames = getAllLiveFrames(win);
+        for (const item of prepFrames) {
+          const prepRes = await item.frame.executeJavaScript(`((pOpt) => {
+            const foldAz = (s) => String(s || '').replace(/İ/g, 'i').toLowerCase().replace(/\\u0307/g, '').replace(/\\s+/g, ' ').trim();
+            const vis = (el) => { if (!el) return false; const s = getComputedStyle(el); const r = el.getBoundingClientRect(); return s.visibility !== 'hidden' && s.display !== 'none' && r.width > 0 && r.height > 0; };
+            let switchedSent = false;
+            const sentTab = [...document.querySelectorAll('a, button, [role="tab"], li, label, .nav-link, .ant-tabs-tab')]
+              .filter((el) => vis(el) && !el.closest('#__pmFloatingBar, table tbody'))
+              .find((el) => {
+                const t = foldAz(el.innerText || '');
+                return /^(göndərilən|göndərilmiş|təqdim\\s*(edilmiş|olunmuş))(\\s*bəyannamələr)?$/.test(t)
+                  || /göndəril(ən|miş)\\s*bəyannamə/.test(t);
+              });
+            if (sentTab && !sentTab.classList.contains('active') && sentTab.getAttribute('aria-selected') !== 'true') {
+              sentTab.scrollIntoView({ block: 'center', inline: 'center' });
+              sentTab.click();
+              switchedSent = true;
+            }
+            // Also check status <select> if present
+            for (const sel of document.querySelectorAll('select')) {
+              if (!vis(sel)) continue;
+              const optSent = [...sel.options].find((o) => /göndəril|təqdim\\s*edil|qəbul\\s*edil/.test(foldAz(o.textContent)));
+              if (optSent && !optSent.selected) {
+                optSent.selected = true;
+                sel.value = optSent.value;
+                sel.dispatchEvent(new Event('input', { bubbles: true }));
+                sel.dispatchEvent(new Event('change', { bubbles: true }));
+                switchedSent = true;
+              }
+            }
+            // Apply Period (Year / Month / Period input) filter if user explicitly chose a period
+            let appliedFilter = false;
+            if (pOpt && pOpt.year) {
+              const yrStr = String(pOpt.year);
+              const moNum = Number(pOpt.month || 0);
+              const moPad = moNum ? String(moNum).padStart(2, '0') : '';
+              const moNames = ['','yanvar','fevral','mart','aprel','may','iyun','iyul','avqust','sentyabr','oktyabr','noyabr','dekabr'];
+              for (const sel of document.querySelectorAll('select')) {
+                if (!vis(sel)) continue;
+                const optsTxt = [...sel.options].map((o) => foldAz(o.textContent));
+                if (optsTxt.some((t) => t === yrStr) && optsTxt.some((t) => /^20\\d\\d$/.test(t))) {
+                  const o = [...sel.options].find((x) => foldAz(x.textContent) === yrStr || x.value === yrStr);
+                  if (o && !o.selected) {
+                    o.selected = true; sel.value = o.value;
+                    sel.dispatchEvent(new Event('input', { bubbles: true }));
+                    sel.dispatchEvent(new Event('change', { bubbles: true }));
+                    appliedFilter = true;
+                  }
+                } else if (moNum && optsTxt.some((t) => t.includes('yanvar') || t.includes('noyabr'))) {
+                  const o = [...sel.options].find((x) => {
+                    const ft = foldAz(x.textContent);
+                    return Number(x.value) === moNum || ft.includes(moNames[moNum]) || ft === moPad;
+                  });
+                  if (o && !o.selected) {
+                    o.selected = true; sel.value = o.value;
+                    sel.dispatchEvent(new Event('input', { bubbles: true }));
+                    sel.dispatchEvent(new Event('change', { bubbles: true }));
+                    appliedFilter = true;
+                  }
+                }
+              }
+              for (const inp of document.querySelectorAll('input')) {
+                if (!vis(inp)) continue;
+                const hint = foldAz((inp.placeholder || '') + ' ' + (inp.name || '') + ' ' + (inp.id || '') + ' ' + (inp.closest('label, .form-group, .ant-form-item')?.innerText || ''));
+                if (/dövr|hesabat\\s*dövr|period/.test(hint) && moPad) {
+                  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+                  const targetVal = inp.type === 'month' ? (yrStr + '-' + moPad) : (moPad + '.' + yrStr);
+                  if (setter) setter.call(inp, targetVal); else inp.value = targetVal;
+                  inp.dispatchEvent(new Event('input', { bubbles: true }));
+                  inp.dispatchEvent(new Event('change', { bubbles: true }));
+                  appliedFilter = true;
+                }
+              }
+              if (appliedFilter) {
+                const searchBtn = [...document.querySelectorAll('button, input[type="submit"], a')]
+                  .filter(vis)
+                  .find((b) => /^(axtar|axtarış|göstər|tətbiq\\s*et|filtr)$/i.test(foldAz(b.innerText || b.value || '')));
+                if (searchBtn) searchBtn.click();
+              }
+            }
+            // Bump page size to reduce "az görünə bilər" truncation
+            let bumped = 0;
+            for (const s of document.querySelectorAll('select')) {
+              if (!vis(s)) continue;
+              const nums = [...s.options].map((o) => ({ o, v: Number(String(o.value || o.textContent).replace(/\\D/g, '')) })).filter((x) => x.v >= 10 && x.v <= 200);
+              if (nums.length >= 2 && nums.some((x) => x.v === 20 || x.v === 50 || x.v === 100)) {
+                const best = nums.filter((x) => x.v <= 100).sort((a, b) => b.v - a.v)[0];
+                const cur = Number(String(s.value || '').replace(/\\D/g, ''));
+                if (best && best.v > cur) {
+                  best.o.selected = true; s.value = best.o.value;
+                  s.dispatchEvent(new Event('change', { bubbles: true }));
+                  bumped = best.v;
+                }
+              }
+            }
+            return { switchedSent, appliedFilter, bumped };
+          })(${JSON.stringify(periodOpt)})`).catch(() => null);
+          if (prepRes && (prepRes.switchedSent || prepRes.appliedFilter || prepRes.bumped)) {
+            await sleepInterruptible(950, expectedGen);
+            break;
+          }
+        }
+      }
+
+      // Re-check if already inside Əlavə 1 directly
+      curState = await detectEdvState();
+      let chosenDeclInfo = null;
+
+      // Step 3: Scan declarations across pages (1..12) to find matching period + ABSOLUTE LATEST (Kameral / Dəqiqləşdirilmiş / Cari)
+      if (!curState.onElave1View && !curState.hasElave1Tab) {
+        const scanScript = `((pOpt, pageNum) => {
+          const foldAz = (s) => String(s || '').replace(/İ/g, 'i').toLowerCase().replace(/\\u0307/g, '').replace(/\\s+/g, ' ').trim();
+          const vis = (el) => { if (!el) return false; const s = getComputedStyle(el); const r = el.getBoundingClientRect(); return s.visibility !== 'hidden' && s.display !== 'none' && r.width > 0 && r.height > 0; };
+          const monthsRx = [
+            null, /yanvar|\\bjan\\b/, /fevral|\\bfeb\\b/, /mart|\\bmar\\b/, /aprel|\\bapr\\b/, /\\bmay\\b/, /iyun|\\bjun\\b/,
+            /iyul|\\bjul\\b/, /avqust|\\baug\\b/, /sentyabr|\\bsep\\b/, /oktyabr|\\boct\\b/, /noyabr|\\bnov\\b/, /dekabr|\\bdec\\b/,
+          ];
+          const parsePeriodFromStr = (str) => {
+            const f = foldAz(str);
+            // Match MM.YYYY / MM/YYYY / MM-YYYY
+            let m = f.match(/(?:^|\\D)(0?[1-9]|1[0-2])[.\\/-](20\\d{2})(?:\\D|$)/);
+            if (m) return { year: Number(m[2]), month: Number(m[1]), label: String(Number(m[1])).padStart(2, '0') + '.' + m[2], span: m[0] };
+            // Match YYYY-MM / YYYY.MM
+            m = f.match(/(?:^|\\D)(20\\d{2})[.\\/-](0?[1-9]|1[0-2])(?:\\D|$)/);
+            if (m) return { year: Number(m[1]), month: Number(m[2]), label: String(Number(m[2])).padStart(2, '0') + '.' + m[1], span: m[0] };
+            // Match "01.11.2026 - 30.11.2026"
+            m = f.match(/(\\d{2})\\.(\\d{2})\\.(20\\d{2})\\s*[-–—]\\s*\\d{2}\\.\\d{2}\\.\\d{4}/);
+            if (m) return { year: Number(m[3]), month: Number(m[2]), label: m[2] + '.' + m[3], span: m[0] };
+            // Match MonthName + Year (either order)
+            const yMatch = f.match(/\\b(20\\d{2})\\b/);
+            if (yMatch) {
+              for (let mi = 1; mi <= 12; mi++) {
+                if (monthsRx[mi].test(f)) {
+                  const mm = String(mi).padStart(2, '0');
+                  return { year: Number(yMatch[1]), month: mi, label: mm + '.' + yMatch[1], span: f };
+                }
+              }
+            }
+            return null;
+          };
+          const parseSubmitTs = (str) => {
+            let best = 0;
+            let bestStr = '';
+            const rxList = [
+              /(\\d{2})[.\\/-](\\d{2})[.\\/-](20\\d{2})(?:\\s+(\\d{2}):(\\d{2})(?::(\\d{2}))?)?/g,
+              /(20\\d{2})-(\\d{2})-(\\d{2})(?:[T\\s]+(\\d{2}):(\\d{2})(?::(\\d{2}))?)?/g,
+            ];
+            for (let ri = 0; ri < rxList.length; ri++) {
+              let m;
+              while ((m = rxList[ri].exec(str)) !== null) {
+                const y = ri === 0 ? Number(m[3]) : Number(m[1]);
+                const mo = Number(m[2]);
+                const d = ri === 0 ? Number(m[1]) : Number(m[3]);
+                const hh = Number(m[4] || 0);
+                const mm = Number(m[5] || 0);
+                const ss = Number(m[6] || 0);
+                const ts = new Date(y, mo - 1, d, hh, mm, ss).getTime();
+                if (Number.isFinite(ts) && ts > best) { best = ts; bestStr = m[0]; }
+              }
+            }
+            return { ts: best, str: bestStr };
+          };
+
+          const candidates = [];
+          const containerSel = 'table, [role="grid"], .ant-table, .dx-datagrid';
+          const containers = [...document.querySelectorAll(containerSel)].filter((c) => {
+            if (!vis(c) || c.closest('#__pmFloatingBar')) return false;
+            const innerTbl = c.querySelector('table');
+            if (innerTbl && innerTbl !== c && !c.matches('table')) return false;
+            return true;
+          });
+
+          for (let ci = 0; ci < containers.length; ci++) {
+            const box = containers[ci];
+            const ths = [...box.querySelectorAll('thead th, [role="columnheader"]')].map((x) => foldAz(x.innerText || x.textContent || ''));
+            const periodColIdx = ths.findIndex((h) => /dövr|hesabat\\s*dövr|period/.test(h));
+            const dateColIdx = ths.findIndex((h) => /^(?!.*dövr).*(tarix|təqdim|göndəril|qəbul|vaxt)/.test(h));
+            const typeColIdx = ths.findIndex((h) => /növ|tip|xarakter|versiya/.test(h));
+            const statusColIdx = ths.findIndex((h) => /status|vəziyyət|holat/.test(h));
+            const docColIdx = ths.findIndex((h) => /nömr|qeydiyyat|sənəd|id\\b/.test(h));
+
+            const trs = box.matches('table')
+              ? [...box.querySelectorAll('tbody tr')].filter((tr) => tr.querySelectorAll('td').length >= 2)
+              : [...box.querySelectorAll('[role="row"]')].filter((r) => !r.querySelector('[role="columnheader"]') && r.querySelectorAll('[role="gridcell"], [role="cell"]').length >= 2);
+            const rowOrderTs = [];
+
+            trs.forEach((tr, rIdx) => {
+              const cells = [...tr.querySelectorAll('td, [role="gridcell"], [role="cell"]')];
+              const cellTexts = cells.map((td) => (td.innerText || td.textContent || '').replace(/\\s+/g, ' ').trim());
+              const fullTxt = cellTexts.join(' ');
+              const fRow = foldAz(fullTxt);
+              if (!fullTxt || /məlumat\\s*(tapılmadı|yoxdur)/.test(fRow)) return;
+
+              let per = periodColIdx >= 0 && cellTexts[periodColIdx] ? parsePeriodFromStr(cellTexts[periodColIdx]) : null;
+              let usedCellForPer = per ? periodColIdx : -1;
+              if (!per) {
+                for (let k = 0; k < cellTexts.length; k++) {
+                  const pTry = parsePeriodFromStr(cellTexts[k]);
+                  if (pTry) { per = pTry; usedCellForPer = k; break; }
+                }
+              }
+
+              const dateScanTexts = [];
+              if (dateColIdx >= 0 && cellTexts[dateColIdx]) dateScanTexts.push(cellTexts[dateColIdx]);
+              cellTexts.forEach((ct, k) => { if (k !== usedCellForPer) dateScanTexts.push(ct); });
+              const submitInfo = parseSubmitTs(dateScanTexts.join(' | '));
+              rowOrderTs.push(submitInfo.ts);
+
+              const typeText = foldAz((typeColIdx >= 0 ? cellTexts[typeColIdx] : '') + ' ' + fullTxt);
+              const statusText = foldAz(statusColIdx >= 0 ? cellTexts[statusColIdx] : fRow);
+              const isExcluded = /\\bləğv|silinm|qaralama|imtina/.test(statusText);
+
+              let declTypeLabel = 'Cari';
+              let typeRank = 1;
+              if (/kameral/.test(typeText)) { declTypeLabel = 'Kameral'; typeRank = 3; }
+              else if (/dəqiqləş|deqiqles|əlavə\\s*bəyannamə|təkrar/.test(typeText)) { declTypeLabel = 'Dəqiqləşdirilmiş'; typeRank = 2; }
+
+              const docNoRaw = (docColIdx >= 0 && cellTexts[docColIdx]) ? cellTexts[docColIdx] : (cellTexts.find((x) => /^[A-Z0-9\\/-]{5,}$/i.test(x.trim())) || ('row_' + (rIdx + 1)));
+              const docNums = String(docNoRaw).match(/\\d+/g) || [];
+              const docSeq = docNums.length ? Number(docNums[docNums.length - 1]) : 0;
+
+              // Check likely declaration relevance
+              const isDeclLike = Boolean(per || /kameral|dəqiqləş|cari|ədv|bəyannamə|göndəril|təqdim|qəbul/.test(fRow));
+              if (!isDeclLike) return;
+
+              tr.setAttribute('data-pm-edv-cand', String(ci) + ':' + String(rIdx));
+              candidates.push({
+                candId: String(ci) + ':' + String(rIdx),
+                pageNum,
+                rowIndex: rIdx,
+                year: per ? per.year : 0,
+                month: per ? per.month : 0,
+                periodLabel: per ? per.label : '',
+                submitTs: submitInfo.ts,
+                submitDateStr: submitInfo.str,
+                declTypeLabel,
+                typeRank,
+                isExcluded,
+                docNo: docNoRaw,
+                docSeq,
+              });
+            });
+          }
+
+          // Check pagination Next button presence
+          const nextBtn = [...document.querySelectorAll('button.next, [aria-label*="next" i], [aria-label*="növbəti" i], .ant-pagination-next button, .ant-pagination-next, li.next a, button, a')]
+            .find((b) => vis(b) && !b.closest('#__pmFloatingBar') && (
+              b.matches('button.next, .ant-pagination-next button, .ant-pagination-next, li.next a, [aria-label*="next" i], [aria-label*="növbəti" i]')
+              || /^(>|›|»|növbəti|next)$/i.test(foldAz(b.innerText || ''))
+            ));
+          const hasNext = Boolean(nextBtn && !nextBtn.disabled && nextBtn.getAttribute('aria-disabled') !== 'true' && !/disabled/i.test((nextBtn.className || '') + ' ' + (nextBtn.parentElement?.className || '')));
+          return { candidates, hasNext };
+        })(${JSON.stringify(periodOpt)}, __PAGE_NUM__)`;
+
+        const collectFromCurrentPage = async (pageNum) => {
+          const allFrames = getAllLiveFrames(win);
+          const merged = [];
+          let anyNextFrame = null;
+          for (const item of allFrames) {
+            const res = await item.frame.executeJavaScript(scanScript.replace('__PAGE_NUM__', String(pageNum))).catch(() => null);
+            if (res?.candidates?.length) {
+              res.candidates.forEach((c) => merged.push({ ...c, win: item.win, frame: item.frame, frameIndex: item.frameIndex }));
+            }
+            if (res?.hasNext && !anyNextFrame) anyNextFrame = item;
+          }
+          return { rows: merged, nextFrameItem: anyNextFrame };
+        };
+
+        // Wait up to 8s for declarations list to finish loading before scanning
+        let p1 = { rows: [], nextFrameItem: null };
+        const tListWait = Date.now();
+        while (Date.now() - tListWait < 8000 && !stopped && expectedGen === localSyncGen) {
+          p1 = await collectFromCurrentPage(1);
+          if (p1.rows.length > 0) break;
+          await sleepInterruptible(450, expectedGen);
+        }
+
+        const allCollected = [...p1.rows];
+        const filterValid = (arr) => {
+          const nonExcl = arr.filter((r) => !r.isExcluded);
+          const base = nonExcl.length ? nonExcl : arr;
+          if (periodOpt.year && periodOpt.month) {
+            return base.filter((r) => r.year === periodOpt.year && r.month === periodOpt.month);
+          }
+          if (periodOpt.year) {
+            return base.filter((r) => r.year === periodOpt.year);
+          }
+          return base;
+        };
+
+        // Paginate across up to 12 pages if requested period wasn't found yet OR to ensure no newer revision for target period sits on next page
+        let nextItem = p1.nextFrameItem;
+        let curPage = 1;
+        while (nextItem && curPage < 12 && !stopped && expectedGen === localSyncGen) {
+          const curMatches = filterValid(allCollected);
+          if (!periodOpt.year && curPage >= 2 && curMatches.length > 0) break;
+          if (periodOpt.year && curMatches.length > 0 && curPage >= 2) {
+            // Check one extra page only if same period could spill over page boundary
+            const lastPageMatches = curMatches.filter((m) => m.pageNum === curPage);
+            if (!lastPageMatches.length) break;
+          }
+          const clickedNext = await nextItem.frame.executeJavaScript(`(() => {
+            const foldAz = (s) => String(s || '').replace(/İ/g, 'i').toLowerCase().replace(/\\u0307/g, '').trim();
+            const vis = (el) => { if (!el) return false; const s = getComputedStyle(el); const r = el.getBoundingClientRect(); return s.visibility !== 'hidden' && s.display !== 'none' && r.width > 0 && r.height > 0; };
+            const nb = [...document.querySelectorAll('button.next, [aria-label*="next" i], [aria-label*="növbəti" i], .ant-pagination-next button, .ant-pagination-next, li.next a, button, a')]
+              .find((b) => vis(b) && !b.closest('#__pmFloatingBar') && (
+                b.matches('button.next, .ant-pagination-next button, .ant-pagination-next, li.next a, [aria-label*="next" i], [aria-label*="növbəti" i]')
+                || /^(>|›|»|növbəti|next)$/i.test(foldAz(b.innerText || ''))
+              ));
+            if (!nb || nb.disabled || nb.getAttribute('aria-disabled') === 'true') return false;
+            nb.click();
+            return true;
+          })()`).catch(() => false);
+          if (!clickedNext) break;
+          curPage++;
+          await sleepInterruptible(850, expectedGen);
+          const nextPageRes = await collectFromCurrentPage(curPage);
+          if (!nextPageRes.rows.length) break;
+          allCollected.push(...nextPageRes.rows);
+          nextItem = nextPageRes.nextFrameItem;
+        }
+
+        const matchedPool = filterValid(allCollected);
+        if (!matchedPool.length) {
+          const msg = periodOpt.year
+            ? `Seçilmiş dövr (${periodOpt.azLabel}) üzrə göndərilmiş ƏDV bəyannaməsi tapılmadı.`
+            : 'Əlavə dəyər vergisi (ƏDV) göndərilmiş bəyannamələri tapılmadı.';
+          return failEdv(msg);
+        }
+
+        // Determine target reporting period within matchedPool (latest year*100+month)
+        const withPer = matchedPool.filter((r) => r.year > 0);
+        let periodPool = matchedPool;
+        if (withPer.length) {
+          const maxYm = Math.max(...withPer.map((r) => r.year * 100 + r.month));
+          periodPool = withPer.filter((r) => (r.year * 100 + r.month) === maxYm);
+        }
+
+        // Within that chosen period, ALWAYS pick the ABSOLUTE LATEST declaration (Kameral / Dəqiqləşdirilmiş / Cari)
+        periodPool.sort((a, b) => {
+          if (b.submitTs !== a.submitTs) return b.submitTs - a.submitTs;
+          if (b.docSeq !== a.docSeq) return b.docSeq - a.docSeq;
+          if (b.typeRank !== a.typeRank) return b.typeRank - a.typeRank;
+          return a.rowIndex - b.rowIndex;
+        });
+        const bestDecl = periodPool[0];
+        chosenDeclInfo = {
+          periodLabel: bestDecl.periodLabel || periodOpt.azLabel,
+          declTypeLabel: bestDecl.declTypeLabel || '',
+          submitDateStr: bestDecl.submitDateStr || '',
+          docNo: bestDecl.docNo || '',
+        };
+
+        await reportEdv(
+          `Bəyannamə: ${chosenDeclInfo.periodLabel || 'Sonuncu'} · ${chosenDeclInfo.declTypeLabel}`,
+          `Vergi ƏDV: ${chosenDeclInfo.periodLabel || 'Sonuncu'} dövrünün sonuncu bəyannaməsi (${chosenDeclInfo.declTypeLabel}${chosenDeclInfo.submitDateStr ? ' · ' + chosenDeclInfo.submitDateStr : ''}) seçildi.`
+        );
+
+        if (isPreviewOnly) {
+          const analyzed = await apiReq('POST', '/api/ext/analyze-portal', {
+            portal: 'vergi',
+            url: win.webContents.getURL(),
+            title: win.webContents.getTitle(),
+            companyId: opts.companyId || comp.id || null,
+            activeTaxpayer: null,
+            edvPreview: chosenDeclInfo,
+            tables: [],
+          });
+          const msg = `Hazırdır: ${chosenDeclInfo.periodLabel || 'Sonuncu'} · ${chosenDeclInfo.declTypeLabel} (${chosenDeclInfo.submitDateStr || chosenDeclInfo.docNo})`;
+          await setOverlayStatus(msg);
+          return {
+            ok: true,
+            mode: 'edv_evezlesme',
+            summary: {
+              ...(analyzed?.summary || {}),
+              mode: 'edv_evezlesme',
+              edvPeriod: chosenDeclInfo.periodLabel,
+              declType: chosenDeclInfo.declTypeLabel,
+              declDate: chosenDeclInfo.submitDateStr,
+              declNo: chosenDeclInfo.docNo,
+              bannerText: msg,
+            },
+          };
+        }
+
+        // Navigate back to bestDecl.pageNum if pagination moved past it
+        if (curPage !== bestDecl.pageNum) {
+          const directPageOk = await bestDecl.frame.executeJavaScript(`((targetP) => {
+            const foldAz = (s) => String(s || '').replace(/İ/g, 'i').toLowerCase().replace(/\\u0307/g, '').trim();
+            const vis = (el) => { if (!el) return false; const s = getComputedStyle(el); const r = el.getBoundingClientRect(); return s.visibility !== 'hidden' && s.display !== 'none' && r.width > 0 && r.height > 0; };
+            const pBtn = [...document.querySelectorAll('.ant-pagination-item, .pagination a, .pagination button, button, a')]
+              .find((b) => vis(b) && foldAz(b.innerText || '') === String(targetP));
+            if (pBtn) { pBtn.click(); return true; }
+            return false;
+          })(${Number(bestDecl.pageNum)})`).catch(() => false);
+          if (directPageOk) {
+            await sleepInterruptible(850, expectedGen);
+          } else {
+            let navCur = curPage;
+            const dirPrev = bestDecl.pageNum < curPage;
+            let guard = 0;
+            while (navCur !== bestDecl.pageNum && guard < 12) {
+              guard++;
+              const moved = await bestDecl.frame.executeJavaScript(`((goPrev) => {
+                const foldAz = (s) => String(s || '').replace(/İ/g, 'i').toLowerCase().replace(/\\u0307/g, '').trim();
+                const vis = (el) => { if (!el) return false; const s = getComputedStyle(el); const r = el.getBoundingClientRect(); return s.visibility !== 'hidden' && s.display !== 'none' && r.width > 0 && r.height > 0; };
+                const selRx = goPrev ? /^(<|‹|«|əvvəlki|prev)$/i : /^(>|›|»|növbəti|next)$/i;
+                const clsSel = goPrev ? 'button.prev, .ant-pagination-prev button, .ant-pagination-prev, li.prev a, [aria-label*="prev" i], [aria-label*="əvvəl" i]' : 'button.next, .ant-pagination-next button, .ant-pagination-next, li.next a, [aria-label*="next" i], [aria-label*="növbəti" i]';
+                const nb = [...document.querySelectorAll(clsSel + ', button, a')].find((b) => vis(b) && !b.closest('#__pmFloatingBar') && (b.matches(clsSel) || selRx.test(foldAz(b.innerText || ''))));
+                if (!nb || nb.disabled || nb.getAttribute('aria-disabled') === 'true') return false;
+                nb.click();
+                return true;
+              })(${Boolean(dirPrev)})`).catch(() => false);
+              if (!moved) break;
+              navCur += dirPrev ? -1 : 1;
+              await sleepInterruptible(750, expectedGen);
+            }
+          }
+          // Re-run scan once to mark data-pm-edv-cand on target page
+          await collectFromCurrentPage(bestDecl.pageNum);
+        }
+
+        // Click to open the chosen declaration row (verifying docNo/period match first!)
+        const openClickInfo = await bestDecl.frame.executeJavaScript(`((cid, expDocNo, expPer) => {
+          const foldAz = (s) => String(s || '').replace(/İ/g, 'i').toLowerCase().replace(/\\u0307/g, '').replace(/\\s+/g, ' ').trim();
+          const vis = (el) => { if (!el) return false; const s = getComputedStyle(el); const r = el.getBoundingClientRect(); return s.visibility !== 'hidden' && s.display !== 'none' && r.width > 0 && r.height > 0; };
+          const allMarked = [...document.querySelectorAll('[data-pm-edv-cand]')];
+          let tr = allMarked.find((r) => (!expDocNo || (r.innerText || '').includes(expDocNo)) && (!expPer || (r.innerText || '').includes(expPer)))
+            || document.querySelector('[data-pm-edv-cand="' + cid + '"]');
+          if (!tr) return null;
+          tr.scrollIntoView({ block: 'center', inline: 'center' });
+          const actBtn = [...tr.querySelectorAll('a, button, [role="button"], .fa-eye, [class*="eye"], [title*="bax" i], [title*="aç" i]')]
+            .map((x) => x.closest('a, button, [role="button"]') || x)
+            .find((b) => vis(b) && !/sil|ləğv|çap|pdf/.test(foldAz((b.innerText || '') + ' ' + (b.title || '') + ' ' + (b.getAttribute('aria-label') || ''))));
+          const tgt = actBtn || tr.querySelector('a, button') || tr;
+          const r = tgt.getBoundingClientRect();
+          tgt.click();
+          try { tr.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); } catch (_) {}
+          return { clicked: true, isMainWin: window === window.top, point: { x: Math.round(r.left + r.width * 0.5), y: Math.round(r.top + r.height * 0.5) } };
+        })(${JSON.stringify(bestDecl.candId)}, ${JSON.stringify(bestDecl.docNo || '')}, ${JSON.stringify(bestDecl.periodLabel || '')})`).catch(() => null);
+
+        if (openClickInfo?.clicked) {
+          await waitInFlightLoad(win, 9000);
+          await sleepInterruptible(950, expectedGen);
+          const afterOpen = await detectEdvState();
+          if (!afterOpen.onElave1View && !afterOpen.hasElave1Tab && openClickInfo.point && openClickInfo.isMainWin) {
+            await hwClickPoint(bestDecl.win, openClickInfo.point, expectedGen);
+            await waitInFlightLoad(win, 8000);
+            await sleepInterruptible(950, expectedGen);
+          }
+        }
+      } else if (isPreviewOnly) {
+        const msg = `ƏDV səhifəsi hazırdır (${periodOpt.azTextLabel})`;
+        await setOverlayStatus(msg);
+        return {
+          ok: true,
+          mode: 'edv_evezlesme',
+          summary: {
+            mode: 'edv_evezlesme',
+            edvPeriod: periodOpt.azLabel || 'Aktiv səhifə',
+            declType: 'Açıq bəyannamə',
+            bannerText: msg,
+          },
+        };
+      }
+
+      // Step 4: Find and open "Əlavə 1" / "Əvəzləşdirmə üçün elektron qaimələr"
+      let elave1Ready = false;
+      const tElaveWait = Date.now();
+      while (Date.now() - tElaveWait < 12000 && !stopped && expectedGen === localSyncGen) {
+        curState = await detectEdvState();
+        if (curState.onElave1View) { elave1Ready = true; break; }
+        const frames = getAllLiveFrames(win);
+        let clickedElave1 = null;
+        for (const item of frames) {
+          clickedElave1 = await item.frame.executeJavaScript(`(() => {
+            const foldAz = (s) => String(s || '').replace(/İ/g, 'i').toLowerCase().replace(/\\u0307/g, '').replace(/\\s+/g, ' ').trim();
+            const vis = (el) => { if (!el) return false; const s = getComputedStyle(el); const r = el.getBoundingClientRect(); return s.visibility !== 'hidden' && s.display !== 'none' && r.width > 0 && r.height > 0; };
+            const all = [...document.querySelectorAll('a, button, [role="tab"], li, option, [role="menuitem"], .ant-tabs-tab, .nav-link, div, span')]
+              .filter((el) => vis(el) && !el.closest('#__pmFloatingBar'));
+            let cand = all
+              .filter((el) => {
+                const t = foldAz(el.innerText || '');
+                return t && t.length <= 130 && /əlavə\\s*1[\\s:\\-–—]*əvəzləş|əvəzləşdirmə\\s*üçün\\s*(elektron\\s*)?qaimə/.test(t);
+              })
+              .sort((a, b) => (a.children?.length || 0) - (b.children?.length || 0) || (a.innerText || '').length - (b.innerText || '').length)[0];
+            if (!cand) {
+              cand = all
+                .filter((el) => {
+                  const t = foldAz(el.innerText || '');
+                  return t && t.length <= 45 && /^əlavə\\s*№?\\s*1\\b/.test(t);
+                })
+                .sort((a, b) => (a.children?.length || 0) - (b.children?.length || 0))[0];
+            }
+            if (!cand) return null;
+            const tgt = cand.closest('a, button, [role="tab"], li, [role="menuitem"]') || cand;
+            tgt.scrollIntoView({ block: 'center', inline: 'center' });
+            const r = tgt.getBoundingClientRect();
+            tgt.click();
+            return { clicked: true, isMainWin: window === window.top, point: { x: Math.round(r.left + r.width * 0.5), y: Math.round(r.top + r.height * 0.5) } };
+          })()`).catch(() => null);
+          if (clickedElave1?.clicked) {
+            clickedElave1.win = item.win;
+            break;
+          }
+        }
+        if (clickedElave1?.clicked) {
+          await reportEdv('Əlavə 1 açılır...', 'Vergi ƏDV: «Əlavə 1 · Əvəzləşdirmə üçün elektron qaimələr» açılır...');
+          await waitInFlightLoad(clickedElave1.win || win, 8000);
+          await sleepInterruptible(850, expectedGen);
+          const checkE1 = await detectEdvState();
+          if (checkE1.onElave1View) { elave1Ready = true; break; }
+          if (clickedElave1.point && clickedElave1.isMainWin) {
+            await hwClickPoint(clickedElave1.win || win, clickedElave1.point, expectedGen);
+            await waitInFlightLoad(clickedElave1.win || win, 7000);
+            await sleepInterruptible(750, expectedGen);
+          }
+          if ((await detectEdvState()).onElave1View) { elave1Ready = true; break; }
+        }
+        if (!(await sleepInterruptible(450, expectedGen))) break;
+      }
+
+      if (!elave1Ready && !(await detectEdvState()).onElave1View) {
+        return failEdv('«Əlavə 1 · Əvəzləşdirmə üçün elektron qaimələr» səhifəsi açılmadı.');
+      }
+
+      // Step 5: Locate & click Excel download button on Əlavə 1, download & parse Excel -> save to vergi_evezlesen
+      await reportEdv('Əlavə 1 Excel yüklənir...', 'Vergi ƏDV: «Əlavə 1» Excel faylı endirilir...');
+      const framesForExcel = getAllLiveFrames(win);
+      let excelBtnTarget = null;
+      const tExWait = Date.now();
+      while (Date.now() - tExWait < 8000 && !stopped && expectedGen === localSyncGen) {
+        for (const item of getAllLiveFrames(win)) {
+          const btn = await item.frame.executeJavaScript(`(() => {
+            const foldAz = (s) => String(s || '').replace(/İ/g, 'i').toLowerCase().replace(/\\u0307/g, '').replace(/\\s+/g, ' ').trim();
+            const vis = (el) => { if (!el) return false; const s = getComputedStyle(el); const r = el.getBoundingClientRect(); return s.visibility !== 'hidden' && s.display !== 'none' && r.width > 12 && r.height > 12; };
+            const mark = (b, reason) => {
+              b.setAttribute('data-pm-excel-dl', '1');
+              const r = b.getBoundingClientRect();
+              return { found: true, reason, attrSel: '[data-pm-excel-dl="1"]', point: { x: Math.round(r.left + r.width * 0.5), y: Math.round(r.top + r.height * 0.5) } };
+            };
+            const allBtns = [...document.querySelectorAll('button, a, [role="button"], input[type="button"], input[type="submit"]')]
+              .filter((b) => vis(b) && !b.closest('#__pmFloatingBar'));
+            const direct = allBtns.find((b) => {
+              const meta = foldAz((b.innerText || b.value || '') + ' ' + (b.title || '') + ' ' + (b.getAttribute('aria-label') || '') + ' ' + (b.className || '') + ' ' + (b.id || '') + ' ' + (b.getAttribute('href') || ''));
+              const hasExcelIcon = Boolean(b.querySelector('.fa-file-excel, .fa-file-excel-o, [class*="file-excel"], [data-icon*="excel"]'));
+              return hasExcelIcon || /excel|\\bxlsx\\b|\\bxls\\b|excelə\\s*(ixrac|yüklə)|excele\\s*yukle/.test(meta);
+            });
+            if (direct) return mark(direct, 'excel_attr');
+            const exportBtn = allBtns.find((b) => {
+              const t = foldAz((b.innerText || b.value || '') + ' ' + (b.title || '') + ' ' + (b.getAttribute('aria-label') || ''));
+              return /^(ixrac|yüklə|end[iı]r|export|excel)$/i.test(t) || /\\b(ixrac|export)\\b/.test(t);
+            });
+            if (exportBtn) return mark(exportBtn, 'export_label');
+            const greenBtn = allBtns.find((b) => {
+              const t = foldAz(b.innerText || '');
+              if (t.length > 22) return false;
+              const bg = getComputedStyle(b).backgroundColor || '';
+              const m = bg.match(/rgb\\w*\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*,\\s*(\\d+)/i);
+              return m && Number(m[2]) > Number(m[1]) + 28 && Number(m[2]) > Number(m[3]) + 22 && Boolean(b.querySelector('svg, i, img') || /excel|ixrac|yüklə/.test(t));
+            });
+            if (greenBtn) return mark(greenBtn, 'green_btn');
+            return null;
+          })()`).catch(() => null);
+          if (btn?.found) {
+            excelBtnTarget = { ...item, ...btn };
+            break;
+          }
+        }
+        if (excelBtnTarget) break;
+        await sleepInterruptible(450, expectedGen);
+      }
+
+      let dlTempPath = '';
+      if (excelBtnTarget) {
+        const dlRes = await downloadPortalExcel(win, excelBtnTarget.win, excelBtnTarget.frame, excelBtnTarget, expectedGen, 'vergi_edv');
+        dlTempPath = dlRes.completedPath || dlRes.dlTempPath || '';
+        if (dlRes.completedPath && fs.existsSync(dlRes.completedPath)) {
+          const parsed = await parseDownloadedExcelFile(dlRes.completedPath, 'vergi_evezlesen');
+          if (!parsed.binaryXls && parsed.headers.length >= 2) {
+            const edvMeta = {
+              edvPeriod: chosenDeclInfo?.periodLabel || periodOpt.azLabel || '',
+              declType: chosenDeclInfo?.declTypeLabel || '',
+              declDate: chosenDeclInfo?.submitDateStr || '',
+              declNo: chosenDeclInfo?.docNo || '',
+              replaceEdvPeriod: Boolean(chosenDeclInfo?.periodLabel || periodOpt.azLabel),
+              fromPortalExcel: true,
+            };
+            const saveRes = await apiReq('POST', '/api/ext/extract-result', {
+              companyId: opts.companyId || comp.id,
+              portal: 'vergi',
+              docType: 'vergi_evezlesen',
+              headers: parsed.headers,
+              rows: parsed.rows,
+              pagesRead: 1,
+              saveToDb: true,
+              meta: edvMeta,
+            });
+            if (saveRes?.ok) {
+              const dbStats = saveRes.data?.dbStats || {};
+              const periodShow = edvMeta.edvPeriod || 'sonuncu';
+              const msg = parsed.rows.length > 0
+                ? `Əvəzləşmə (${periodShow}): ${parsed.rows.length} qaimə (+${dbStats.new_count || 0} yeni, ${dbStats.updated_count || 0} yenilənən)`
+                : `Əvəzləşmə (${periodShow}): 0 qaimə`;
+              await reportEdv(msg, `Vergi ƏDV: ${msg}${edvMeta.declType ? ' [' + edvMeta.declType + ']' : ''}`);
+              if (!opts._fromAutoSync) await setOverlayStatus(`✓ ${msg}`);
+              return {
+                ok: true,
+                mode: 'edv_evezlesme',
+                empty: parsed.rows.length === 0,
+                rowCount: parsed.rows.length,
+                edvPeriod: edvMeta.edvPeriod,
+                declType: edvMeta.declType,
+                dbStats,
+              };
+            }
+          }
+        }
+      }
+      // Step 5 Fallback: If Excel didn't arrive / binary .xls, try extracting visible Əlavə 1 table via DOM across frames
+      for (const item of framesForExcel.length ? framesForExcel : getAllLiveFrames(win)) {
+        const tblSel = await item.frame.executeJavaScript(`(() => {
+          const tbl = [...document.querySelectorAll('table, [role="grid"], .ant-table, .dx-datagrid')].find((t) => t.querySelectorAll('tbody tr, [role="row"]').length > 0);
+          if (!tbl) return '';
+          return tbl.id ? '#' + CSS.escape(tbl.id) : 'table';
+        })()`).catch(() => '');
+        if (tblSel && !item.isChildWin) {
+          const exRes = await runExtract({
+            companyId: opts.companyId || comp.id,
+            portal: 'vergi',
+            docType: 'vergi_evezlesen',
+            frameIndex: item.frameIndex,
+            selector: tblSel,
+            maxPages: 40,
+            autoPaginate: true,
+            allowEmpty: true,
+            saveToDb: true,
+          }).catch(() => null);
+          if (exRes?.ok) {
+            return { ok: true, mode: 'edv_evezlesme', empty: exRes.empty, rowCount: exRes.rowCount, dbStats: exRes.dbStats, edvPeriod: chosenDeclInfo?.periodLabel || periodOpt.azLabel || '' };
+          }
+        }
+      }
+
+      return failEdv('Əlavə 1 Excel faylı endirilmədi və cədvəl oxunmadı.');
+    } finally {
+      closeChildPopups();
+      try {
+        if (typeof dlTempPath === 'string' && dlTempPath && fs.existsSync(dlTempPath)) fs.unlinkSync(dlTempPath);
+      } catch (_) {}
+    }
   }
 
   function buildProbeAndFillAsanScript(cred, portalKey, targetVoen, allowFill, allowPreloginLogout = false, targetCompanyName = '') {
@@ -2775,7 +3839,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       let compOkPortals = 0;
       let compFailPortals = 0;
 
-      // 1. VERGI
+      // 1. VERGI (Qaimələr + ƏDV Bəyannamə Əlavə 1 Əvəzləşmə Excel)
       if (portals.vergi) {
         const authRes = await ensurePortalAuthenticated(win, comp, 'vergi', vergiStartUrl, !loadedInitial, myGen);
         loadedInitial = true;
@@ -2783,32 +3847,77 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         if (authRes.aborted) { await syncReport({ status: 'stopped', verificationCode: '' }); return; }
         if (authRes.ok) {
           await dismissPortalModals(win, myGen);
+          const vergiPeriod = parsePeriodChoice(cmd);
           const curVergiUrl = win && !win.isDestroyed() ? (win.webContents.getURL() || '') : '';
-          if ((!cmd.portalUrls?.vergi || cmd.portalUrls.vergi.includes('/eportal/')) && !curVergiUrl.includes('/eportal/invoice')) {
-            const invRouteUrl = curVergiUrl.startsWith('http://127.0.0.1')
-              ? new URL('/eportal/invoice', curVergiUrl).href
-              : 'https://new.e-taxes.gov.az/eportal/invoice';
-            await syncReport({ portal: 'vergi', steps: { vergi: 'Gələn qaimələrə keçilir...' }, logLine: 'Vergi: Reklam/bildirişlər bağlanır və Gələn qaimələr bölməsinə keçilir...' });
-            await loadAndWait(win, invRouteUrl, 12000).catch(() => false);
-            await sleepInterruptible(650, myGen);
-            await dismissPortalModals(win, myGen);
-            await win.webContents.executeJavaScript(`(() => {
-              const foldAz = (s) => String(s || '').replace(/İ/g, 'i').toLowerCase().replace(/\\u0307/g, '').replace(/\\s+/g, ' ').trim();
-              const vis = (el) => { if (!el) return false; const st = getComputedStyle(el); const r = el.getBoundingClientRect(); return st.visibility !== 'hidden' && st.display !== 'none' && r.width > 0 && r.height > 0; };
-              const incBtn = [...document.querySelectorAll('button, [role="tab"], label, a')].filter(vis).find((el) => /^(gələnlər|gələn\\s*qaimələr)$/.test(foldAz(el.innerText || '')));
-              if (incBtn) { incBtn.click(); return true; }
-              return false;
-            })()`).catch(() => false);
-            await sleepInterruptible(400, myGen);
+          const skipToEdvOnly = cmd.docType === 'vergi_evezlesen';
+          let invOk = true;
+          let invMsg = '';
+          if (!skipToEdvOnly) {
+            if ((!cmd.portalUrls?.vergi || cmd.portalUrls.vergi.includes('/eportal/')) && !curVergiUrl.includes('/eportal/invoice')) {
+              const invRouteUrl = curVergiUrl.startsWith('http://127.0.0.1')
+                ? new URL('/eportal/invoice', curVergiUrl).href
+                : 'https://new.e-taxes.gov.az/eportal/invoice';
+              await syncReport({ portal: 'vergi', steps: { vergi: 'Gələn qaimələrə keçilir...' }, logLine: 'Vergi: Reklam/bildirişlər bağlanır və Gələn qaimələr bölməsinə keçilir...' });
+              await loadAndWait(win, invRouteUrl, 12000).catch(() => false);
+              await sleepInterruptible(650, myGen);
+              await dismissPortalModals(win, myGen);
+              await win.webContents.executeJavaScript(`(() => {
+                const foldAz = (s) => String(s || '').replace(/İ/g, 'i').toLowerCase().replace(/\\u0307/g, '').replace(/\\s+/g, ' ').trim();
+                const vis = (el) => { if (!el) return false; const st = getComputedStyle(el); const r = el.getBoundingClientRect(); return st.visibility !== 'hidden' && st.display !== 'none' && r.width > 0 && r.height > 0; };
+                const incBtn = [...document.querySelectorAll('button, [role="tab"], label, a')].filter(vis).find((el) => /^(gələnlər|gələn\\s*qaimələr)$/.test(foldAz(el.innerText || '')));
+                if (incBtn) { incBtn.click(); return true; }
+                return false;
+              })()`).catch(() => false);
+              await sleepInterruptible(400, myGen);
+            }
+            await syncReport({ portal: 'vergi', steps: { vergi: vergiPeriod.year ? `Qaimələr (${vergiPeriod.azLabel})...` : 'Qaimələr oxunur...' }, logLine: `Vergi qaimələri yoxlanılır${vergiPeriod.year ? ' (' + vergiPeriod.azTextLabel + ')' : ''}...` });
+            const invRes = await runAnalyzeInvoices({
+              companyId: comp.id,
+              portal: 'vergi',
+              docType: 'both',
+              dateFrom: vergiPeriod.dateFrom || cmd.dateFrom || null,
+              dateTo: vergiPeriod.dateTo || cmd.dateTo || null,
+              _fromAutoSync: true,
+            }, true).catch((e) => ({ ok: false, error: e.message }));
+            invOk = Boolean(invRes?.ok || invRes?.dbStats || invRes?.upToDate);
+            invMsg = invRes?.dbStats
+              ? `+${invRes.dbStats.new_count} yeni, ${invRes.dbStats.updated_count} yenilənən`
+              : (invRes?.upToDate ? 'aktual' : (invRes?.error || 'məlumat oxunmadı'));
           }
-          await syncReport({ portal: 'vergi', steps: { vergi: 'Qaimələr oxunur...' }, logLine: 'Vergi qaimələri yoxlanılır...' });
-          const invRes = await runAnalyzeInvoices({ companyId: comp.id, portal: 'vergi', docType: 'both', _fromAutoSync: true }, true).catch((e) => ({ ok: false, error: e.message }));
-          const vOk = Boolean(invRes?.ok || invRes?.dbStats || invRes?.upToDate);
-          const vMsg = invRes?.dbStats
-            ? `+${invRes.dbStats.new_count} yeni, ${invRes.dbStats.updated_count} yenilənən`
-            : (invRes?.upToDate ? 'aktual' : (invRes?.error || 'məlumat oxunmadı'));
-          // Run any saved custom Vergi table flows (e.g. vergi_evezlesen, edv_depozit)
-          const extraFlows = activeFlows.filter((f) => f.portal === 'vergi' && !['gelen_qaime', 'geden_qaime'].includes(f.doc_type));
+
+          // Automated ƏDV Əvəzləşmə (Bəyannamələr -> Əlavə dəyər vergisi -> Sonuncu bəyannamə -> Əlavə 1 Excel)
+          let edvMsg = '';
+          let edvWarn = '';
+          const shouldRunEdv = portals.vergiEdv !== false && !cmd.skipEdv;
+          if (shouldRunEdv) {
+            const isLocalMockUrl = /^https?:\/\/127\.0\.0\.1[:/]/i.test(curVergiUrl);
+            let hasMockEdvMenu = true;
+            if (isLocalMockUrl && !cmd.syncPeriod && !skipToEdvOnly) {
+              hasMockEdvMenu = await win.webContents.executeJavaScript(`(() => {
+                const t = String(document.body?.innerText || '').replace(/İ/g, 'i').toLowerCase();
+                return /bəyannamə|əlavə\\s*dəyər\\s*vergisi|əlavə\\s*1/.test(t);
+              })()`).catch(() => false);
+            }
+            if (!isLocalMockUrl || hasMockEdvMenu || cmd.syncPeriod || skipToEdvOnly) {
+              const edvRes = await runVergiEdvEvezlesme(win, comp, {
+                companyId: comp.id,
+                syncPeriod: cmd.syncPeriod || null,
+                dateFrom: cmd.dateFrom || null,
+                dateTo: cmd.dateTo || null,
+                _fromAutoSync: true,
+              }, myGen).catch((e) => ({ ok: false, error: e.message }));
+              if (edvRes?.ok) {
+                const rCnt = Number(edvRes.rowCount || 0);
+                const pLbl = edvRes.edvPeriod || vergiPeriod.azLabel || 'sonuncu';
+                edvMsg = `Əvəzləşmə (${pLbl}): ${rCnt}`;
+              } else if (edvRes?.error) {
+                edvWarn = edvRes.error;
+              }
+            }
+          }
+
+          // Run any saved custom Vergi table flows (excluding vergi_evezlesen already handled natively)
+          const extraFlows = activeFlows.filter((f) => f.portal === 'vergi' && !['gelen_qaime', 'geden_qaime', 'vergi_evezlesen'].includes(f.doc_type));
           for (const fl of extraFlows) {
             let st = {};
             try { st = JSON.parse(fl.steps_json || '{}'); } catch (_) {}
@@ -2819,6 +3928,13 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
               await runExtract({ companyId: comp.id, portal: 'vergi', docType: fl.doc_type, frameIndex: Number(st.frameIndex || 0), selector: st.selector, saveToDb: true }).catch(() => {});
             }
           }
+
+          const vOk = skipToEdvOnly ? Boolean(edvMsg && !edvWarn) : Boolean(invOk && !edvWarn);
+          const vParts = [];
+          if (!skipToEdvOnly && invMsg) vParts.push(`Qaimə: ${invMsg}`);
+          if (edvMsg) vParts.push(edvMsg);
+          if (edvWarn) vParts.push(`⚠ ƏDV: ${edvWarn}`);
+          const vMsg = vParts.join(' · ') || 'məlumat oxunmadı';
           if (vOk) {
             compOkPortals++; totalOkPortals++;
             await syncReport({ steps: { vergi: `✓ ${vMsg}` }, logLine: `Vergi: ${vMsg}` });
@@ -3182,92 +4298,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           let isbTotalRows = 0;
           let isbNotes = [];
 
-          // Built-in: İşçilərin siyahısı/Üzləşmə + "Məlumatları üzləşdir" + Export Excel import (unless custom flow overrides isb_isciler)
-          const parseDownloadedIsbExcel = async (filePath) => {
-            const buf = fs.readFileSync(filePath);
-            if (!buf || !buf.length) return { headers: [], rows: [] };
-            let grid = [];
-            const fmtCell = (v) => {
-              if (v == null) return '';
-              if (v instanceof Date) {
-                const d = String(v.getDate()).padStart(2, '0');
-                const m = String(v.getMonth() + 1).padStart(2, '0');
-                const y = v.getFullYear();
-                return `${d}.${m}.${y}`;
-              }
-              if (typeof v === 'object') {
-                if (Array.isArray(v.richText)) return v.richText.map((x) => x.text || '').join('').trim();
-                if (v.result !== undefined) return fmtCell(v.result);
-                if (v.text !== undefined) return String(v.text).trim();
-              }
-              return String(v).replace(/\s+/g, ' ').trim();
-            };
-
-            if (buf[0] === 0x50 && buf[1] === 0x4B) {
-              const wb = new ExcelJS.Workbook();
-              await wb.xlsx.readFile(filePath);
-              const ws = wb.worksheets.find((s) => s.actualRowCount > 0) || wb.worksheets[0];
-              if (ws) {
-                const maxC = Math.max(ws.columnCount || 0, 1);
-                ws.eachRow({ includeEmpty: false }, (row) => {
-                  const arr = [];
-                  const rowCols = Math.max(maxC, row.cellCount || 0);
-                  for (let ci = 1; ci <= rowCols; ci++) {
-                    arr.push(fmtCell(row.getCell(ci).value));
-                  }
-                  if (arr.some((x) => x !== '')) grid.push(arr);
-                });
-              }
-            } else {
-              const headTxt = buf.slice(0, 2048).toString('utf8');
-              if (/<table\b|<tr\b/i.test(headTxt)) {
-                const full = buf.toString('utf8');
-                const dec = (s) => String(s || '')
-                  .replace(/<[^>]+>/g, ' ')
-                  .replace(/&nbsp;/gi, ' ')
-                  .replace(/&amp;/gi, '&')
-                  .replace(/&quot;/gi, '"')
-                  .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
-                  .replace(/\s+/g, ' ')
-                  .trim();
-                const trMatches = full.match(/<tr\b[\s\S]*?<\/tr>/gi) || [];
-                for (const tr of trMatches) {
-                  const cells = tr.match(/<t[hd]\b[\s\S]*?<\/t[hd]>/gi) || [];
-                  const arr = cells.map((c) => dec(c));
-                  if (arr.some((x) => x !== '')) grid.push(arr);
-                }
-              } else {
-                const lines = buf.toString('utf8').replace(/^\uFEFF/, '').split(/\r?\n/).filter((l) => l.trim());
-                const sep = lines[0]?.includes(';') ? ';' : (lines[0]?.includes('\t') ? '\t' : ',');
-                grid = lines.map((l) => l.split(sep).map((c) => c.replace(/^"|"$/g, '').trim()));
-              }
-            }
-            if (!grid.length) return { headers: [], rows: [] };
-
-            let hdrIdx = 0;
-            for (let i = 0; i < Math.min(8, grid.length); i++) {
-              const rowTxt = grid[i].join(' ').replace(/İ/g, 'i').toLowerCase().replace(/\u0307/g, '');
-              const nonEmpty = grid[i].filter((x) => x !== '').length;
-              if (nonEmpty >= 3 && /f[iı]n|tam\s*ad|müq\.?\s*n[oö]|sığorta|əmək\s*haqq|status|vəzifə/.test(rowTxt)) {
-                hdrIdx = i;
-                break;
-              }
-            }
-            const rawHdr = grid[hdrIdx] || [];
-            const keepCols = [];
-            for (let c = 0; c < rawHdr.length; c++) {
-              const hasColData = Boolean(rawHdr[c]) || grid.slice(hdrIdx + 1).some((r) => Boolean(r[c]));
-              if (hasColData) keepCols.push(c);
-            }
-            const headers = keepCols.map((c, idx) => rawHdr[c] || `Sütun_${idx + 1}`);
-            const rows = grid
-              .slice(hdrIdx + 1)
-              .map((r) => keepCols.map((c) => r[c] ?? ''))
-              .filter((r) => r.filter((x) => x !== '').length >= 2)
-              .filter((r) => !/^cəmi\b|^yekun\b/i.test(String(r[0] || r[1] || '').trim()));
-            return { headers, rows };
-          };
-
+          // Built-in: İşçilərin siyahısı/Üzləşmə + "Məlumatları üzləşdir" + Export Excel import (reusing shared parseDownloadedExcelFile / downloadPortalExcel)
           const hasCustomIscilerFlow = isbFlows.some((f) => f.doc_type === 'isb_isciler' && (() => { try { return Boolean(JSON.parse(f.steps_json || '{}').selector); } catch (_) { return false; } })());
           if (!hasCustomIscilerFlow) {
             await syncReport({ portal: 'isb', steps: { isb: 'İşçilər/Üzləşmə açılır...' }, logLine: 'İSB: «İşçilərin siyahısının / ƏƏSMN ilə yoxlanması» bölməsi açılır...' });
@@ -3326,13 +4357,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
                 return !/işçilərin\\s*siyahısı\\s*\\/\\s*üzləşmə/.test(txt) && !/məlumatlar[iı]\\s*üzləşd[iı]r/.test(txt);
               })()`).catch(() => false);
               if (stillDash && navRes.point) {
-                try {
-                  win.webContents.focus();
-                  win.webContents.sendInputEvent({ type: 'mouseMove', x: navRes.point.x, y: navRes.point.y });
-                  win.webContents.sendInputEvent({ type: 'mouseDown', x: navRes.point.x, y: navRes.point.y, button: 'left', clickCount: 1 });
-                  await sleepInterruptible(45, myGen);
-                  if (win && !win.isDestroyed()) win.webContents.sendInputEvent({ type: 'mouseUp', x: navRes.point.x, y: navRes.point.y, button: 'left', clickCount: 1 });
-                } catch (_) {}
+                await hwClickPoint(win, navRes.point, myGen);
                 await waitInFlightLoad(win, 8000);
                 await sleepInterruptible(1000, myGen);
               }
@@ -3520,46 +4545,12 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
               if (excelBtnInfo?.found && win && !win.isDestroyed()) {
                 await syncReport({ portal: 'isb', steps: { isb: 'Excel endirilir...' }, logLine: 'İSB: Cədvəlin Excel faylı endirilir və oxunur...' });
                 let dlTempPath = '';
-                let gotWillDownload = false;
                 try {
-                  const dlPromise = new Promise((resolve) => {
-                    const timer = setTimeout(() => {
-                      try { win.webContents.session.removeListener('will-download', onDl); } catch (_) {}
-                      resolve(null);
-                    }, 18000);
-                    const onDl = (_ev, item) => {
-                      gotWillDownload = true;
-                      const fname = String(item.getFilename() || 'isb_export.xlsx').replace(/[^\w.\-]/g, '_');
-                      dlTempPath = path.join(os.tmpdir(), `pm_isb_${Date.now()}_${fname}`);
-                      try { item.setSavePath(dlTempPath); } catch (_) {}
-                      item.once('done', (_e2, state) => {
-                        clearTimeout(timer);
-                        resolve(state === 'completed' ? dlTempPath : null);
-                      });
-                    };
-                    win.webContents.session.once('will-download', onDl);
-                  });
-
                   const tgtFrame = win.webContents.mainFrame.framesInSubtree[excelBtnInfo.frameIndex] || win.webContents.mainFrame;
-                  await tgtFrame.executeJavaScript(`(() => {
-                    const el = document.querySelector('[data-pm-isb-excel="1"]');
-                    if (el) { el.removeAttribute('data-pm-isb-excel'); el.click(); }
-                  })()`).catch(() => {});
-
-                  await sleepInterruptible(1600, myGen);
-                  if (!gotWillDownload && excelBtnInfo.point && win && !win.isDestroyed()) {
-                    try {
-                      win.webContents.focus();
-                      win.webContents.sendInputEvent({ type: 'mouseMove', x: excelBtnInfo.point.x, y: excelBtnInfo.point.y });
-                      win.webContents.sendInputEvent({ type: 'mouseDown', x: excelBtnInfo.point.x, y: excelBtnInfo.point.y, button: 'left', clickCount: 1 });
-                      await sleepInterruptible(45, myGen);
-                      if (win && !win.isDestroyed()) win.webContents.sendInputEvent({ type: 'mouseUp', x: excelBtnInfo.point.x, y: excelBtnInfo.point.y, button: 'left', clickCount: 1 });
-                    } catch (_) {}
-                  }
-
-                  const completedPath = await dlPromise;
-                  if (completedPath && fs.existsSync(completedPath)) {
-                    const parsed = await parseDownloadedIsbExcel(completedPath);
+                  const dlRes = await downloadPortalExcel(win, win, tgtFrame, { ...excelBtnInfo, attrSel: '[data-pm-isb-excel="1"]' }, myGen, 'isb');
+                  dlTempPath = dlRes.completedPath || dlRes.dlTempPath || '';
+                  if (dlRes.completedPath && fs.existsSync(dlRes.completedPath)) {
+                    const parsed = await parseDownloadedExcelFile(dlRes.completedPath, 'isb_isciler');
                     if (parsed.headers.length >= 3 && parsed.rows.length > 0) {
                       const saveRes = await apiReq('POST', '/api/ext/extract-result', {
                         companyId: comp.id,
@@ -3774,6 +4765,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       return fetchAndSaveEmasBatches(win, cmd);
     }
     if (cmd.action === 'fetch_full_invoices') return runAnalyzeInvoices(cmd, true);
+    if (cmd.action === 'fetch_vergi_evezlesen') return runAnalyzeInvoices({ ...cmd, docType: 'vergi_evezlesen' }, true);
     if (cmd.action === 'extract') return runExtract(cmd);
     if (cmd.action === 'inspect') return runInspect();
     if (cmd.action === 'pick') {
@@ -3880,17 +4872,34 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     ipcMain.on('pm-portal:picked', (_e, picked) => {
       apiReq('POST', '/api/ext/picked', { picked }).catch(() => {});
     });
+    const detectFloatingDocType = async () => {
+      if (!portalWin || portalWin.isDestroyed()) return 'both';
+      const u = (portalWin.webContents.getURL() || '').toLowerCase();
+      if (!u.includes('e-taxes.gov.az') && detectPortal(u) !== 'vergi') return 'both';
+      for (const item of getAllLiveFrames(portalWin)) {
+        const isEdv = await item.frame.executeJavaScript(`(() => {
+          const t = String(document.body?.innerText || '').replace(/İ/g, 'i').toLowerCase().replace(/\\u0307/g, '');
+          return /əvəzləşdirmə\\s*üçün\\s*(elektron\\s*)?qaimə|əlavə\\s*dəyər\\s*vergisi|göndəril(ən|miş)\\s*bəyannamə/.test(t) && !/e-qaimə-faktura\\s*yarat/.test(t);
+        })()`).catch(() => false);
+        if (isEdv) return 'vergi_evezlesen';
+      }
+      return 'both';
+    };
     ipcMain.handle('pm-portal:analyze-invoices', async () => {
       if (cmdBusy) return { ok: false, error: 'Başqa əməliyyat davam edir.' };
       cmdBusy = true;
-      try { return await runAnalyzeInvoices({ docType: 'both', singleIfOpen: false }, false); }
-      finally { cmdBusy = false; }
+      try {
+        const dt = await detectFloatingDocType();
+        return await runAnalyzeInvoices({ docType: dt, singleIfOpen: false }, false);
+      } finally { cmdBusy = false; }
     });
     ipcMain.handle('pm-portal:fetch-full-invoices', async () => {
       if (cmdBusy) return { ok: false, error: 'Başqa yükləmə davam edir.' };
       cmdBusy = true;
-      try { return await runAnalyzeInvoices({ docType: 'both', singleIfOpen: false }, true); }
-      finally { cmdBusy = false; }
+      try {
+        const dt = await detectFloatingDocType();
+        return await runAnalyzeInvoices({ docType: dt, singleIfOpen: false }, true);
+      } finally { cmdBusy = false; }
     });
     ipcMain.handle('pm-desktop:open-portal', (_e, url, opts) => {
       openPortal(url, opts || {});

@@ -188,12 +188,13 @@ function normalizeSyncPortals(raw) {
     const p = typeof raw === 'string' ? JSON.parse(raw || '{}') : (raw || {});
     return {
       vergi: p.vergi !== false,
+      vergiEdv: p.vergiEdv !== false,
       emas: p.emas !== false,
       isb: Boolean(p.isb),
       gomruk: Boolean(p.gomruk),
     };
   } catch (_) {
-    return { vergi: true, emas: true, isb: false, gomruk: false };
+    return { vergi: true, vergiEdv: true, emas: true, isb: false, gomruk: false };
   }
 }
 
@@ -926,6 +927,7 @@ function upsertDocuments(companyId, portal, docType, records, syncToken = null) 
     } catch (_) {}
   }
 
+  const keepKeys = [...deduped.keys()];
   return {
     read_count: records.length,
     unique_in_batch: deduped.size,
@@ -933,7 +935,48 @@ function upsertDocuments(companyId, portal, docType, records, syncToken = null) 
     new_count: newCount,
     updated_count: updatedCount,
     unchanged_count: unchangedCount,
+    keep_keys: keepKeys,
   };
+}
+
+/**
+ * Remove stale vergi_evezlesen rows from the same EDV declaration period when
+ * a newer declaration (Cari -> Deqiqlesdirilmis / Kameral) replaces it cleanly,
+ * without touching rows from other reporting periods.
+ */
+function reconcileEdvPeriodDocuments(companyId, edvPeriod, keepUniqueKeys = []) {
+  const cid = Number(companyId || 0);
+  const period = String(edvPeriod || '').trim();
+  if (!cid || !period || !getCompanyRow(cid)) return 0;
+  const ctx = getCompanyCtx(cid);
+  const cdb = ctx.db;
+  const keepSet = new Set((keepUniqueKeys || []).map(String));
+  const rows = cdb.prepare(
+    "SELECT id, unique_key, payload_json FROM documents WHERE portal = 'vergi' AND doc_type = 'vergi_evezlesen'"
+  ).all();
+  const staleIds = [];
+  for (const r of rows) {
+    if (keepSet.has(String(r.unique_key))) continue;
+    let pld = {};
+    try { pld = JSON.parse(r.payload_json || '{}'); } catch (_) {}
+    const rowPeriod = String(pld['ƏDV dövrü'] || pld.edvPeriod || '').trim();
+    if (rowPeriod === period) staleIds.push(r.id);
+  }
+  if (!staleIds.length) return 0;
+  cdb.exec('BEGIN');
+  try {
+    const delHist = cdb.prepare('DELETE FROM document_history WHERE document_id = ?');
+    const delDoc = cdb.prepare('DELETE FROM documents WHERE id = ?');
+    for (const id of staleIds) {
+      delHist.run(id);
+      delDoc.run(id);
+    }
+    cdb.exec('COMMIT');
+  } catch (e) {
+    cdb.exec('ROLLBACK');
+    throw e;
+  }
+  return staleIds.length;
 }
 
 function getDashboard(companyId) {
@@ -1160,6 +1203,7 @@ module.exports = {
   updateSyncRun,
   logError,
   upsertDocuments,
+  reconcileEdvPeriodDocuments,
   getDashboard,
   listDocuments,
   getDocumentById,

@@ -666,7 +666,8 @@ function getGenericDocMeta(doc, pld) {
   const flatPairs = collectScalarPairs(pld || {});
   const directAmtCandidates = [
     pld?.amount, pld?.totalAmount, pld?.total, pld?.sum, pld?.yekun,
-    pld?.['Yekun məbləğ'], pld?.['Məbləğ'], pld?.['Əvəzləşən məbləğ'], pld?.['ƏDV məbləği'],
+    pld?.['Əvəzləşdirilən ƏDV məbləği'], pld?.['Əvəzləşdirilən məbləğ'], pld?.['Əvəzləşən məbləğ'], pld?.['Əvəzləşən ƏDV'],
+    pld?.['Yekun məbləğ'], pld?.['Məbləğ'], pld?.['ƏDV məbləği'],
     pld?.['Cəmi məbləğ'], pld?.['Sığorta haqqı'], pld?.['Ödəniş məbləği'], pld?.['Qalıq'],
   ];
   let numAmount = null;
@@ -1033,16 +1034,17 @@ function updateDownloadButtons(count, isUpToDate = false) {
   const mainBtn = $('#btnDownloadAnalyzed');
   const okBtn = $('#btnConfirmDownloadOk');
   const isEmas = currentPlan?.mode === 'emas_docs' || $('#pilotPortal')?.value === 'emas';
+  const isEdv = currentPlan?.mode === 'edv_evezlesme' || $('#invDirSelect')?.value === 'vergi_evezlesen';
   if (mainBtn) {
     mainBtn.disabled = !count;
     mainBtn.textContent = count > 0
-      ? (isEmas ? `2. İçləri ilə Yüklə (${count})` : `2. Yüklə (${count})`)
+      ? (isEdv ? '2. Əlavə 1 Excel Yüklə' : (isEmas ? `2. İçləri ilə Yüklə (${count})` : `2. Yüklə (${count})`))
       : (isUpToDate ? '✓ Baza aktualdır' : (isEmas ? '2. İçləri ilə Yüklə' : '2. Avtomat Yüklə'));
   }
   if (okBtn) {
     okBtn.disabled = !count;
     okBtn.textContent = count > 0
-      ? `✓ OK — ${isEmas ? 'İçləri ilə Yüklə' : 'Yüklə'} (${count})`
+      ? (isEdv ? '✓ OK — Əlavə 1 Excel Yüklə' : `✓ OK — ${isEmas ? 'İçləri ilə Yüklə' : 'Yüklə'} (${count})`)
       : (isEmas ? 'Yeni sənəd yoxdur' : 'Yeni qaimə yoxdur');
   }
 }
@@ -1099,6 +1101,31 @@ async function renderAnalysisSummary(s) {
       </div>
     `;
     updateDownloadButtons(s.toFetchCount, s.toFetchCount === 0);
+    notice('');
+    return;
+  }
+
+  if (s.mode === 'edv_evezlesme') {
+    const pTxt = s.edvPeriod || 'Ən sonuncu dövr';
+    const declTxt = [s.declType, s.declDate || s.declNo].filter(Boolean).join(' · ');
+    box.className = 'analyze-box';
+    box.innerHTML = `
+      <div class="row" style="justify-content:space-between; align-items:center;">
+        <div><strong>Şirkət:</strong> ${esc(s.companyName || 'Seçilmiş şirkət')} ${s.companyVoen ? `(<code>${esc(s.companyVoen)}</code>)` : ''}</div>
+        <div style="font-size:12.5px; color:var(--muted);">Vergi → ƏDV Bəyannaməsi → Əlavə 1</div>
+      </div>
+      <div class="stat-strip">
+        <div class="stat-chip"><div class="stat-chip-label">Hesabat dövrü</div><div class="stat-chip-val">${esc(pTxt)}</div></div>
+        <div class="stat-chip highlight"><div class="stat-chip-label">Seçilmiş son bəyannamə</div><div class="stat-chip-val">${esc(s.declType || 'Sonuncu')}</div></div>
+        <div class="stat-chip"><div class="stat-chip-label">Tarix / №</div><div class="stat-chip-val" style="font-size:14px;">${esc(s.declDate || s.declNo || '—')}</div></div>
+      </div>
+      <div class="checkpoint-msg"><strong>${esc(pTxt)}</strong> dövrünə aid sonuncu ƏDV bəyannaməsi (${esc(declTxt || 'Əlavə 1')}) tapıldı. İndi «Əlavə 1 · Əvəzləşdirmə üçün elektron qaimələr» Excel-i endirilib bazaya yazılacaq.</div>
+      <div class="row" style="margin-top:10px;">
+        <button id="btnConfirmDownloadOk" class="btn ok" type="button">✓ OK — Əlavə 1 Excel Yüklə</button>
+        <button id="btnCancelAnalysis" class="btn" type="button">Bağla</button>
+      </div>
+    `;
+    updateDownloadButtons(1, false);
     notice('');
     return;
   }
@@ -1272,7 +1299,12 @@ async function renderExtractResult(data) {
       updateDownloadButtons(0, false);
       if (progressFill) progressFill.style.width = '100%';
       if (progressText) {
-        progressText.textContent = `✅ Tamamlandı: ${st.new_count} yeni, ${st.updated_count} yenilənən qaimə yazıldı${skipped ? ` (${skipped} mövcud ötürüldü)` : ''}.`;
+        const extraRemoved = st.removed_count ? ` (${st.removed_count} köhnə sətir yenisi ilə əvəzləndi)` : '';
+        const isEdvRes = data.docType === 'vergi_evezlesen' || Boolean(data.meta?.edvPeriod);
+        const periodInfo = data.meta?.edvPeriod ? ` (${data.meta.edvPeriod}${data.meta?.declType ? ' · ' + data.meta.declType : ''})` : '';
+        progressText.textContent = isEdvRes
+          ? `✅ Tamamlandı${periodInfo}: ${st.new_count} yeni, ${st.updated_count} yenilənən qaimə yazıldı${extraRemoved}${skipped ? ` (${skipped} dəyişmədi)` : ''}.`
+          : `✅ Tamamlandı: ${st.new_count} yeni, ${st.updated_count} yenilənən qaimə yazıldı${skipped ? ` (${skipped} mövcud ötürüldü)` : ''}.`;
       }
       const noteEl = $('#syncNoteBox');
       if (noteEl) {
@@ -1411,6 +1443,7 @@ async function loadCompanies() {
             <label style="font-size:11px;">Avto-Yeniləmə Portalları</label>
             <div class="row" style="gap:10px;padding:3px 0;font-size:12px;">
               <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" data-sync-portal="${c.id}:vergi" ${sp.vergi ? 'checked' : ''} /> Vergi</label>
+              <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;" title="Bəyannamələr → Əlavə dəyər vergisi → Əlavə 1 Excel"><input type="checkbox" data-sync-portal="${c.id}:vergiEdv" ${sp.vergiEdv !== false ? 'checked' : ''} /> ƏDV Əvəzləşmə</label>
               <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" data-sync-portal="${c.id}:emas" ${sp.emas ? 'checked' : ''} /> ƏMAS</label>
               <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" data-sync-portal="${c.id}:isb" ${sp.isb ? 'checked' : ''} /> İSB</label>
               <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" data-sync-portal="${c.id}:gomruk" ${sp.gomruk ? 'checked' : ''} /> Gömrük</label>
@@ -2644,6 +2677,71 @@ document.addEventListener('DOMContentLoaded', async () => {
     notice('Portal sessiyası təmizləndi — indi yeni ASAN İmza ilə daxil ola bilərsiniz.', 'ok');
   });
 
+  const AZ_PERIOD_MONTHS = ['Yanvar', 'Fevral', 'Mart', 'Aprel', 'May', 'İyun', 'İyul', 'Avqust', 'Sentyabr', 'Oktyabr', 'Noyabr', 'Dekabr'];
+  const populatePeriodSelects = () => {
+    const curY = new Date().getFullYear();
+    const years = [''];
+    for (let y = curY + 1; y >= 2022; y--) years.push(String(y));
+    const yHtml = years.map((y) => `<option value="${y}">${y || 'Sonuncu (Avto)'}</option>`).join('');
+    const mHtml = ['<option value="">Bütün / Son ay</option>', ...AZ_PERIOD_MONTHS.map((m, idx) => `<option value="${idx + 1}">${String(idx + 1).padStart(2, '0')} · ${m}</option>`)].join('');
+    ['#syncPeriodYear', '#pilotPeriodYear'].forEach((s) => { if ($(s)) $(s).innerHTML = yHtml; });
+    ['#syncPeriodMonth', '#pilotPeriodMonth'].forEach((s) => { if ($(s)) $(s).innerHTML = mHtml; });
+  };
+  populatePeriodSelects();
+
+  const buildPeriodObject = (yearVal, monthVal) => {
+    const year = Number(yearVal || 0);
+    const month = Number(monthVal || 0);
+    if (!year) return null;
+    const mm = month ? String(month).padStart(2, '0') : '';
+    const lastDay = month ? new Date(year, month, 0).getDate() : 31;
+    return {
+      year,
+      month: month || 0,
+      key: month ? `${year}-${mm}` : `${year}`,
+      azLabel: month ? `${mm}.${year}` : `${year}`,
+      dateFrom: month ? `${year}-${mm}-01` : `${year}-01-01`,
+      dateTo: month ? `${year}-${mm}-${String(lastDay).padStart(2, '0')}` : `${year}-12-31`,
+    };
+  };
+  const getSelectedSyncPeriod = () => buildPeriodObject($('#syncPeriodYear')?.value, $('#syncPeriodMonth')?.value);
+
+  const applyPeriodSelection = (yearVal, monthVal, fromPilot = false) => {
+    const yStr = String(yearVal || '');
+    const mStr = yStr ? String(monthVal || '') : '';
+    ['#syncPeriodYear', '#pilotPeriodYear'].forEach((s) => { if ($(s)) $(s).value = yStr; });
+    ['#syncPeriodMonth', '#pilotPeriodMonth'].forEach((s) => {
+      if (!$(s)) return;
+      $(s).value = mStr;
+      $(s).disabled = !yStr;
+    });
+    const per = buildPeriodObject(yStr, mStr);
+    try { localStorage.setItem('pm_sync_period_v1', JSON.stringify(per ? { year: per.year, month: per.month } : { year: 0, month: 0 })); } catch (_) {}
+    if ($('#invDateFrom') && $('#invDateTo')) {
+      if (per) {
+        $('#invDateFrom').value = per.dateFrom;
+        $('#invDateTo').value = per.dateTo;
+      } else if (fromPilot) {
+        $('#invDateFrom').value = '';
+        $('#invDateTo').value = '';
+      }
+    }
+    const btnAll = $('#btnSyncAllCompanies');
+    if (btnAll) {
+      btnAll.textContent = per ? `⚡ Hamısını Yenilə (${per.azLabel})` : '⚡ Hamısını Yenilə';
+    }
+  };
+  try {
+    const savedPer = JSON.parse(localStorage.getItem('pm_sync_period_v1') || '{}');
+    applyPeriodSelection(savedPer.year || '', savedPer.month || '');
+  } catch (_) {
+    applyPeriodSelection('', '');
+  }
+  $('#syncPeriodYear')?.addEventListener('change', () => applyPeriodSelection($('#syncPeriodYear').value, $('#syncPeriodMonth')?.value, true));
+  $('#syncPeriodMonth')?.addEventListener('change', () => applyPeriodSelection($('#syncPeriodYear')?.value, $('#syncPeriodMonth').value, true));
+  $('#pilotPeriodYear')?.addEventListener('change', () => { applyPeriodSelection($('#pilotPeriodYear').value, $('#pilotPeriodMonth')?.value, true); resetAnalysis(); });
+  $('#pilotPeriodMonth')?.addEventListener('change', () => { applyPeriodSelection($('#pilotPeriodYear')?.value, $('#pilotPeriodMonth').value, true); resetAnalysis(); });
+
   const resetAnalysis = () => {
     currentPlan = null;
     $('#analyzeBox')?.classList.add('hidden');
@@ -2678,6 +2776,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
       $('#syncBox')?.classList.add('hidden');
       const selPortal = $('#pilotPortal')?.value || 'vergi';
+      const syncPeriod = getSelectedSyncPeriod();
       await api('/api/ext/command', {
         method: 'POST',
         body: JSON.stringify({
@@ -2687,10 +2786,18 @@ document.addEventListener('DOMContentLoaded', async () => {
           docType: selPortal === 'vergi' ? $('#invDirSelect').value : ($('#selDocType')?.value || DEFAULT_DOCTYPE_BY_PORTAL[selPortal] || 'emas_auto'),
           dateFrom,
           dateTo,
+          syncPeriod,
         }),
       });
       wakeExtension();
-      notice(selPortal === 'emas' ? 'ƏMAS səhifəsi və sənəd siyahısı yoxlanılır...' : 'Portal yoxlanılır və bazadakı son qaimə ilə müqayisə edilir...', 'info');
+      notice(
+        selPortal === 'emas'
+          ? 'ƏMAS səhifəsi və sənəd siyahısı yoxlanılır...'
+          : ($('#invDirSelect')?.value === 'vergi_evezlesen'
+            ? `Vergi ƏDV Əvəzləşmə (Bəyannamələr → Əlavə dəyər vergisi) yoxlanılır${syncPeriod ? ` · ${syncPeriod.azLabel}` : ''}...`
+            : 'Portal yoxlanılır və bazadakı son qaimə ilə müqayisə edilir...'),
+        'info'
+      );
     } catch (e) {
       const btn = $('#btnAnalyzeInvoices');
       if (btn) {
@@ -2718,6 +2825,25 @@ document.addEventListener('DOMContentLoaded', async () => {
         await triggerAnalyze();
         return;
       }
+      if (currentPlan.mode === 'edv_evezlesme') {
+        const syncPeriod = getSelectedSyncPeriod();
+        await api('/api/ext/command', {
+          method: 'POST',
+          body: JSON.stringify({
+            action: 'fetch_vergi_evezlesen',
+            companyId: currentPlan.companyId || activeCompanyId,
+            portal: 'vergi',
+            docType: 'vergi_evezlesen',
+            syncPeriod,
+            dateFrom: $('#invDateFrom')?.value || null,
+            dateTo: $('#invDateTo')?.value || null,
+          }),
+        });
+        wakeExtension();
+        notice('Əlavə 1 (Əvəzləşdirmə üçün elektron qaimələr) Excel-i endirilir...', 'info');
+        await pollRpaStatus();
+        return;
+      }
       const forceAll = Boolean($('#chkForceAllInvoices')?.checked);
       await api('/api/ext/execute-plan', {
         method: 'POST',
@@ -2739,7 +2865,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
   $('#btnGoToDocs')?.addEventListener('click', () => {
     const dir = $('#invDirSelect')?.value || '';
-    const dt = (dir === 'gelen_qaime' || dir === 'geden_qaime') ? dir : '';
+    const dt = (dir === 'gelen_qaime' || dir === 'geden_qaime' || dir === 'vergi_evezlesen') ? dir : '';
     const p = $('#pilotPortal')?.value || 'vergi';
     openDocsView(p, dt);
   });
@@ -2762,6 +2888,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const uid = $(`[data-asan-uid="${cid}"]`)?.value ?? '';
     const portals = {
       vergi: $(`[data-sync-portal="${cid}:vergi"]`)?.checked !== false,
+      vergiEdv: $(`[data-sync-portal="${cid}:vergiEdv"]`)?.checked !== false,
       emas: $(`[data-sync-portal="${cid}:emas"]`)?.checked !== false,
       isb: Boolean($(`[data-sync-portal="${cid}:isb"]`)?.checked),
       gomruk: Boolean($(`[data-sync-portal="${cid}:gomruk"]`)?.checked),
@@ -2779,10 +2906,19 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (companyIds.length === 1) await persistActiveCompany(companyIds[0]);
       const showWindow = !($('#chkBgSyncMode')?.checked !== false);
       const freshLogin = Boolean(opts.freshLogin);
+      const syncPeriod = getSelectedSyncPeriod();
       const hasIpcTrigger = Boolean(window.pmDesktop?.triggerCommand);
       const res = await api('/api/sync/start', {
         method: 'POST',
-        body: JSON.stringify({ companyIds, showWindow, freshLogin, viaIpc: hasIpcTrigger }),
+        body: JSON.stringify({
+          companyIds,
+          showWindow,
+          freshLogin,
+          syncPeriod,
+          dateFrom: syncPeriod?.dateFrom || null,
+          dateTo: syncPeriod?.dateTo || null,
+          viaIpc: hasIpcTrigger,
+        }),
       });
       if (hasIpcTrigger && res.command) {
         const ipcRes = await window.pmDesktop.triggerCommand(res.command).catch(() => null);
