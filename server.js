@@ -1461,8 +1461,12 @@ const server = http.createServer(async (req, res) => {
         docs = db.listDocuments(companyId, portal, docType, 5000);
       }
 
+      const isbRefDocs = companyId && (!portal || portal === 'emas' || String(docType || '').startsWith('emas_'))
+        ? db.listDocuments(companyId, 'isb', 'isb_isciler', 5000)
+        : [];
       const buf = await excelExporter.generateExcelBuffer({
         docs,
+        isbRefDocs,
         portal,
         singleDoc: Boolean(docId && docs.length === 1),
       });

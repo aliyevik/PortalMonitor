@@ -563,6 +563,7 @@ html, body {
   background: var(--bg-subtle);
   border: 1px solid var(--border);
   font-size: 12px;
+  transition: background-color 0.2s ease, border-color 0.2s ease;
 }
 
 .bg-step-item strong {
@@ -573,6 +574,66 @@ html, body {
   text-overflow: ellipsis;
   max-width: 145px;
 }
+
+.bg-step-item.step-ok {
+  background: #ECFDF5;
+  border-color: #86EFAC;
+}
+.bg-step-item.step-ok span { color: #166534; font-weight: 600; }
+.bg-step-item.step-ok strong { color: #15803D; }
+
+.bg-step-item.step-err {
+  background: #FEE2E2;
+  border-color: #F87171;
+}
+.bg-step-item.step-err span { color: #991B1B; font-weight: 700; }
+.bg-step-item.step-err strong { color: #B91C1C; }
+
+.bg-step-item.step-warn {
+  background: #FEF3C7;
+  border-color: #FBBF24;
+}
+.bg-step-item.step-warn span { color: #92400E; font-weight: 600; }
+.bg-step-item.step-warn strong { color: #B45309; }
+
+.bg-step-item.step-run {
+  background: #EFF6FF;
+  border-color: #93C5FD;
+}
+.bg-step-item.step-run span { color: #1E40AF; font-weight: 600; }
+.bg-step-item.step-run strong { color: #1D4ED8; }
+
+.bg-step-item.step-muted {
+  opacity: 0.8;
+}
+
+[data-theme="dark"] .bg-step-item.step-ok {
+  background: rgba(22, 163, 74, 0.2);
+  border-color: rgba(74, 222, 128, 0.45);
+}
+[data-theme="dark"] .bg-step-item.step-ok span,
+[data-theme="dark"] .bg-step-item.step-ok strong { color: #86EFAC; }
+
+[data-theme="dark"] .bg-step-item.step-err {
+  background: rgba(220, 38, 38, 0.22);
+  border-color: rgba(248, 113, 113, 0.55);
+}
+[data-theme="dark"] .bg-step-item.step-err span,
+[data-theme="dark"] .bg-step-item.step-err strong { color: #FCA5A5; }
+
+[data-theme="dark"] .bg-step-item.step-warn {
+  background: rgba(217, 119, 6, 0.2);
+  border-color: rgba(251, 191, 36, 0.45);
+}
+[data-theme="dark"] .bg-step-item.step-warn span,
+[data-theme="dark"] .bg-step-item.step-warn strong { color: #FDE68A; }
+
+[data-theme="dark"] .bg-step-item.step-run {
+  background: rgba(37, 99, 235, 0.22);
+  border-color: rgba(96, 165, 250, 0.48);
+}
+[data-theme="dark"] .bg-step-item.step-run span,
+[data-theme="dark"] .bg-step-item.step-run strong { color: #93C5FD; }
 
 /* =========================================================
    CENTER MODULAR WINDOWS (BENTO + 5-COLUMN WALL)
@@ -1169,6 +1230,36 @@ tr:nth-child(even) td { background: var(--table-stripe); }
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 10px;
+}
+
+.modal-back-btn {
+  background: rgba(255, 255, 255, 0.14) !important;
+  color: #ffffff !important;
+  border-color: rgba(255, 255, 255, 0.28) !important;
+  font-weight: 700 !important;
+}
+
+.modal-back-btn:hover {
+  background: rgba(255, 255, 255, 0.24) !important;
+}
+
+.inline-section-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.bg-logs-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: var(--muted);
 }
 
 .modal-body { padding: 16px; overflow: auto; }

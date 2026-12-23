@@ -28,7 +28,7 @@
             </span>
           </button>
 
-          <button id="btnBackToHub" class="btn sm back-hub-btn hidden" type="button">← Ana Pəncərələr</button>
+          <button id="btnBackToHub" class="btn sm back-hub-btn hidden" type="button" title="Əvvəlki açılmış hissəyə qayıt (ESC)">← Geri</button>
           <span class="topbar-divider"></span>
           <span class="topbar-page-title" id="topbarTitle">Komanda Mərkəzi</span>
           <span id="rpaStagePill" class="pill stage-pill">Hazır</span>
@@ -226,6 +226,10 @@
           </div>
 
           <div id="bgSyncLogsWrap" class="hidden" style="margin-top:8px;">
+            <div class="bg-logs-bar">
+              <span>Canlı Sinxronizasiya Jurnalı</span>
+              <button id="btnCloseBgLogs" class="btn sm" data-go-back type="button" title="Log panelini bağla (ESC)">← Geri</button>
+            </div>
             <div id="bgSyncLogs" class="log-box" style="height:130px; font-size:11.5px;">Hər hansı bazanın yanında «↻ Yenilə» düyməsini sıxın.</div>
           </div>
         </aside>
@@ -272,7 +276,10 @@
                       <label for="newCompAsanId">ASAN İstifadəçi İD</label>
                       <input id="newCompAsanId" type="text" maxlength="12" placeholder="123456" />
                     </div>
-                    <button id="btnAddCompany" class="btn primary" type="button" style="align-self:flex-end;">Baza Yarat</button>
+                    <div class="row" style="gap:6px; align-self:flex-end;">
+                      <button class="btn sm" data-close-details="addCompanyBox" type="button" title="Bağla (ESC)">← Geri</button>
+                      <button id="btnAddCompany" class="btn primary" type="button">Baza Yarat</button>
+                    </div>
                   </div>
                 </div>
               </details>
@@ -486,7 +493,10 @@
         </div>
 
         <div class="card">
-          <h2 class="card-title" style="margin-bottom:10px;">Portallar üzrə Analiz və Avtomatik Yükləmə</h2>
+          <div class="inline-section-head">
+            <button class="btn sm back-hub-btn" data-go-back type="button" title="Əvvəlki hissəyə qayıt (ESC)">← Geri</button>
+            <h2 class="card-title" style="margin:0;">Portallar üzrə Analiz və Avtomatik Yükləmə</h2>
+          </div>
           <div class="row" style="align-items:flex-end;">
             <div class="field">
               <label for="pilotPortal">Portal</label>
@@ -561,7 +571,10 @@
           <summary>➕ Digər Səhifələri Oxu (Əvəzləşən / ƏDV / ƏMAS / İSB / Gömrük)</summary>
 
           <div class="card" style="margin-top:8px;">
-            <h3 class="card-title" style="font-size:14px;">Açıq Portal Səhifəsindən Məlumat Götürmə</h3>
+            <div class="inline-section-head">
+              <button class="btn sm" data-close-details="advancedSection" type="button" title="Bağla (ESC)">← Geri</button>
+              <h3 class="card-title" style="font-size:14px; margin:0;">Açıq Portal Səhifəsindən Məlumat Götürmə</h3>
+            </div>
             <p class="hint" style="margin-top:0;">Portalda istədiyiniz səhifəni (məsələn, <strong>Əvəzləşən qaimələr</strong>, ƏDV depozit, ƏMAS, İSB və ya <strong>Gömrük</strong>) açın, aşağıdan sənəd növünü seçib düyməyə basın:</p>
             <div class="row" style="align-items:flex-end;">
               <div class="field" style="min-width:260px;">
@@ -600,7 +613,10 @@
       <!-- TAB: DETALLI DASHBOARD -->
       <section id="tab-dashboard" class="tab-panel hidden">
         <div class="card">
-          <h2 class="card-title" id="dashCompanyHeader">Şirkət Dashboard-u</h2>
+          <div class="inline-section-head">
+            <button class="btn sm back-hub-btn" data-go-back type="button" title="Əvvəlki hissəyə qayıt (ESC)">← Geri</button>
+            <h2 class="card-title" id="dashCompanyHeader" style="margin:0;">Şirkət Dashboard-u</h2>
+          </div>
           <div id="dashKpis" class="kpi-grid"></div>
         </div>
         <div class="card">
@@ -614,6 +630,7 @@
         <div class="card">
           <div class="docs-top-header">
             <div class="row" style="align-items:center; gap:10px;">
+              <button class="btn sm back-hub-btn" data-go-back type="button" title="Əvvəlki hissəyə qayıt (ESC)">← Geri</button>
               <h2 class="card-title" id="docsHeading" style="margin:0;">Daxili Bazadakı Sənədlər</h2>
               <span id="docsCountBadge" class="pill">0 sənəd</span>
             </div>
@@ -661,7 +678,10 @@
       <!-- TAB: ÖYRƏDİLMİŞ YOLLAR -->
       <section id="tab-flows" class="tab-panel hidden">
         <div class="card">
-          <h2 class="card-title">Öyrədilmiş Portal Yolları (Versiyalı)</h2>
+          <div class="inline-section-head">
+            <button class="btn sm back-hub-btn" data-go-back type="button" title="Əvvəlki hissəyə qayıt (ESC)">← Geri</button>
+            <h2 class="card-title" style="margin:0;">Öyrədilmiş Portal Yolları (Versiyalı)</h2>
+          </div>
           <div id="flowsWrap" class="table-wrap"></div>
         </div>
         <div class="card">
@@ -673,7 +693,10 @@
       <!-- TAB: BACKUP & BAZA -->
       <section id="tab-backups" class="tab-panel hidden">
         <div class="card">
-          <h2 class="card-title">Lokal Baza və Backup İdarəetməsi</h2>
+          <div class="inline-section-head">
+            <button class="btn sm back-hub-btn" data-go-back type="button" title="Əvvəlki hissəyə qayıt (ESC)">← Geri</button>
+            <h2 class="card-title" style="margin:0;">Lokal Baza və Backup İdarəetməsi</h2>
+          </div>
           <p id="backupPathsInfo" style="color:var(--muted); margin-top:0;"></p>
           <div class="row">
             <div class="field" style="flex:1; min-width:260px;">
@@ -692,7 +715,10 @@
       <!-- TAB: SAZLAMALAR -->
       <section id="tab-settings" class="tab-panel hidden">
         <div class="card">
-          <h2 class="card-title">Proqram Yeniləməsi (Bir dəfə Setup, sonra avtomatik yeniləmə)</h2>
+          <div class="inline-section-head">
+            <button class="btn sm back-hub-btn" data-go-back type="button" title="Əvvəlki hissəyə qayıt (ESC)">← Geri</button>
+            <h2 class="card-title" style="margin:0;">Proqram Yeniləməsi (Bir dəfə Setup, sonra avtomatik yeniləmə)</h2>
+          </div>
           <div class="row" style="justify-content:space-between; align-items:center;">
             <div style="line-height:1.7;">
               <div><strong>Cari versiya:</strong> <code id="settingsAppVersion">v3.0.3</code> &nbsp;|&nbsp; <span id="updateStatusText" style="color:var(--muted);">Hazır</span></div>
@@ -748,7 +774,10 @@
   <div id="histModal" class="modal-backdrop">
     <div class="modal">
       <div class="modal-head">
-        <strong id="histTitle">Sənədin Dəyişiklik Tarixçəsi</strong>
+        <div class="row" style="gap:10px; align-items:center; min-width:0;">
+          <button class="btn sm modal-back-btn" id="btnModalBack" type="button" title="Geri qayıt (ESC)">← Geri</button>
+          <strong id="histTitle">Sənədin Dəyişiklik Tarixçəsi</strong>
+        </div>
         <div class="row" style="gap:6px; align-items:center;">
           <button class="btn hidden" id="btnPrintInvoice" type="button">🖨️ Çap et</button>
           <button class="btn hidden" id="btnPdfInvoice" type="button">📄 PDF Al</button>

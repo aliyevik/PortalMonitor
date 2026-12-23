@@ -21,6 +21,7 @@ const PAGE_OVERLAY_JS = `
   ].join(';');
   bar.innerHTML =
     '<span style="font-weight:700;">PortalMonitor</span>' +
+    '<button id="__pmBtnBack" title="Portalda əvvəlki səhifəyə qayıt" style="background:rgba(255,255,255,0.18);color:#fff;border:none;border-radius:5px;padding:4px 8px;cursor:pointer;font-size:11px;font-weight:600;">← Geri</button>' +
     '<button id="__pmGoVergi" style="background:rgba(255,255,255,0.14);color:#fff;border:none;border-radius:5px;padding:4px 8px;cursor:pointer;font-size:11px;">Vergi</button>' +
     '<button id="__pmGoEmas" style="background:rgba(255,255,255,0.14);color:#fff;border:none;border-radius:5px;padding:4px 8px;cursor:pointer;font-size:11px;">ƏMAS</button>' +
     '<button id="__pmGoIsb" style="background:rgba(255,255,255,0.14);color:#fff;border:none;border-radius:5px;padding:4px 8px;cursor:pointer;font-size:11px;">İSB</button>' +
@@ -31,6 +32,7 @@ const PAGE_OVERLAY_JS = `
     '<button id="__pmBtnHideBar" title="Yığcamlaşdır" style="background:rgba(255,255,255,0.18);color:#fff;border:none;border-radius:6px;padding:3px 7px;cursor:pointer;font-weight:700;">–</button>';
   document.body.appendChild(bar);
 
+  bar.querySelector('#__pmBtnBack')?.addEventListener('click', () => { try { window.history.back(); } catch (_) {} });
   bar.querySelector('#__pmGoVergi')?.addEventListener('click', () => { location.href = 'https://new.e-taxes.gov.az/eportal/login'; });
   bar.querySelector('#__pmGoEmas')?.addEventListener('click', () => { location.href = 'https://eroom.e-social.gov.az/core.dashboard'; });
   bar.querySelector('#__pmGoIsb')?.addEventListener('click', () => { location.href = 'https://isb.az/'; });
@@ -717,7 +719,7 @@ const DETECT_TAXPAYER_EXPR = `(() => {
         if (nameLine) compName = nameLine;
       }
       activeTaxpayer = { voen: voenMatch[1], identifier: voenMatch[1], name: compName.slice(0, 120), source: 'dom_voen' };
-    } else if (/isb\\.az/i.test(location.hostname || '') || /icbari\\s*sığorta\\s*bürosu/i.test(headerTxt)) {
+    } else if (/isb\\.az/i.test(location.hostname || '') || /icbari\\s*s[iı]ğorta\\s*bürosu/i.test(headerTxt)) {
       const selOptTxt = clean([...document.querySelectorAll('select option:checked')].map((o) => o.textContent).join(' '));
       const srcTxt = headerTxt + '\\n' + selOptTxt;
       const isbMatch = srcTxt.match(/([^\\n·]{3,100}?(?:MMC|QSC|ASC|MƏHDUD MƏSULİYYƏTLİ|FİLIAL|BƏLƏDİYYƏ|İDARƏ)[^\\n·]{0,40})\\s*[·\\-]\\s*(\\d{10})/i)
@@ -1685,9 +1687,9 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     return sleepInterruptible(450);
   }
 
-  function buildProbeAndFillAsanScript(cred, portalKey, targetVoen, allowFill) {
+  function buildProbeAndFillAsanScript(cred, portalKey, targetVoen, allowFill, allowPreloginLogout = false) {
     return `((cfg) => {
-      const foldAz = (s) => String(s || '').replace(/İ/g, 'i').toLowerCase().replace(/\u0307/g, '');
+      const foldAz = (s) => String(s || '').replace(/İ/g, 'i').toLowerCase().replace(/\\u0307/g, '');
       const rawTxt = String(document.body?.innerText || '').trim();
       const txt = foldAz(rawTxt);
       const vis = (el) => {
@@ -1696,6 +1698,31 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         if (st.visibility === 'hidden' || st.display === 'none' || Number(st.opacity) === 0) return false;
         const r = el.getBoundingClientRect();
         return r.width > 0 && r.height > 0;
+      };
+      const findLogoutControl = () => {
+        const direct = [...document.querySelectorAll('a[href*="logout" i], button[class*="logout" i], [data-action*="logout" i], a, button, [role="button"], li, span')].filter(vis);
+        return direct.find((el) => {
+          if (el.closest('#__pmFloatingBar')) return false;
+          const href = String(el.getAttribute('href') || '');
+          const title = foldAz(el.getAttribute('title') || el.getAttribute('aria-label') || '');
+          const t = foldAz(el.innerText || el.value || '');
+          if (t.length > 40) return false;
+          return /^ç[iı]x[iı]ş$|^ç[iı]x[iı]ş\\s*et$|^hesabdan\\s*ç[iı]x$|^logout$|^sign\\s*out$/.test(t)
+            || /logout|signout/i.test(href)
+            || /^ç[iı]x[iı]ş$/.test(title);
+        }) || null;
+      };
+      const clickLogoutAndReset = () => {
+        const lb = findLogoutControl();
+        if (lb) {
+          try {
+            const clickEl = lb.closest('a, button, [role="button"], li') || lb;
+            clickEl.click();
+          } catch (_) {}
+        }
+        try { localStorage.removeItem('aztax-jwt'); } catch (_) {}
+        try { sessionStorage.clear(); } catch (_) {}
+        return { state: 'logging_out_existing', foundLogoutBtn: Boolean(lb) };
       };
 
       // Ignore invisible reCAPTCHA badge/anchor (used on e-social.gov.az public landing)
@@ -1711,6 +1738,10 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
 
       const host = location.hostname.toLowerCase();
       const isAuthHost = /mygovid\\.gov\\.az|digital\\.login\\.gov\\.az|asanlogin\\.my\\.gov\\.az|imza\\.e-social\\.gov\\.az/i.test(host);
+
+      if (txt.length < 600 && /503\\s*service\\s*unavailable|no\\s*server\\s*is\\s*available|502\\s*bad\\s*gateway|504\\s*gateway\\s*time-?out/.test(txt)) {
+        return { state: 'auth_error', error: 'Portal serveri müvəqqəti əlçatan deyil (503/502 xətası).' };
+      }
 
       const setNativeValQuick = (el, val) => {
         el.focus();
@@ -1771,8 +1802,11 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
 
         const jwt = localStorage.getItem('aztax-jwt') || '';
         const onLoginPath = /\\/eportal\\/login/i.test(location.pathname);
-        if (jwt && !onLoginPath && !document.querySelector('#loginPageSignInButton')) {
-          return { state: 'authenticated' };
+        if (!onLoginPath && !document.querySelector('#loginPageSignInButton')) {
+          if (cfg.allowPreloginLogout && (jwt || findLogoutControl())) {
+            return clickLogoutAndReset();
+          }
+          if (jwt) return { state: 'authenticated' };
         }
       }
 
@@ -1786,6 +1820,9 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         const isLoggedIn = hasMagus || Boolean(hesabBtn) || (isEroomApp && Boolean(document.querySelector('[href*="logout"], .user-profile, .contracts-list')));
 
         if (isLoggedIn) {
+          if (cfg.allowPreloginLogout) {
+            return clickLogoutAndReset();
+          }
           const voen = String(cfg.targetVoen || '').replace(/\\D/g, '').trim();
           if (voen.length === 10) {
             const cfgObj = (typeof config !== 'undefined' && config && typeof config === 'object') ? config : window.config;
@@ -1903,18 +1940,43 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         }
       }
 
-      if (!isAuthHost && cfg.portalKey === 'isb' && (host.includes('isb.az') || /icbari\\s*sığorta\\s*bürosu|hesabınızı\\s*seçin|işçilərin\\s*siyahısı|xidmətinizə\\s*uyğun\\s*platforma/.test(txt))) {
+      if (!isAuthHost && cfg.portalKey === 'isb' && (host.includes('isb.az') || /icbari\\s*s[iı]ğorta\\s*bürosu|hesab[iı]n[iı]z[iı]\\s*seç[iı]n|hesablar[iı]n\\s*s[iı]yah[iı]s[iı]|[iı]şç[iı]lər[iı]n\\s*s[iı]yah[iı]s[iı]|x[iı]dmət[iı]n[iı]zə\\s*uyğun\\s*platforma/.test(txt))) {
         const voen = String(cfg.targetVoen || '').replace(/\\D/g, '').trim();
+        const platformSelectBtn = [...document.querySelectorAll('a, button, [role="button"]')]
+          .find((el) => vis(el) && /^platforma\\s*seç$/.test(foldAz(el.innerText || ''))) || null;
+        const hasPlatformSelectBtn = Boolean(platformSelectBtn);
+        const onPlatformSelectPage = /x[iı]dmət[iı]n[iı]zə\\s*uyğun\\s*platforman[iı]\\s*seç[iı]n/.test(txt) || /platform-select/.test(location.pathname);
+        const isAccModal = /hesab[iı]n[iı]z[iı]\\s*seç[iı]n|hesablar[iı]n\\s*s[iı]yah[iı]s[iı]/.test(txt);
+        const isIbeisWorkspace = !hasPlatformSelectBtn && !onPlatformSelectPage && (
+          /ibais/i.test(host)
+          || /[iı]şç[iı]lər[iı]n\\s*s[iı]yah[iı]s[iı]|s[iı]ğorta\\s*müqavilələr[iı]n[iı]n|məşğulluqla\\s*iş|axtarmaq\\s*istədiyiniz\\s*menu/.test(txt)
+        );
+        const isbLogoutBtn = findLogoutControl();
 
-        // Step A: Platform selector ("Xidmətinizə uyğun platformanı seçin" -> Hüquqi şəxslər (İBƏİS) / Korporativ xidmətlərə daxil ol)
-        if (/xidmətinizə\\s*uyğun\\s*platformanı\\s*seçin/.test(txt) || /platform-select/.test(location.pathname)) {
+        // Step 0: Already-open session before auth -> click Çıxış and re-login cleanly
+        if (cfg.allowPreloginLogout && (Boolean(isbLogoutBtn) || hasPlatformSelectBtn || onPlatformSelectPage || isAccModal || isIbeisWorkspace)) {
+          return clickLogoutAndReset();
+        }
+
+        // Step A1: Homepage already authenticated with "Platforma seç" button -> click it to enter platform selector
+        if (hasPlatformSelectBtn && !onPlatformSelectPage && !isAccModal) {
+          if (Date.now() - (window.__pmIsbPlatformEntryAt || 0) < 5000) {
+            return { state: 'selecting_company', voen };
+          }
+          window.__pmIsbPlatformEntryAt = Date.now();
+          platformSelectBtn.click();
+          return { state: 'selecting_company', voen };
+        }
+
+        // Step A2: Platform selector ("Xidmətinizə uyğun platformanı seçin" -> Hüquqi şəxslər (İBƏİS) / Korporativ xidmətlərə daxil ol)
+        if (onPlatformSelectPage) {
           if (Date.now() - (window.__pmIsbPlatformAt || 0) < 5500) {
             return { state: 'selecting_company', voen };
           }
-          const corpBtns = [...document.querySelectorAll('a, button')].filter((el) => vis(el) && /korporativ\\s*xidmətlərə\\s*daxil\\s*ol/.test(foldAz(el.innerText || '')));
+          const corpBtns = [...document.querySelectorAll('a, button')].filter((el) => vis(el) && /korporativ\\s*x[iı]dmətlərə\\s*daxil\\s*ol/.test(foldAz(el.innerText || '')));
           const cardMatches = corpBtns.filter((b) => {
             const card = b.closest('.card, [class*="card"], [class*="platform"], div');
-            return card && /hüquqi\\s*şəxs|ibəis/.test(foldAz(card.innerText || ''));
+            return card && /hüquqi\\s*şəxs|[iı]bə[iı]s/.test(foldAz(card.innerText || ''));
           });
           const pickBtn = cardMatches[cardMatches.length - 1] || corpBtns[corpBtns.length - 1] || null;
           if (pickBtn) {
@@ -1922,40 +1984,93 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             pickBtn.click();
             return { state: 'selecting_company', voen };
           }
-        }
-
-        // Step B: Account modal ("Hesabınızı seçin" -> select matching VÖEN from dropdown)
-        const accSelect = [...document.querySelectorAll('select')].find((s) => vis(s) && ([...s.options].some((o) => /\\b\\d{10}\\b/.test(o.textContent || '')) || /hesab/.test(foldAz(s.innerText || ''))));
-        if (/hesabınızı\\s*seçin|hesabların\\s*siyahısı/.test(txt) && accSelect) {
-          const opts = [...accSelect.options];
-          const voenOpt = voen ? opts.find((o) => String(o.textContent || '').includes(voen)) : null;
-          if (voenOpt) {
-            if (window.__pmIsbPickedVoen === voen && Date.now() - (window.__pmIsbPickedAt || 0) < 5500) {
-              return { state: 'selecting_company', voen };
-            }
-            window.__pmIsbPickedVoen = voen;
-            window.__pmIsbPickedAt = Date.now();
-            voenOpt.selected = true;
-            const selSet = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
-            if (selSet) selSet.call(accSelect, voenOpt.value);
-            else accSelect.value = voenOpt.value;
-            accSelect.dispatchEvent(new Event('input', { bubbles: true }));
-            accSelect.dispatchEvent(new Event('change', { bubbles: true }));
-            accSelect.dispatchEvent(new Event('blur', { bubbles: true }));
-            const goBtn = [...document.querySelectorAll('button, a')].find((b) => vis(b) && accSelect.closest('.modal, [role="dialog"], form, div')?.contains(b) && /^(seç|davam|təsdiq|daxil\\s*ol)$/.test(foldAz(b.innerText || '')));
-            if (goBtn) setTimeout(() => { try { goBtn.click(); } catch (_) {} }, 120);
-            return { state: 'selecting_company', voen };
-          }
-          if (opts.length > 1) return { state: 'need_company_pick' };
           return { state: 'selecting_company', voen };
         }
 
-        // Step C: Public landing page -> detect SSO link BEFORE checking workspace words (since navbar links mention icbari sigorta)
+        // Step B: Account modal ("Hesabınızı seçin" -> select matching VÖEN from native or custom dropdown, NEVER fall through to Çıxış!)
+        const modalBox = [...document.querySelectorAll('.modal.show, .modal[style*="display: block"], [role="dialog"], .modal-dialog, .modal-content')]
+          .filter(vis)
+          .find((el) => /hesab[iı]n[iı]z[iı]\\s*seç[iı]n|hesablar[iı]n\\s*s[iı]yah[iı]s[iı]/.test(foldAz(el.innerText || ''))) || null;
+        const modalScope = modalBox || document;
+        const isVisSelectOrWrapper = (s) => Boolean(s && (
+          vis(s)
+          || vis(s.nextElementSibling)
+          || vis(s.closest('.select2-container, [role="dialog"], .modal.show'))
+          || (s.parentElement && vis(s.parentElement) && Boolean(s.parentElement.querySelector('.select2-container, .vs__dropdown-toggle, [role="combobox"]')))
+        ));
+        const allSelects = modalBox
+          ? [...modalBox.querySelectorAll('select')]
+          : [...document.querySelectorAll('select')].filter(isVisSelectOrWrapper);
+        const accSelect = allSelects.find((s) => {
+          const nearTxt = foldAz([s.innerText, s.parentElement?.innerText, s.closest('.form-group, .field, div')?.innerText].filter(Boolean).join(' '));
+          const has10 = [...s.options].some((o) => /\\b\\d{10}\\b/.test(o.textContent || ''));
+          return has10 || /hesab/.test(nearTxt);
+        }) || allSelects.find((s) => vis(s) || isVisSelectOrWrapper(s));
+
+        if (isAccModal || Boolean(accSelect && isVisSelectOrWrapper(accSelect) && ([...accSelect.options].some((o) => /\\b\\d{10}\\b/.test(o.textContent || '')) || /hesab/.test(foldAz(accSelect.innerText || ''))))) {
+          if (accSelect) {
+            const opts = [...accSelect.options];
+            const voenIdx = voen ? opts.findIndex((o) => String(o.textContent || '').includes(voen)) : -1;
+            const voenOpt = voenIdx >= 0 ? opts[voenIdx] : null;
+            if (voenOpt) {
+              if (window.__pmIsbPickedVoen === voen && Date.now() - (window.__pmIsbPickedAt || 0) < 5000) {
+                return { state: 'selecting_company', voen };
+              }
+              window.__pmIsbPickedVoen = voen;
+              window.__pmIsbPickedAt = Date.now();
+              accSelect.focus();
+              accSelect.selectedIndex = voenIdx;
+              voenOpt.selected = true;
+              const selSet = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
+              if (selSet) selSet.call(accSelect, voenOpt.value);
+              else accSelect.value = voenOpt.value;
+              accSelect.dispatchEvent(new Event('input', { bubbles: true }));
+              accSelect.dispatchEvent(new Event('change', { bubbles: true }));
+              accSelect.dispatchEvent(new Event('blur', { bubbles: true }));
+              try {
+                const jq = window.jQuery || window.$;
+                if (typeof jq === 'function') {
+                  jq(accSelect).val(voenOpt.value).trigger('change').trigger('select2:select');
+                }
+              } catch (_) {}
+              const goBtn = [...modalScope.querySelectorAll('button, a, input[type="submit"]')]
+                .filter(vis)
+                .find((b) => /^(seç|davam|təsdiq|daxil\\s*ol)$/.test(foldAz(b.innerText || b.value || '')) && !/ç[ıi]x[ıi]ş/.test(foldAz(b.innerText || '')));
+              if (goBtn) setTimeout(() => { try { goBtn.click(); } catch (_) {} }, 120);
+              return { state: 'selecting_company', voen };
+            }
+            if (opts.length <= 1) {
+              return { state: 'selecting_company', voen };
+            }
+          }
+
+          // Fallback: custom/Select2/Bootstrap dropdown without populated native option
+          const openOpt = [...document.querySelectorAll('li, [role="option"], .select2-results__option, .dropdown-item, .ant-select-item, .v-list-item, a, div')]
+            .filter((el) => vis(el) && !/hesab[iı]n[iı]z[iı]\\s*seç[iı]n|hesablar[iı]n/.test(foldAz(el.innerText || '')))
+            .find((el) => voen && String(el.innerText || '').includes(voen) && (el.innerText || '').trim().length < 220);
+          if (openOpt) {
+            window.__pmIsbPickedVoen = voen;
+            window.__pmIsbPickedAt = Date.now();
+            openOpt.click();
+            return { state: 'selecting_company', voen };
+          }
+          const trigger = [...modalScope.querySelectorAll('[role="combobox"], .select2-selection, .ant-select-selector, .el-select, .v-select, .vs__dropdown-toggle, button, .dropdown-toggle, span.selection')]
+            .find((el) => vis(el) && !/ç[ıi]x[ıi]ş/.test(foldAz(el.innerText || '')));
+          if (trigger && Date.now() - (window.__pmIsbDropOpenedAt || 0) > 1500) {
+            window.__pmIsbDropOpenedAt = Date.now();
+            trigger.click();
+            return { state: 'selecting_company', voen };
+          }
+          if (accSelect && [...accSelect.options].length > 1) return { state: 'need_company_pick' };
+          return { state: 'selecting_company', voen };
+        }
+
+        // Step C: Public landing page -> detect SSO link BEFORE checking workspace words
         const anySsoEl = document.querySelector('a[href*="/sso/init"]');
         const visSsoEl = [...document.querySelectorAll('a[href*="/sso/"], a, button')]
-          .find((el) => vis(el) && (/\\/sso\\/init/i.test(el.getAttribute('href') || '') || /^(daxil\\s*ol|giriş)$/.test(foldAz(el.innerText || ''))) && !/ç[ıi]x[ıi]ş|xidmətlərə/.test(foldAz(el.innerText || '')));
-        const loginTarget = visSsoEl || anySsoEl;
-        if (loginTarget && !/hesabım|işçilərin\\s*siyahısı\\s*\\/\\s*üzləşmə/.test(txt)) {
+          .find((el) => vis(el) && (/\\/sso\\/init/i.test(el.getAttribute('href') || '') || /^(daxil\\s*ol|giriş)$/.test(foldAz(el.innerText || ''))) && !/ç[iı]x[iı]ş|xidmətlərə|platforma\\s*seç/.test(foldAz(el.innerText || '')));
+        const loginTarget = (!hasPlatformSelectBtn && !isIbeisWorkspace) ? (visSsoEl || anySsoEl) : null;
+        if (loginTarget && !isIbeisWorkspace) {
           if (Date.now() - (window.__pmIsbSsoAt || 0) < 4000) {
             return { state: 'navigating_auth' };
           }
@@ -1968,8 +2083,8 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           return { state: 'navigating_auth' };
         }
 
-        // Step D: Inside İBƏİS workspace
-        if (/hesabım|işçilərin\\s*siyahısı|sığorta\\s*müqavilələrinin|məşğulluq|ç[ıi]x[ıi]ş/.test(txt)) {
+        // Step D: Inside İBƏİS workspace (ONLY when actually inside İBƏİS, never on public isb.az landing with Platforma seç + Çıxış!)
+        if (isIbeisWorkspace) {
           return { state: 'authenticated' };
         }
         return { state: 'pending' };
@@ -1977,9 +2092,13 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
 
       if (!isAuthHost && cfg.portalKey === 'gomruk' && host.includes('customs.gov.az')) {
         const loginLink = [...document.querySelectorAll('a, button')]
-          .find((el) => vis(el) && (/daxil ol|mygov|asan|digital\\s*login/.test(foldAz(el.innerText || ''))) && !/ç[ıi]x[ıi]ş/.test(foldAz(el.innerText || '')));
-        if (!loginLink) return { state: 'authenticated' };
-        if (cfg.allowFill) { loginLink.click(); return { state: 'navigating_auth' }; }
+          .find((el) => vis(el) && (/daxil ol|mygov|asan|digital\\s*login/.test(foldAz(el.innerText || ''))) && !/ç[iı]x[iı]ş/.test(foldAz(el.innerText || '')));
+        const gomrukLogout = findLogoutControl();
+        if (!loginLink && (Boolean(gomrukLogout) || /bəyannamə|ygb|şəxsi\\s*kabinet/.test(txt))) {
+          if (cfg.allowPreloginLogout) return clickLogoutAndReset();
+          return { state: 'authenticated' };
+        }
+        if (loginLink && cfg.allowFill) { loginLink.click(); return { state: 'navigating_auth' }; }
       }
 
       // Check for waiting PIN1 4-digit code screen
@@ -2144,7 +2263,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         }
       }
       return { state: 'pending' };
-    })(${JSON.stringify({ phone: cred.phone, userId: cred.userId, portalKey, targetVoen, allowFill })})`;
+    })(${JSON.stringify({ phone: cred.phone, userId: cred.userId, portalKey, targetVoen, allowFill, allowPreloginLogout })})`;
   }
 
   async function dismissPortalModals(win, expectedLocalGen = localSyncGen) {
@@ -2171,7 +2290,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             for (const m of modals) {
               const txt = foldAz(m.innerText || '');
               if (m.querySelector('input[type="password"], input[name*="pin"], input[name*="phone"], select[name="prefix"], [class*="certificate"]')) continue;
-              if (/vergi ödəyicisini seç|şəxsi kabinetə daxil ol|asan imza|silməyə əminsiniz|ləğv etməyə əminsiniz|imzalamağa/.test(txt)) continue;
+              if (/vergi ödəyicisini seç|şəxsi kabinetə daxil ol|hesabınızı seçin|hesabların siyahısı|xidmətinizə uyğun platforma|asan imza|silməyə əminsiniz|ləğv etməyə əminsiniz|imzalamağa/.test(txt)) continue;
               const closeIcon = [...m.querySelectorAll('.ant-modal-close, .modal-notification__close-icon, .btn-close, button.close, .swal2-close, [aria-label="Close"], [aria-label="Bağla"]')].find(vis);
               if (closeIcon) { closeIcon.click(); clicked++; continue; }
               const safeBtn = [...m.querySelectorAll('button, a, [role="button"]')].filter(vis).find((b) => {
@@ -2216,9 +2335,15 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           delete window.__pmEmasPickedAt;
           delete window.__pmEmasSearchedVoen;
           delete window.__pmEmasSearchedAt;
-          delete window.__pmEmasOpenedMenuAt;
-          delete window.__pmEmasOpenedSidebarAt;
-        })()`).catch(() => {});
+            delete window.__pmEmasOpenedMenuAt;
+            delete window.__pmEmasOpenedSidebarAt;
+            delete window.__pmIsbPlatformAt;
+            delete window.__pmIsbPlatformEntryAt;
+            delete window.__pmIsbPickedVoen;
+            delete window.__pmIsbPickedAt;
+            delete window.__pmIsbDropOpenedAt;
+            delete window.__pmIsbSsoAt;
+          })()`).catch(() => {});
       }
     }
 
@@ -2226,6 +2351,8 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     const startedAt = Date.now();
     let lastPausedSeq = -1;
     let filledOnce = false;
+    let preloginLogoutDone = false;
+    let sawAuthTransition = false;
     let lastStepNote = '';
 
     while (Date.now() - startedAt < 180000 && !stopped && expectedLocalGen === localSyncGen) {
@@ -2233,12 +2360,63 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       if (ctrl?.superseded || expectedLocalGen !== localSyncGen) return { ok: false, superseded: true };
       if (ctrl?.abort) return { ok: false, aborted: true };
 
+      const curUrlNow = win && !win.isDestroyed() ? (win.webContents.getURL() || '') : '';
+      if (isAuthPortalUrl(curUrlNow) || /\/eportal\/login|\/sso\//i.test(curUrlNow)) {
+        sawAuthTransition = true;
+      }
+      const allowPreloginLogout = !preloginLogoutDone && !sawAuthTransition;
+
       let res = null;
       for (const f of win.webContents.mainFrame.framesInSubtree) {
         try {
-          const r = await f.executeJavaScript(buildProbeAndFillAsanScript(cred, portalKey, comp.voen, !filledOnce));
+          const r = await f.executeJavaScript(buildProbeAndFillAsanScript(cred, portalKey, comp.voen, !filledOnce, allowPreloginLogout));
           if (r && r.state && r.state !== 'pending') { res = r; break; }
         } catch (_) {}
+      }
+
+      if (res?.state === 'logging_out_existing') {
+        preloginLogoutDone = true;
+        filledOnce = false;
+        lastStepNote = 'logging_out_existing';
+        await syncReport({
+          status: 'running',
+          verificationCode: '',
+          steps: { auth: 'Açıq sessiyadan çıxılır...' },
+          message: `${comp.name}: ${portalKey.toUpperCase()} açıq sessiyadan çıxış edilir...`,
+          logLine: `${portalKey.toUpperCase()}: Səhifə artıq açıqdır — çıxış edilib yenidən daxil olunur...`,
+        });
+        if (!(await sleepInterruptible(850, expectedLocalGen))) {
+          return { ok: false, aborted: expectedLocalGen === localSyncGen, superseded: expectedLocalGen !== localSyncGen };
+        }
+        try {
+          await win.webContents.session.clearStorageData();
+          await win.webContents.session.clearCache();
+        } catch (_) {}
+        const okReload = await loadAndWait(win, targetUrl, 10000);
+        if (!okReload) return { ok: false, aborted: expectedLocalGen === localSyncGen, superseded: expectedLocalGen !== localSyncGen };
+        for (const f of win.webContents.mainFrame.framesInSubtree) {
+          await f.executeJavaScript(`(() => {
+            delete window.__pmAsanFilledKey;
+            delete window.__pmAsanSubmitAt;
+            delete window.__pmAsanSubmitRetries;
+            delete window.__pmPickedVoenKey;
+            delete window.__pmPickedVoenAt;
+            delete window.__pmVoenSearched;
+            delete window.__pmEmasPickedVoen;
+            delete window.__pmEmasPickedAt;
+            delete window.__pmEmasSearchedVoen;
+            delete window.__pmEmasSearchedAt;
+            delete window.__pmEmasOpenedMenuAt;
+            delete window.__pmEmasOpenedSidebarAt;
+            delete window.__pmIsbPlatformAt;
+            delete window.__pmIsbPlatformEntryAt;
+            delete window.__pmIsbPickedVoen;
+            delete window.__pmIsbPickedAt;
+            delete window.__pmIsbDropOpenedAt;
+            delete window.__pmIsbSsoAt;
+          })()`).catch(() => {});
+        }
+        continue;
       }
 
       if (res?.state === 'authenticated') {
@@ -2263,6 +2441,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       }
 
       if (res?.state === 'switched_asan_tab' || res?.state === 'opened_other_methods' || res?.state === 'navigating_auth') {
+        sawAuthTransition = true;
         if (lastStepNote !== res.state) {
           lastStepNote = res.state;
           await syncReport({ status: 'running', steps: { auth: 'ASAN formu açılır...' }, logLine: `${portalKey.toUpperCase()}: ASAN İmza giriş formuna keçilir...` });
@@ -2275,12 +2454,14 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
 
       // Also check SweetAlert2 modal error even if inputs are hidden/covered on mygovid
       if (res?.state === 'auth_error') {
+        sawAuthTransition = true;
         const errMsg = res.error || 'ASAN İmza məlumatları qəbul edilmədi.';
         await syncReport({ status: 'running', verificationCode: '', steps: { auth: '⚠ Giriş xətası' }, message: errMsg, logLine: `${portalKey.toUpperCase()} xətası: ${errMsg}` });
         return { ok: false, error: errMsg };
       }
 
       if (res?.state === 'submitting_asan') {
+        sawAuthTransition = true;
         const postErr = await win.webContents.executeJavaScript(`(() => {
           const vis = (el) => { if (!el) return false; const st = getComputedStyle(el); const r = el.getBoundingClientRect(); return st.visibility !== 'hidden' && st.display !== 'none' && r.width > 0 && r.height > 0; };
           const e = [...document.querySelectorAll('.ant-alert-error, .ant-alert[role="alert"], .swal2-popup .swal2-html-container, .swal2-popup, .ant-message-error, #toast-container .toast-error, .toast-error, ngb-alert.alert-danger, .input-error, .ant-form-item-explain-error')].find((x) => vis(x) && (x.innerText||'').trim().length > 2);
@@ -2297,9 +2478,11 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       }
 
       if (res?.state === 'submitted_asan') {
+        sawAuthTransition = true;
         filledOnce = true;
         await syncReport({ status: 'running', steps: { auth: 'ASAN cavabı gözlənilir...' }, logLine: `ASAN İmza göndərildi (${cred.phone} / İD: ${cred.userId}).` });
       } else if (res?.state === 'waiting_pin1') {
+        sawAuthTransition = true;
         await syncReport({
           status: 'waiting_pin1',
           portal: portalKey,
@@ -2387,8 +2570,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       const part = partitionForSessionKey(comp.sessionKey);
       const wantShow = ctrl0 ? Boolean(ctrl0.desiredVisible) : initShow;
       const portals = comp.syncPortals || { vergi: true, emas: true, isb: false, gomruk: false };
-      const portalWasOpen = Boolean(cmd._portalWasOpen) || Boolean(portalWin && !portalWin.isDestroyed());
-      const needFreshLogin = Boolean(cmd.freshLogin) || failedCompanySet.has(comp.id) || portalWasOpen;
+      const needFreshLogin = cmd.freshLogin !== false;
 
       await syncReport({
         status: 'running',

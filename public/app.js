@@ -179,15 +179,107 @@ function fmtStatus(s) {
   return STATUS_LABELS[s] || s || '—';
 }
 
-function isUninsuredIsbRow(doc, pld = {}) {
-  if (!doc || doc.portal !== 'isb' || doc.doc_type !== 'isb_isciler') return false;
-  const st = String(doc.status || pld?.Status || pld?.status || pld?.['Vəziyyət'] || '')
-    .replace(/İ/g, 'i')
-    .toLowerCase()
-    .replace(/\u0307/g, '')
-    .trim();
+let companyIsbInsuranceIndex = { byContract: new Map(), byPin: new Map(), byName: new Map(), total: 0 };
+
+function foldAzLowerStr(s) {
+  return String(s || '').replace(/İ/g, 'i').toLowerCase().replace(/\u0307/g, '').trim();
+}
+
+function normPinKey(v) {
+  return String(v || '').trim().replace(/İ/g, 'I').replace(/ı/g, 'I').toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+function normDocKey(v) {
+  return String(v || '').trim().replace(/İ/g, 'I').replace(/ı/g, 'I').toUpperCase().replace(/\s+/g, '');
+}
+
+function normNameKey(v) {
+  return foldAzLowerStr(v).replace(/[^a-z0-9əğöüşçı\s]/gi, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function isUninsuredStatusText(val) {
+  const st = foldAzLowerStr(val);
   if (!st) return false;
   return /sığortasız|sigortasiz|sığortalanmayıb|sigortalanmayib|sığortalanmamış|sigortalanmamis|sığorta\s*olunmayıb|sigorta\s*olunmayib|sığortası\s*yox|sigortasi\s*yox|sığorta\s*yox|sığorta\s*edilməyib/.test(st);
+}
+
+function isInsuredStatusText(val) {
+  const st = foldAzLowerStr(val);
+  if (!st || isUninsuredStatusText(st)) return false;
+  return /sığortalı|sigortali|sığortalanıb|sigortalanib|icbari\s*sığorta\s*aktiv/.test(st);
+}
+
+function buildIsbInsuranceIndex(isbDocs = []) {
+  const byContract = new Map();
+  const byPin = new Map();
+  const byName = new Map();
+  let total = 0;
+  for (const d of isbDocs) {
+    if (!d || d.portal !== 'isb' || d.doc_type !== 'isb_isciler') continue;
+    let pld = {};
+    try { pld = typeof d.payload_json === 'string' ? JSON.parse(d.payload_json || '{}') : (d.payload_json || {}); } catch (_) {}
+    const rawSt = String(d.status || pld?.Status || pld?.status || pld?.['Vəziyyət'] || '').trim();
+    const uninsured = isUninsuredStatusText(rawSt);
+    const insured = !uninsured && isInsuredStatusText(rawSt);
+    if (!uninsured && !insured) continue;
+    total++;
+    const entry = { uninsured, insured, rawStatus: rawSt };
+    const cNo = normDocKey(pld['Ə/M müq. No'] || pld['Müqavilə №'] || pld['Müqavilə nömrəsi'] || pld.contractNo || pld.contractNumber || d.doc_no);
+    const pin = normPinKey(pld['FİN'] || pld['Fin'] || pld.pin || pld.fin || (d.doc_no && /^[A-Z0-9]{5,10}$/i.test(d.doc_no) ? d.doc_no : ''));
+    const nm = normNameKey(pld['Tam adı'] || pld['Ad soyad ata adı'] || pld.fullName || d.counterparty);
+    const merge = (map, k) => {
+      if (!k) return;
+      const cur = map.get(k);
+      // Prefer insured if any active contract is insured, or preserve uninsured flag
+      if (!cur || entry.insured || (!cur.insured && entry.uninsured)) map.set(k, entry);
+    };
+    merge(byContract, cNo);
+    merge(byPin, pin);
+    merge(byName, nm);
+  }
+  return { byContract, byPin, byName, total };
+}
+
+function getEmployeeInsuranceState(doc, pld = {}, idx = companyIsbInsuranceIndex) {
+  if (!doc) return null;
+  if (doc.portal === 'isb' && doc.doc_type === 'isb_isciler') {
+    const rawSt = String(doc.status || pld?.Status || pld?.status || pld?.['Vəziyyət'] || '');
+    if (isUninsuredStatusText(rawSt)) return 'uninsured';
+    if (isInsuredStatusText(rawSt)) return 'insured';
+    return null;
+  }
+  if (doc.portal === 'emas') {
+    const directCandidates = [
+      doc.status, pld.insuranceStatus, pld.isbStatus,
+      pld['Sığorta statusu'], pld['İSB statusu'], pld['Sığorta'],
+      pld.summary?.['İcbari sığorta'], pld.summary?.['Sığorta statusu'],
+    ];
+    for (const c of directCandidates) {
+      if (isUninsuredStatusText(c)) return 'uninsured';
+      if (isInsuredStatusText(c)) return 'insured';
+    }
+    if (pld.hasInsurance === false || pld.isInsured === false) return 'uninsured';
+    if (pld.hasInsurance === true || pld.isInsured === true) return 'insured';
+
+    const stLow = foldAzLowerStr(doc.status);
+    if (doc.doc_type === 'emas_xitam' || /xitam|qüvvədən\s*sal|ləğv|terminat|passiv|canceled|deleted/.test(stLow)) {
+      return null;
+    }
+    if (idx && idx.total > 0) {
+      const cNo = normDocKey(doc.doc_no);
+      const contEnt = pld.editForm?.EmasContractsEnt?.[0] || {};
+      const iamas = pld.person?.iamasBean || {};
+      const pin = normPinKey(pld.pin || contEnt.pin || iamas.pin || pld.person?.pin || pld.summary?.['FİN'] || pld.summary?.['Fin'] || pld['FİN']);
+      const nm = normNameKey(pld.fullName || [iamas.surname, iamas.name, iamas.fatherName].filter(Boolean).join(' ') || doc.counterparty);
+      const matched = (cNo && idx.byContract.get(cNo)) || (pin && idx.byPin.get(pin)) || (nm && idx.byName.get(nm)) || null;
+      if (matched) return matched.uninsured ? 'uninsured' : (matched.insured ? 'insured' : null);
+    }
+  }
+  return null;
+}
+
+function isUninsuredIsbRow(doc, pld = {}) {
+  return getEmployeeInsuranceState(doc, pld) === 'uninsured';
 }
 
 function openModal({ title, html, invoiceDoc = null }) {
@@ -199,6 +291,13 @@ function openModal({ title, html, invoiceDoc = null }) {
     $(sel)?.classList.toggle('hidden', !showInvBtns);
   });
   $('#histModal')?.classList.add('open');
+  window.__pmSyncBackBtn?.();
+}
+
+function closeModal() {
+  currentModalInvoice = null;
+  $('#histModal')?.classList.remove('open');
+  window.__pmSyncBackBtn?.();
 }
 
 function buildPrintableInvoiceHtml(doc, pld, pdfMode = false) {
@@ -270,7 +369,10 @@ function buildPrintableInvoiceHtml(doc, pld, pdfMode = false) {
       <strong>${pdfMode ? '📄 PDF kimi saxlamaq üçün' : '🖨️ Çap hazırlandı'}:</strong>
       ${pdfMode ? 'Açılan çap pəncərəsində Printer yerinə <strong>«Save as PDF / Сохранить как PDF»</strong> seçin.' : 'Çap pəncərəsi açılmazsa sağdakı düyməyə basın.'}
     </div>
-    <button onclick="window.print()">🖨️ Çap et / PDF saxla</button>
+    <div style="display:flex; gap:8px; align-items:center;">
+      <button type="button" onclick="pmClosePrintWin()">← Geri</button>
+      <button onclick="window.print()">🖨️ Çap et / PDF saxla</button>
+    </div>
   </div>
   <div class="hdr">
     <div>
@@ -311,7 +413,7 @@ function buildPrintableInvoiceHtml(doc, pld, pdfMode = false) {
     <div class="totals-row"><span>ƏDV məbləği:</span><strong>${Number(pld.vat || 0).toFixed(2)} ₼</strong></div>
     <div class="totals-row final"><span>YEKUN MƏBLƏĞ:</span><span>${Number(pld.amount || 0).toFixed(2)} ₼</span></div>
   </div>
-  <script>window.addEventListener('load', () => { setTimeout(() => { try { window.focus(); window.print(); } catch (_) {} }, 250); });</script>
+  <script>function pmClosePrintWin(){try{if(window.frameElement){window.frameElement.remove()}else{window.close()}}catch(_){}}document.addEventListener('keydown',(e)=>{if(e.key==='Escape')pmClosePrintWin();});window.addEventListener('load', () => { setTimeout(() => { try { window.focus(); window.print(); } catch (_) {} }, 250); });</script>
 </body>
 </html>`;
 }
@@ -615,13 +717,17 @@ function summarizeFilteredTotals(items) {
   let genNumSum = 0;
   let isbIscilerCount = 0;
   let isbUninsuredCount = 0;
+  let emasUninsuredCount = 0;
 
   for (const it of items) {
     const pld = it.pld || {};
     const meta = it.meta || getGenericDocMeta(it.doc, pld);
+    const insState = it.insState ?? getEmployeeInsuranceState(it.doc, pld);
     if (it.doc?.portal === 'isb' && it.doc?.doc_type === 'isb_isciler') {
       isbIscilerCount++;
-      if (isUninsuredIsbRow(it.doc, pld)) isbUninsuredCount++;
+      if (insState === 'uninsured') isbUninsuredCount++;
+    } else if (it.doc?.portal === 'emas' && insState === 'uninsured') {
+      emasUninsuredCount++;
     }
     if (pld.fullInvoice) {
       invCount++;
@@ -645,6 +751,7 @@ function summarizeFilteredTotals(items) {
     isbIscilerCount,
     isbUninsuredCount,
     isbInsuredCount: Math.max(0, isbIscilerCount - isbUninsuredCount),
+    emasUninsuredCount,
   };
 }
 
@@ -685,7 +792,10 @@ function buildPrintableGenericDocHtml(doc, pld, pdfMode = false) {
 <body>
   <div class="no-print">
     <div><strong>${esc(pdfMode ? '📄 PDF olaraq saxlamaq üçün printerdə «Save as PDF» seçin.' : '🖨️ Sənədin çap görünüşü')}</strong></div>
-    <button onclick="window.print()">🖨️ Çap et / PDF kimi saxla</button>
+    <div style="display:flex; gap:8px; align-items:center;">
+      <button type="button" onclick="pmClosePrintWin()">← Geri</button>
+      <button onclick="window.print()">🖨️ Çap et / PDF kimi saxla</button>
+    </div>
   </div>
   <h1>${esc(titleAz)} · ${esc(doc.doc_no || `#${doc.id}`)}</h1>
   <div style="color:#4A5A6E; margin:4px 0 12px;">PortalMonitor · Tarix: ${esc(fmtAzDate(doc.doc_date))} · Status: <strong>${esc(fmtStatus(doc.status))}</strong></div>
@@ -693,7 +803,7 @@ function buildPrintableGenericDocHtml(doc, pld, pdfMode = false) {
   <table><tbody>${stdRows.map(([k, v]) => `<tr><th style="width:36%;background:#F4F8FD;">${esc(k)}</th><td>${esc(v)}</td></tr>`).join('')}</tbody></table>
   <h3>Sənəd Tərkibi və Detallar</h3>
   <table><tbody>${detRows}</tbody></table>
-  <script>window.addEventListener('load', () => { setTimeout(() => { try { window.focus(); window.print(); } catch (_) {} }, 250); });</script>
+  <script>function pmClosePrintWin(){try{if(window.frameElement){window.frameElement.remove()}else{window.close()}}catch(_){}}document.addEventListener('keydown',(e)=>{if(e.key==='Escape')pmClosePrintWin();});window.addEventListener('load', () => { setTimeout(() => { try { window.focus(); window.print(); } catch (_) {} }, 250); });</script>
 </body>
 </html>`;
 }
@@ -707,6 +817,7 @@ function buildPrintableDocsListHtml(items, heading, pdfMode = false) {
     totParts.push(`Qaimələr — ƏDV-siz: <strong>${tot.sumCost.toFixed(2)} ₼</strong>`, `ƏDV: <strong>${tot.sumVat.toFixed(2)} ₼</strong>`, `Yekun: <strong>${tot.sumTot.toFixed(2)} ₼</strong>`);
   }
   if (tot.emasSalCount > 0) totParts.push(`ƏMAS aylıq əməkhaqqı cəmi (${tot.emasSalCount}): <strong>${tot.emasSalSum.toFixed(2)} ₼</strong>`);
+  if (tot.emasUninsuredCount > 0) totParts.push(`ƏMAS sığortasız işçi: <strong style="color:#DC2626;">${tot.emasUninsuredCount}</strong>`);
   if (tot.isbIscilerCount > 0) {
     totParts.push(`İSB işçi — Sığortalı: <strong>${tot.isbInsuredCount}</strong>, Sığortasız: <strong style="color:#DC2626;">${tot.isbUninsuredCount}</strong>`);
   }
@@ -716,10 +827,13 @@ function buildPrintableDocsListHtml(items, heading, pdfMode = false) {
     ? items.map((it, idx) => {
       const d = it.doc;
       const meta = it.meta || getGenericDocMeta(d, it.pld || {});
-      const isUnins = isUninsuredIsbRow(d, it.pld || {});
+      const insState = it.insState ?? getEmployeeInsuranceState(d, it.pld || {});
+      const isUnins = insState === 'uninsured';
       const rowStyle = isUnins ? ' style="background:#FEE2E2;color:#7F1D1D;"' : '';
       const statusCell = isUnins
-        ? `<span style="background:#DC2626;color:#FFFFFF;padding:2px 7px;border-radius:999px;font-weight:700;">${esc(fmtStatus(d.status))}</span>`
+        ? (d.portal === 'isb'
+          ? `<span style="background:#DC2626;color:#FFFFFF;padding:2px 7px;border-radius:999px;font-weight:700;">${esc(fmtStatus(d.status))}</span>`
+          : `${esc(fmtStatus(d.status))} <span style="background:#DC2626;color:#FFFFFF;padding:2px 7px;border-radius:999px;font-weight:700;">Sığortasız</span>`)
         : esc(fmtStatus(d.status));
       return `<tr${rowStyle}>
         <td style="text-align:right;white-space:nowrap;${isUnins ? 'border-left:4px solid #DC2626;' : ''}">${idx + 1}</td>
@@ -758,7 +872,10 @@ function buildPrintableDocsListHtml(items, heading, pdfMode = false) {
 <body>
   <div class="no-print">
     <div><strong>${esc(pdfMode ? '📄 Siyahını PDF kimi saxlamaq üçün printerdə «Save as PDF» seçin.' : '🖨️ Filtrlənmiş siyahının çap görünüşü')}</strong></div>
-    <button onclick="window.print()">🖨️ Çap et / PDF kimi saxla</button>
+    <div style="display:flex; gap:8px; align-items:center;">
+      <button type="button" onclick="pmClosePrintWin()">← Geri</button>
+      <button onclick="window.print()">🖨️ Çap et / PDF kimi saxla</button>
+    </div>
   </div>
   <div class="hdr">
     <div>
@@ -776,7 +893,7 @@ function buildPrintableDocsListHtml(items, heading, pdfMode = false) {
     </thead>
     <tbody>${rowsHtml}</tbody>
   </table>
-  <script>window.addEventListener('load', () => { setTimeout(() => { try { window.focus(); window.print(); } catch (_) {} }, 250); });</script>
+  <script>function pmClosePrintWin(){try{if(window.frameElement){window.frameElement.remove()}else{window.close()}}catch(_){}}document.addEventListener('keydown',(e)=>{if(e.key==='Escape')pmClosePrintWin();});window.addEventListener('load', () => { setTimeout(() => { try { window.focus(); window.print(); } catch (_) {} }, 250); });</script>
 </body>
 </html>`;
 }
@@ -848,7 +965,10 @@ function buildPrintableEmasHtml(doc, pld, pdfMode = false) {
 <body>
   <div class="no-print">
     <div><strong>${esc(pdfMode ? 'PDF olaraq saxlamaq üçün «Microsoft Print to PDF» seçin.' : 'Sənədin rəsmi çap görünüşü')}</strong></div>
-    <button onclick="window.print()">🖨️ Çap et / PDF kimi saxla</button>
+    <div style="display:flex; gap:8px; align-items:center;">
+      <button type="button" onclick="pmClosePrintWin()">← Geri</button>
+      <button onclick="window.print()">🖨️ Çap et / PDF kimi saxla</button>
+    </div>
   </div>
   <h1>${esc(titleAz)} · ${esc(doc.doc_no || '')}</h1>
   <div style="color:#4A5A6E; margin:4px 0 12px;">Tarix: ${esc(fmtAzDate(doc.doc_date))} · Status: <strong>${esc(fmtStatus(doc.status))}</strong></div>
@@ -864,7 +984,7 @@ function buildPrintableEmasHtml(doc, pld, pdfMode = false) {
   </tbody></table>
   ${f.labourFunction || f.paymentOtherCond || f.foodSupplements || f.protectionTools || f.vacSpecific ? `<h3>Əmək Funksiyası və Əlavə Təminatlar</h3><table><tbody>${row('Əmək funksiyası', f.labourFunction)}${row('Ödəniş şərtləri', f.paymentOtherCond)}${row('Qida əlavələri', f.foodSupplements)}${row('Mühafizə vasitələri', f.protectionTools)}${row('Məzuniyyət tədbirləri', f.vacSpecific)}</tbody></table>` : ''}
   ${edHtml}${addHtml}${termHtml}
-  <script>window.addEventListener('load', () => { setTimeout(() => { try { window.focus(); window.print(); } catch (_) {} }, 250); });</script>
+  <script>function pmClosePrintWin(){try{if(window.frameElement){window.frameElement.remove()}else{window.close()}}catch(_){}}document.addEventListener('keydown',(e)=>{if(e.key==='Escape')pmClosePrintWin();});window.addEventListener('load', () => { setTimeout(() => { try { window.focus(); window.print(); } catch (_) {} }, 250); });</script>
 </body>
 </html>`;
 }
@@ -1284,6 +1404,7 @@ async function loadCompanies() {
             </div>
           </div>
           <div class="row" style="gap:5px;justify-content:flex-end;grid-column:1 / -1;">
+            <button class="btn sm" data-close-cred-details type="button" style="margin-right:auto;" title="Bağla (ESC)">← Geri</button>
             <button class="btn primary sm" data-save-creds="${c.id}" type="button" title="ASAN məlumatlarını şifrəli saxla">💾 Saxla</button>
             <button class="btn sm" data-open-folder="${c.id}" type="button">📁 Papka</button>
             <button class="btn warn sm" data-del-comp="${c.id}" type="button">🗑 Sil</button>
@@ -1437,7 +1558,14 @@ function getParsedDocRows() {
   return loadedDocsCache.map((d) => {
     let pld = {};
     try { pld = JSON.parse(d.payload_json || '{}'); } catch (_) {}
-    return { doc: d, pld, meta: getGenericDocMeta(d, pld) };
+    const meta = getGenericDocMeta(d, pld);
+    const insState = getEmployeeInsuranceState(d, pld);
+    if (d.portal === 'emas' && insState === 'uninsured') {
+      meta.searchText = `${meta.searchText} sığortasız sigortasiz isb sığortasız`.trim();
+    } else if (d.portal === 'emas' && insState === 'insured') {
+      meta.searchText = `${meta.searchText} sığortalı sigortali isb sığortalı`.trim();
+    }
+    return { doc: d, pld, meta, insState };
   });
 }
 
@@ -1529,6 +1657,9 @@ function updateDocsTbodyAndTotals() {
       if (tot.emasSalCount > 0) {
         totSegs.push(`Aylıq əməkhaqqı cəmi (${tot.emasSalCount}): <strong style="color:var(--navy);">${tot.emasSalSum.toFixed(2)} ₼</strong>`);
       }
+      if (tot.emasUninsuredCount > 0) {
+        totSegs.push(`ƏMAS sığortasız işçi: <strong style="color:#dc2626;">${tot.emasUninsuredCount}</strong>`);
+      }
       if (tot.isbIscilerCount > 0) {
         totSegs.push(
           `Sığortalı: <strong style="color:var(--ok);">${tot.isbInsuredCount}</strong> · Sığortasız: <strong style="color:#dc2626;">${tot.isbUninsuredCount}</strong>`
@@ -1567,7 +1698,7 @@ function updateDocsTbodyAndTotals() {
     return;
   }
 
-  tbody.innerHTML = items.map(({ doc: d, pld, meta }) => {
+  tbody.innerHTML = items.map(({ doc: d, pld, meta, insState }) => {
     const m = meta || getGenericDocMeta(d, pld);
     const infoCol = m.infoHtml;
     let actionCol;
@@ -1592,10 +1723,16 @@ function updateDocsTbodyAndTotals() {
         <button class="btn warn sm" data-del-doc="${d.id}" title="Sənədi bazadan sil">🗑</button>
       `;
     }
-    const isUninsured = isUninsuredIsbRow(d, pld);
-    const statusHtml = isUninsured
-      ? `<span class="status-pill-uninsured">${esc(fmtStatus(d.status))}</span>`
-      : esc(fmtStatus(d.status));
+    const rowInsState = insState ?? getEmployeeInsuranceState(d, pld);
+    const isUninsured = rowInsState === 'uninsured';
+    let statusHtml = esc(fmtStatus(d.status));
+    if (d.portal === 'isb' && isUninsured) {
+      statusHtml = `<span class="status-pill-uninsured">${esc(fmtStatus(d.status))}</span>`;
+    } else if (d.portal === 'emas' && isUninsured) {
+      statusHtml = `${esc(fmtStatus(d.status))} <span class="status-pill-uninsured" title="İSB üzrə məcburi sığortasızdır">Sığortasız</span>`;
+    } else if (d.portal === 'emas' && rowInsState === 'insured') {
+      statusHtml = `${esc(fmtStatus(d.status))} <span class="badge ok" style="margin-left:4px;font-size:10.5px;padding:1px 6px;">İSB: Sığortalı</span>`;
+    }
     return `<tr${isUninsured ? ' class="row-uninsured"' : ''}>
       <td>${esc(d.portal.toUpperCase())}</td>
       <td>${esc(DOC_LABELS[d.doc_type] || d.doc_type)}</td>
@@ -1777,8 +1914,14 @@ async function loadDocuments(portalFilter = null, docTypeFilter = null) {
   let url = `/api/documents?companyId=${activeCompanyId}`;
   if (portal) url += `&portal=${encodeURIComponent(portal)}`;
   if (docType) url += `&docType=${encodeURIComponent(docType)}`;
-  const data = await api(url);
+  const needSeparateIsb = Boolean(activeCompanyId) && (portal === 'emas' || (portal === '' && docType.startsWith('emas_')) || (portal === 'isb' && docType && docType !== 'isb_isciler'));
+  const [data, isbRes] = await Promise.all([
+    api(url),
+    needSeparateIsb ? api(`/api/documents?companyId=${activeCompanyId}&portal=isb&docType=isb_isciler`).catch(() => ({ documents: [] })) : Promise.resolve(null),
+  ]);
   loadedDocsCache = data.documents || [];
+  const isbRefSource = isbRes?.documents?.length ? isbRes.documents : loadedDocsCache;
+  companyIsbInsuranceIndex = buildIsbInsuranceIndex(isbRefSource);
   colFilters = { portal: '', docType: '', docNo: '', date: '', counterparty: '', amount: '', status: '' };
   renderDocumentsTable();
 }
@@ -1910,11 +2053,35 @@ function renderBgSyncState(bg) {
   }
 
   if (bg.steps) {
-    if ($('#bgStepAuth')) $('#bgStepAuth').textContent = bg.steps.auth || '—';
-    if ($('#bgStepVergi')) $('#bgStepVergi').textContent = bg.steps.vergi || '—';
-    if ($('#bgStepEmas')) $('#bgStepEmas').textContent = bg.steps.emas || '—';
-    if ($('#bgStepIsb')) $('#bgStepIsb').textContent = bg.steps.isb || '—';
-    if ($('#bgStepGomruk')) $('#bgStepGomruk').textContent = bg.steps.gomruk || '—';
+    const applyBgStep = (sel, rawVal, forceErr = false) => {
+      const el = $(sel);
+      if (!el) return;
+      const text = String(rawVal || '—').trim() || '—';
+      el.textContent = text;
+      el.title = text;
+      const box = el.closest('.bg-step-item');
+      if (!box) return;
+      box.title = text;
+      box.classList.remove('step-ok', 'step-err', 'step-warn', 'step-run', 'step-muted');
+      const low = foldAzLowerStr(text);
+      if (/pin1|təsdiq gözləyir|captcha|təmiz giriş|çıxılır/.test(low)) {
+        box.classList.add('step-warn');
+      } else if (forceErr || /⚠|xəta|vaxt bitdi|otkaz|rədd|imtina|tapılmadı|dayandır|uğursuz|icazə yox|açılmadı|keçilmədi/.test(low)) {
+        box.classList.add('step-err');
+      } else if (/✓|aktivdir|yükləndi|aktual|tamamland/.test(low)) {
+        box.classList.add('step-ok');
+      } else if (/yoxlanılır|yüklənir|keçilir|açılır|seçilir|axtarılır|göndəril|oxunur|hazırlanır|növbədə|\.\.\./.test(low)) {
+        box.classList.add('step-run');
+      } else {
+        box.classList.add('step-muted');
+      }
+    };
+    const isErrStop = bg.status === 'error';
+    applyBgStep('#bgStepAuth', bg.steps.auth, isErrStop && /yoxlan|asan/i.test(bg.steps.auth || ''));
+    applyBgStep('#bgStepVergi', bg.steps.vergi);
+    applyBgStep('#bgStepEmas', bg.steps.emas);
+    applyBgStep('#bgStepIsb', bg.steps.isb);
+    applyBgStep('#bgStepGomruk', bg.steps.gomruk);
   }
   const togBtn = $('#btnToggleBgWindowInline');
   if (togBtn) togBtn.textContent = bg.windowVisible ? '🙈 Pəncərəni Gizlət' : '👁️ Pəncərəni Göstər';
@@ -2113,29 +2280,148 @@ document.addEventListener('DOMContentLoaded', async () => {
     return $$('.nav-item[data-tab="docs"]').find((b) => !(b.dataset.portal || '') && !(b.dataset.doctype || ''));
   };
 
-  const switchTab = (tab, customBtn = null, customTitle = null) => {
+  let activeTabName = 'companies';
+  let activeDocsState = { portal: '', docType: '', title: '' };
+  const navHistory = [];
+
+  const currentNavSnapshot = () => (
+    activeTabName === 'docs'
+      ? { tab: 'docs', portal: activeDocsState.portal, docType: activeDocsState.docType, title: $('#topbarTitle')?.textContent || activeDocsState.title || 'Bütün sənədlər' }
+      : { tab: activeTabName, portal: '', docType: '', title: $('#topbarTitle')?.textContent || TAB_TITLES[activeTabName] || 'PortalMonitor' }
+  );
+
+  const hasOpenOverlayOrDetails = () => Boolean(
+    $('#histModal')?.classList.contains('open')
+    || ($('#bgSyncLogsWrap') && !$('#bgSyncLogsWrap').classList.contains('hidden'))
+    || $('#addCompanyBox')?.open
+    || $('#advancedSection')?.open
+    || $('#companiesWrap details.comp-creds-details[open]')
+  );
+
+  const syncBackBtnState = () => {
+    const canBack = activeTabName !== 'companies' || navHistory.length > 0 || hasOpenOverlayOrDetails();
+    const btn = $('#btnBackToHub');
+    if (!btn) return;
+    btn.classList.toggle('hidden', !canBack);
+    if (navHistory.length > 0) {
+      const prev = navHistory[navHistory.length - 1];
+      btn.title = `Əvvəlki hissəyə qayıt: ${prev.title || TAB_TITLES[prev.tab] || 'Komanda Mərkəzi'} (ESC)`;
+    } else {
+      btn.title = 'Əvvəlki açılmış hissəyə qayıt / bağla (ESC)';
+    }
+  };
+  window.__pmSyncBackBtn = syncBackBtnState;
+
+  const switchTab = (tab, customBtn = null, customTitle = null, opts = {}) => {
+    if (!opts.skipHistory) {
+      const snap = currentNavSnapshot();
+      if (snap.tab !== tab) {
+        navHistory.push(snap);
+        if (navHistory.length > 30) navHistory.shift();
+      }
+    }
+    activeTabName = tab;
+    if (tab !== 'docs') activeDocsState = { portal: '', docType: '', title: '' };
     const activeBtn = customBtn || $$('.nav-item').find((b) => b.dataset.tab === tab);
     $$('.nav-item').forEach((b) => b.classList.toggle('active', b === activeBtn));
     $$('.tab-panel').forEach((p) => p.classList.toggle('hidden', p.id !== `tab-${tab}`));
     const ttl = customTitle || activeBtn?.dataset?.title || TAB_TITLES[tab] || 'PortalMonitor';
     if ($('#topbarTitle')) $('#topbarTitle').textContent = ttl;
-    const isHub = tab === 'companies';
-    $('#btnBackToHub')?.classList.toggle('hidden', isHub);
+    syncBackBtnState();
   };
 
-  const openDocsView = async (portal = '', docType = '', customTitle = null) => {
+  const openDocsView = async (portal = '', docType = '', customTitle = null, opts = {}) => {
+    if (!opts.skipHistory) {
+      const snap = currentNavSnapshot();
+      const changed = snap.tab !== 'docs' || snap.portal !== (portal || '') || snap.docType !== (docType || '');
+      if (changed) {
+        navHistory.push(snap);
+        if (navHistory.length > 30) navHistory.shift();
+      }
+    }
     if ($('#filterPortal')) $('#filterPortal').value = portal;
     if ($('#filterDocType')) $('#filterDocType').value = docType;
     const btn = findDocsNavBtn(portal, docType);
     const title = customTitle || btn?.dataset?.title || (docType ? DOC_LABELS[docType] : 'Bütün sənədlər');
+    activeDocsState = { portal: portal || '', docType: docType || '', title };
     renderDocsQuickTabs(portal, docType);
-    switchTab('docs', btn, title);
+    switchTab('docs', btn, title, { skipHistory: true });
     await loadDocuments(portal, docType);
   };
 
-  // Back to Hub & Brand Home click
-  $('#btnBackToHub')?.addEventListener('click', () => switchTab('companies'));
-  $('#btnGoHomeBrand')?.addEventListener('click', () => switchTab('companies'));
+  const goBackStep = async () => {
+    if ($('#histModal')?.classList.contains('open')) {
+      closeModal();
+      return true;
+    }
+    const bgLogs = $('#bgSyncLogsWrap');
+    if (bgLogs && !bgLogs.classList.contains('hidden')) {
+      bgLogs.classList.add('hidden');
+      syncBackBtnState();
+      return true;
+    }
+    if (activeTabName === 'companies') {
+      const addBox = $('#addCompanyBox');
+      if (addBox?.open) {
+        addBox.open = false;
+        syncBackBtnState();
+        return true;
+      }
+      const openCreds = $$('#companiesWrap details.comp-creds-details[open]');
+      if (openCreds.length > 0) {
+        openCreds[openCreds.length - 1].open = false;
+        syncBackBtnState();
+        return true;
+      }
+    }
+    if (activeTabName === 'pilot' && $('#advancedSection')?.open) {
+      $('#advancedSection').open = false;
+      syncBackBtnState();
+      return true;
+    }
+    while (navHistory.length > 0) {
+      const prev = navHistory.pop();
+      if (!prev) continue;
+      const sameAsNow = prev.tab === activeTabName && (prev.tab !== 'docs' || (prev.portal === activeDocsState.portal && prev.docType === activeDocsState.docType));
+      if (sameAsNow) continue;
+      if (prev.tab === 'docs') {
+        await openDocsView(prev.portal, prev.docType, prev.title, { skipHistory: true });
+      } else {
+        switchTab(prev.tab, null, prev.title, { skipHistory: true });
+      }
+      return true;
+    }
+    if (activeTabName !== 'companies') {
+      switchTab('companies', null, null, { skipHistory: true });
+      return true;
+    }
+    return false;
+  };
+
+  // Back step & Brand Home click
+  $('#btnBackToHub')?.addEventListener('click', () => { goBackStep(); });
+  $('#btnGoHomeBrand')?.addEventListener('click', () => {
+    navHistory.length = 0;
+    switchTab('companies', null, null, { skipHistory: true });
+  });
+
+  // Track opened <details> panels & ESC / Side-Back mouse button
+  document.addEventListener('toggle', () => syncBackBtnState(), true);
+  if ($('#histModal') && typeof MutationObserver !== 'undefined') {
+    new MutationObserver(() => syncBackBtnState()).observe($('#histModal'), { attributes: true, attributeFilter: ['class'] });
+  }
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || e.repeat || e.isComposing) return;
+    goBackStep().then((handled) => {
+      if (handled) e.preventDefault();
+    });
+  });
+  window.addEventListener('mouseup', (e) => {
+    if (e.button === 3) {
+      e.preventDefault();
+      goBackStep();
+    }
+  });
 
   // Layout switcher (Bento vs 5-Sütun)
   const applyLayoutMode = (mode) => {
@@ -2169,6 +2455,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Toggle background sync log drawer
   $('#btnToggleBgLogs')?.addEventListener('click', () => {
     $('#bgSyncLogsWrap')?.classList.toggle('hidden');
+    syncBackBtnState();
   });
 
   // Quick sub-tabs inside Docs focused view
@@ -2876,6 +3163,28 @@ document.addEventListener('DOMContentLoaded', async () => {
       return;
     }
 
+    const backTrigger = e.target.closest('[data-go-back]');
+    if (backTrigger) {
+      await goBackStep();
+      return;
+    }
+
+    const closeDetBtn = e.target.closest('[data-close-details]');
+    if (closeDetBtn) {
+      const targetDet = document.getElementById(closeDetBtn.dataset.closeDetails || '');
+      if (targetDet) targetDet.open = false;
+      syncBackBtnState();
+      return;
+    }
+
+    const closeCredDetBtn = e.target.closest('[data-close-cred-details]');
+    if (closeCredDetBtn) {
+      const credDet = closeCredDetBtn.closest('details');
+      if (credDet) credDet.open = false;
+      syncBackBtnState();
+      return;
+    }
+
     const toggleUidBtn = e.target.closest('[data-toggle-uid]');
     if (toggleUidBtn) {
       const inp = $(`[data-asan-uid="${toggleUidBtn.dataset.toggleUid}"]`);
@@ -3156,8 +3465,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
-  $('#btnCloseHist').addEventListener('click', () => {
-    currentModalInvoice = null;
-    $('#histModal').classList.remove('open');
+  $('#btnCloseHist')?.addEventListener('click', closeModal);
+  $('#btnModalBack')?.addEventListener('click', closeModal);
+  $('#histModal')?.addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) closeModal();
   });
 });

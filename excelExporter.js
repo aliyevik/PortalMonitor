@@ -699,12 +699,90 @@ function buildBulkInvoicesWorkbook(wb, parsedDocs) {
   wsDet.getColumn(11).width = Math.max(wsDet.getColumn(11).width || 28, 32);
 }
 
-function buildEmasWorkbook(wb, parsedDocs) {
+function normPinXlsx(v) {
+  return String(v || '').trim().replace(/İ/g, 'I').replace(/ı/g, 'I').toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+function normDocXlsx(v) {
+  return String(v || '').trim().replace(/İ/g, 'I').replace(/ı/g, 'I').toUpperCase().replace(/\s+/g, '');
+}
+
+function foldAzLowerXlsx(s) {
+  return String(s || '').replace(/İ/g, 'i').toLowerCase().replace(/\u0307/g, '').trim();
+}
+
+function normNameXlsx(v) {
+  return foldAzLowerXlsx(v).replace(/[^a-z0-9əğöüşçı\s]/gi, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function isUninsuredIsbText(raw) {
+  const st = foldAzLowerXlsx(raw);
+  if (!st) return false;
+  return /sığortasız|sigortasiz|sığortalanmayıb|sigortalanmayib|sığortalanmamış|sigortalanmamis|sığorta\s*olunmayıb|sigorta\s*olunmayib|sığortası\s*yox|sigortasi\s*yox|sığorta\s*yox|sığorta\s*edilməyib/.test(st);
+}
+
+function isInsuredIsbText(raw) {
+  const st = foldAzLowerXlsx(raw);
+  if (!st || isUninsuredIsbText(st)) return false;
+  return /sığortalı|sigortali|sığortalanıb|sigortalanib|icbari\s*sığorta\s*aktiv/.test(st);
+}
+
+function buildIsbIndexForExcel(isbDocs = []) {
+  const byContract = new Map();
+  const byPin = new Map();
+  const byName = new Map();
+  let total = 0;
+  for (const d of isbDocs) {
+    if (!d || d.portal !== 'isb' || d.doc_type !== 'isb_isciler') continue;
+    let pld = {};
+    try { pld = typeof d.payload_json === 'string' ? JSON.parse(d.payload_json || '{}') : (d.payload_json || {}); } catch (_) {}
+    const rawSt = String(d.status || pld?.Status || pld?.status || pld?.['Vəziyyət'] || '').trim();
+    const uninsured = isUninsuredIsbText(rawSt);
+    const insured = !uninsured && isInsuredIsbText(rawSt);
+    if (!uninsured && !insured) continue;
+    total++;
+    const entry = { uninsured, insured };
+    const cNo = normDocXlsx(pld['Ə/M müq. No'] || pld['Müqavilə №'] || pld['Müqavilə nömrəsi'] || pld.contractNo || pld.contractNumber || d.doc_no);
+    const pin = normPinXlsx(pld['FİN'] || pld['Fin'] || pld.pin || pld.fin || (d.doc_no && /^[A-Z0-9]{5,10}$/i.test(d.doc_no) ? d.doc_no : ''));
+    const nm = normNameXlsx(pld['Tam adı'] || pld['Ad soyad ata adı'] || pld.fullName || d.counterparty);
+    const merge = (m, k) => {
+      if (!k) return;
+      const cur = m.get(k);
+      if (!cur || entry.insured || (!cur.insured && entry.uninsured)) m.set(k, entry);
+    };
+    merge(byContract, cNo);
+    merge(byPin, pin);
+    merge(byName, nm);
+  }
+  return { byContract, byPin, byName, total };
+}
+
+function getEmasInsuranceForExcel(doc, pld, isbIndex) {
+  for (const c of [doc.status, pld.insuranceStatus, pld.isbStatus, pld['Sığorta statusu'], pld['İSB statusu'], pld['Sığorta']]) {
+    if (isUninsuredIsbText(c)) return 'uninsured';
+    if (isInsuredIsbText(c)) return 'insured';
+  }
+  if (pld.hasInsurance === false || pld.isInsured === false) return 'uninsured';
+  if (pld.hasInsurance === true || pld.isInsured === true) return 'insured';
+  const stLow = foldAzLowerXlsx(doc.status);
+  if (doc.doc_type === 'emas_xitam' || /xitam|qüvvədən\s*sal|ləğv|terminat|passiv|canceled|deleted/.test(stLow)) return null;
+  if (!isbIndex || !isbIndex.total) return null;
+  const contEnt = pld.editForm?.EmasContractsEnt?.[0] || {};
+  const iamas = pld.person?.iamasBean || {};
+  const cNo = normDocXlsx(doc.doc_no);
+  const pin = normPinXlsx(pld.pin || contEnt.pin || iamas.pin || pld.person?.pin || pld.summary?.['FİN'] || pld.summary?.['Fin'] || pld['FİN']);
+  const nm = normNameXlsx(pld.fullName || [iamas.surname, iamas.name, iamas.fatherName].filter(Boolean).join(' ') || doc.counterparty);
+  const matched = (cNo && isbIndex.byContract.get(cNo)) || (pin && isbIndex.byPin.get(pin)) || (nm && isbIndex.byName.get(nm)) || null;
+  if (!matched) return null;
+  return matched.uninsured ? 'uninsured' : (matched.insured ? 'insured' : null);
+}
+
+function buildEmasWorkbook(wb, parsedDocs, isbIndex = null) {
   const ws = wb.addWorksheet('ƏMAS Sənədləri', {
     pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
   });
   const headers = [
-    '№', 'Kateqoriya', 'Sənəd nömrəsi', 'Tarix', 'Status', 'FİN', 'Tam adı',
+    '№', 'Kateqoriya', 'Sənəd nömrəsi', 'Tarix', 'Status', 'İSB Sığorta', 'FİN', 'Tam adı',
     'Doğum tarixi', 'Vəsiqə', 'İşəgötürən', 'Vəzifə', 'Əmək haqqı',
     'Başlama tarixi', 'Bitmə / Xitam tarixi', 'Ünvan', 'Əmək funksiyası',
   ];
@@ -724,6 +802,9 @@ function buildEmasWorkbook(wb, parsedDocs) {
       const e = Object.entries(sum || {}).find(([k, v]) => rx.test(String(k).replace(/İ/g, 'i').replace(/I/g, 'ı')) && v != null && String(v).trim() !== '');
       return e ? String(e[1]).trim() : '';
     };
+    const insState = getEmasInsuranceForExcel(doc, pld, isbIndex);
+    const isUnins = insState === 'uninsured';
+    const isbLabel = isUnins ? 'Sığortasız' : (insState === 'insured' ? 'Sığortalı' : '—');
     const row = ws.getRow(rIdx);
     const vals = [
       idx + 1,
@@ -731,6 +812,7 @@ function buildEmasWorkbook(wb, parsedDocs) {
       doc.doc_no || '',
       fmtDateAz(doc.doc_date),
       fmtStatusAz(doc.status),
+      isbLabel,
       pld.pin || contEnt.pin || iamas.pin || findS(/^f[iİı]n$/i),
       pld.fullName || [iamas.surname, iamas.name, iamas.fatherName].filter(Boolean).join(' ') || findS(/tam ad/i),
       iamas.birthDate || findS(/doğum tarix/i),
@@ -746,10 +828,17 @@ function buildEmasWorkbook(wb, parsedDocs) {
     vals.forEach((v, ci) => {
       const c = row.getCell(ci + 1);
       c.value = v;
-      c.font = { name: 'Calibri', size: 10, color: { argb: 'FF0F172A' } };
-      c.border = THIN_BORDER;
-      if (idx % 2 === 1) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF6F9FD' } };
-      c.alignment = { vertical: 'middle', horizontal: [0, 3, 5, 7].includes(ci) ? 'center' : 'left' };
+      if (isUnins) {
+        const isHi = ci === 5 || ci === 7;
+        c.font = { name: 'Calibri', size: 10, bold: isHi, color: { argb: isHi ? 'FF991B1B' : 'FF7F1D1D' } };
+        c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: ci === 5 ? 'FFFECACA' : 'FFFEE2E2' } };
+        c.border = THIN_BORDER;
+      } else {
+        c.font = { name: 'Calibri', size: 10, color: { argb: 'FF0F172A' } };
+        c.border = THIN_BORDER;
+        if (idx % 2 === 1) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF6F9FD' } };
+      }
+      c.alignment = { vertical: 'middle', horizontal: [0, 3, 5, 6, 8].includes(ci) ? 'center' : 'left' };
     });
     row.height = 20;
     rIdx++;
@@ -942,7 +1031,7 @@ function buildIsbIscilerWorkbook(wb, parsedDocs) {
   ws.getColumn(1).width = 6;
 }
 
-async function generateExcelBuffer({ docs = [], portal = null, singleDoc = false }) {
+async function generateExcelBuffer({ docs = [], isbRefDocs = [], portal = null, singleDoc = false }) {
   const wb = new ExcelJS.Workbook();
   wb.creator = 'PortalMonitor';
   wb.created = new Date();
@@ -953,6 +1042,7 @@ async function generateExcelBuffer({ docs = [], portal = null, singleDoc = false
     return { doc, pld };
   });
 
+  const isbIndex = buildIsbIndexForExcel([...docs.filter((d) => d.portal === 'isb'), ...(isbRefDocs || [])]);
   const isEmasExport = portal === 'emas' || (parsedDocs.length > 0 && parsedDocs.every(({ doc }) => doc.portal === 'emas'));
   const isIsbIscilerExport = parsedDocs.length > 0 && parsedDocs.every(({ doc }) => doc.portal === 'isb' && doc.doc_type === 'isb_isciler');
   const hasFullInvoices = parsedDocs.some(({ pld }) => Boolean(pld.fullInvoice || (Array.isArray(pld.items) && pld.items.length)));
@@ -962,7 +1052,7 @@ async function generateExcelBuffer({ docs = [], portal = null, singleDoc = false
   } else if (isIsbIscilerExport) {
     buildIsbIscilerWorkbook(wb, parsedDocs);
   } else if (isEmasExport) {
-    buildEmasWorkbook(wb, parsedDocs);
+    buildEmasWorkbook(wb, parsedDocs, isbIndex);
   } else if (hasFullInvoices) {
     buildBulkInvoicesWorkbook(wb, parsedDocs);
   } else {
