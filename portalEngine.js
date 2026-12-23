@@ -1687,7 +1687,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     return sleepInterruptible(450);
   }
 
-  function buildProbeAndFillAsanScript(cred, portalKey, targetVoen, allowFill, allowPreloginLogout = false) {
+  function buildProbeAndFillAsanScript(cred, portalKey, targetVoen, allowFill, allowPreloginLogout = false, targetCompanyName = '') {
     return `((cfg) => {
       const foldAz = (s) => String(s || '').replace(/İ/g, 'i').toLowerCase().replace(/\\u0307/g, '');
       const rawTxt = String(document.body?.innerText || '').trim();
@@ -2012,9 +2012,23 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         }) || allSelects.find((s) => vis(s) || isVisSelectOrWrapper(s));
 
         if (isAccModal || Boolean(accSelect && isVisSelectOrWrapper(accSelect) && ([...accSelect.options].some((o) => /\\b\\d{10}\\b/.test(o.textContent || '')) || /hesab/.test(foldAz(accSelect.innerText || ''))))) {
+          const compWords = foldAz(cfg.targetCompanyName || '').replace(/["'«».,()]/g, ' ').split(/\\s+/).filter((w) => w.length >= 4 && !/^(mm[cç]|məhdud|məsuliyyətli|cəmiyyəti|oğlu|qızı|fərdi|sahibkar)$/.test(w));
+          const textMatchesVoenOrComp = (raw, allowNameFallback = false) => {
+            const s = String(raw || '');
+            const d = s.replace(/\\D/g, '');
+            if (voen && (s.includes(voen) || d.includes(voen))) return true;
+            if (!allowNameFallback || compWords.length < 2) return false;
+            const f = foldAz(s);
+            if (/^hesab[iı]n[iı]z[iı]\\s*seç[iı]n$|^seçin$/.test(f.trim())) return false;
+            return compWords.filter((w) => f.includes(w)).length >= Math.min(2, compWords.length);
+          };
+
           if (accSelect) {
             const opts = [...accSelect.options];
-            const voenIdx = voen ? opts.findIndex((o) => String(o.textContent || '').includes(voen)) : -1;
+            let voenIdx = voen ? opts.findIndex((o) => textMatchesVoenOrComp(o.textContent || '', false)) : -1;
+            if (voenIdx < 0 && opts.length > 1) {
+              voenIdx = opts.findIndex((o) => o.value && textMatchesVoenOrComp(o.textContent || '', true));
+            }
             const voenOpt = voenIdx >= 0 ? opts[voenIdx] : null;
             if (voenOpt) {
               if (window.__pmIsbPickedVoen === voen && Date.now() - (window.__pmIsbPickedAt || 0) < 5000) {
@@ -2039,33 +2053,139 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
               } catch (_) {}
               const goBtn = [...modalScope.querySelectorAll('button, a, input[type="submit"]')]
                 .filter(vis)
-                .find((b) => /^(seç|davam|təsdiq|daxil\\s*ol)$/.test(foldAz(b.innerText || b.value || '')) && !/ç[ıi]x[ıi]ş/.test(foldAz(b.innerText || '')));
+                .find((b) => /^(seç|davam|təsdiq|daxil\\s*ol|irəli)$/.test(foldAz(b.innerText || b.value || '')) && !/ç[ıi]x[ıi]ş/.test(foldAz(b.innerText || '')));
               if (goBtn) setTimeout(() => { try { goBtn.click(); } catch (_) {} }, 120);
-              return { state: 'selecting_company', voen };
-            }
-            if (opts.length <= 1) {
               return { state: 'selecting_company', voen };
             }
           }
 
-          // Fallback: custom/Select2/Bootstrap dropdown without populated native option
-          const openOpt = [...document.querySelectorAll('li, [role="option"], .select2-results__option, .dropdown-item, .ant-select-item, .v-list-item, a, div')]
-            .filter((el) => vis(el) && !/hesab[iı]n[iı]z[iı]\\s*seç[iı]n|hesablar[iı]n/.test(foldAz(el.innerText || '')))
-            .find((el) => voen && String(el.innerText || '').includes(voen) && (el.innerText || '').trim().length < 220);
+          // Stage B2: Check open dropdown / portal options anywhere in document
+          const optCandidates = [...document.querySelectorAll('li, [role="option"], [role="menuitem"], .select2-results__option, .dx-list-item, .ng-option, .p-dropdown-item, .dropdown-item, .ant-select-item-option, .ant-select-item, .v-list-item, .vs__dropdown-option, a, div, span')]
+            .filter((el) => {
+              if (!vis(el) || el.closest('#__pmFloatingBar')) return false;
+              if (el.closest('header, nav, .modal-header, h1, h2, h3, h4, h5, label')) return false;
+              if (el.querySelector('select, input, textarea, [role="listbox"]')) return false;
+              const t = (el.innerText || '').trim();
+              if (t.length < 3 || t.length > 260) return false;
+              const f = foldAz(t);
+              if (f.includes('hesabınızı seçin') || f.includes('hesabların siyahısı') || f.includes('çıxış') || /^yüklənir/.test(f)) return false;
+              return true;
+            })
+            .sort((a, b) => {
+              if (a !== b && a.contains(b)) return 1;
+              if (a !== b && b.contains(a)) return -1;
+              return (a.innerText || '').trim().length - (b.innerText || '').trim().length;
+            });
+          const openOpt = optCandidates.find((el) => textMatchesVoenOrComp(el.innerText || '', false))
+            || (optCandidates.length >= 2 ? optCandidates.find((el) => textMatchesVoenOrComp(el.innerText || '', true)) : null);
           if (openOpt) {
+            if (window.__pmIsbPickedVoen === voen && Date.now() - (window.__pmIsbPickedAt || 0) < 1800) {
+              return { state: 'selecting_company', voen };
+            }
             window.__pmIsbPickedVoen = voen;
             window.__pmIsbPickedAt = Date.now();
-            openOpt.click();
+            openOpt.scrollIntoView({ block: 'nearest' });
+            const optR = openOpt.getBoundingClientRect();
+            const tryHwOpt = window.__pmIsbOptTriedJs === voen;
+            if (!tryHwOpt) {
+              window.__pmIsbOptTriedJs = voen;
+              try { openOpt.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: optR.left + optR.width / 2, clientY: optR.top + optR.height / 2 })); } catch (_) {}
+              try { openOpt.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: optR.left + optR.width / 2, clientY: optR.top + optR.height / 2 })); } catch (_) {}
+              openOpt.click();
+              const goBtn2 = [...modalScope.querySelectorAll('button, a, input[type="submit"]')]
+                .filter(vis)
+                .find((b) => /^(seç|davam|təsdiq|daxil\\s*ol|irəli)$/.test(foldAz(b.innerText || b.value || '')) && !/ç[ıi]x[ıi]ş/.test(foldAz(b.innerText || '')));
+              if (goBtn2) setTimeout(() => { try { goBtn2.click(); } catch (_) {} }, 150);
+              return { state: 'selecting_company', voen };
+            }
+            return {
+              state: 'isb_hardware_click',
+              voen,
+              point: { x: Math.round(optR.left + optR.width * 0.5), y: Math.round(optR.top + optR.height * 0.5), kind: 'option' },
+            };
+          }
+
+          // Check visible search input inside opened dropdown before re-clicking trigger
+          const openSearchInp = [...document.querySelectorAll('input.select2-search__field, [role="listbox"] input, .ng-dropdown-panel input, .dx-overlay-content input, .dropdown-menu.show input')]
+            .find((el) => vis(el) && el.type !== 'hidden');
+          if (openSearchInp && voen && window.__pmIsbSearchTyped !== voen) {
+            window.__pmIsbSearchTyped = voen;
+            setNativeValQuick(openSearchInp, voen);
+            return { state: 'searching_voen', voen };
+          }
+
+          // Stage B3: Dropdown not yet open -> locate custom/Select2/Bootstrap/native control & click it physically
+          const customSel = '.select2-selection, [role="combobox"], .dx-selectbox, .dx-dropdowneditor-input-wrapper, .ng-select-container, .ant-select-selector, .p-dropdown, .el-select, .v-select, .vs__dropdown-toggle, .choices__inner, .dropdown-toggle, span.selection';
+          let trigger = [...modalScope.querySelectorAll(customSel)].find((el) => vis(el) && !/ç[ıi]x[ıi]ş/.test(foldAz(el.innerText || '')));
+          if (!trigger) {
+            // Find inner clickable control showing "Hesabınızı seçin" / "Seçin" (never modal title or backdrop)
+            const phMatch = [...modalScope.querySelectorAll('div, span, button, input, a')]
+              .filter((el) => {
+                if (!vis(el) || el.closest('#__pmFloatingBar, .modal-header, h1, h2, h3, h4, h5, label')) return false;
+                const r = el.getBoundingClientRect();
+                if (r.width < 75 || r.height < 20 || r.height > 75) return false;
+                const ownTxt = foldAz(el.tagName === 'INPUT' ? (el.value || el.placeholder || '') : (el.innerText || ''));
+                if (/ç[ıi]x[ıi]ş/.test(ownTxt)) return false;
+                return /^(?:hesab[iı]n[iı]z[iı]\\s*seç[iı]n|seç[iı]n)(?:\\s*[▾▼⌄×])?$/.test(ownTxt.trim());
+              })
+              .sort((a, b) => a.getBoundingClientRect().height - b.getBoundingClientRect().height || a.children.length - b.children.length);
+            trigger = phMatch[0] || null;
+          }
+          if (!trigger) {
+            // Geometry fallback: control directly beneath "Hesabların siyahısı" label
+            const lbl = [...modalScope.querySelectorAll('label, span, div, p')].find((el) => vis(el) && /hesablar[iı]n\\s*s[iı]yah[iı]s[iı]/.test(foldAz(el.innerText || '')));
+            if (lbl) {
+              const lr = lbl.getBoundingClientRect();
+              trigger = [...modalScope.querySelectorAll('select, input, button, [tabindex], [role="button"], div')]
+                .filter((el) => {
+                  if (!vis(el) || el === lbl || el.contains(lbl)) return false;
+                  const r = el.getBoundingClientRect();
+                  return r.top >= lr.bottom - 6 && r.top <= lr.bottom + 85 && r.width >= 90 && r.height >= 22 && r.height <= 75 && !/ç[ıi]x[ıi]ş/.test(foldAz(el.innerText || ''));
+                })
+                .sort((a, b) => a.getBoundingClientRect().height - b.getBoundingClientRect().height)[0] || null;
+            }
+          }
+          if (!trigger && accSelect && vis(accSelect)) {
+            trigger = accSelect;
+          }
+
+          // For native visible <select> awaiting async AJAX population, wait 1 cycle before physical click
+          if (trigger && trigger.tagName === 'SELECT' && !modalScope.querySelector(customSel) && !window.__pmIsbNativeWaitOnce) {
+            window.__pmIsbNativeWaitOnce = Date.now();
             return { state: 'selecting_company', voen };
           }
-          const trigger = [...modalScope.querySelectorAll('[role="combobox"], .select2-selection, .ant-select-selector, .el-select, .v-select, .vs__dropdown-toggle, button, .dropdown-toggle, span.selection')]
-            .find((el) => vis(el) && !/ç[ıi]x[ıi]ş/.test(foldAz(el.innerText || '')));
-          if (trigger && Date.now() - (window.__pmIsbDropOpenedAt || 0) > 1500) {
+
+          if (trigger && Date.now() - (window.__pmIsbDropOpenedAt || 0) > 1900) {
             window.__pmIsbDropOpenedAt = Date.now();
-            trigger.click();
-            return { state: 'selecting_company', voen };
+            const attempt = Number(window.__pmIsbDropAttempt || 0);
+            window.__pmIsbDropAttempt = attempt + 1;
+            const tr = trigger.getBoundingClientRect();
+            // Alternate center -> right caret -> JS mousedown/click fallback so every widget variant opens
+            if (attempt % 3 === 2) {
+              try {
+                const jq = window.jQuery || window.$;
+                if (typeof jq === 'function' && accSelect) jq(accSelect).select2('open');
+              } catch (_) {}
+              try { trigger.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: tr.left + tr.width * 0.5, clientY: tr.top + tr.height * 0.5 })); } catch (_) {}
+              try { trigger.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: tr.left + tr.width * 0.5, clientY: tr.top + tr.height * 0.5 })); } catch (_) {}
+              try { trigger.click(); } catch (_) {}
+              return { state: 'selecting_company', voen };
+            }
+            const clickX = attempt % 3 === 1
+              ? Math.round(tr.right - Math.min(18, tr.width * 0.15))
+              : Math.round(tr.left + tr.width * 0.5);
+            const clickY = Math.round(tr.top + tr.height * 0.5);
+            return {
+              state: 'isb_hardware_click',
+              voen,
+              point: {
+                x: clickX,
+                y: clickY,
+                kind: 'dropdown',
+                tryJqueryOpen: Boolean(accSelect),
+              },
+            };
           }
-          if (accSelect && [...accSelect.options].length > 1) return { state: 'need_company_pick' };
           return { state: 'selecting_company', voen };
         }
 
@@ -2264,7 +2384,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         }
       }
       return { state: 'pending' };
-    })(${JSON.stringify({ phone: cred.phone, userId: cred.userId, portalKey, targetVoen, allowFill, allowPreloginLogout })})`;
+    })(${JSON.stringify({ phone: cred.phone, userId: cred.userId, portalKey, targetVoen, allowFill, allowPreloginLogout, targetCompanyName })})`;
   }
 
   async function dismissPortalModals(win, expectedLocalGen = localSyncGen) {
@@ -2343,6 +2463,10 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             delete window.__pmIsbPickedVoen;
             delete window.__pmIsbPickedAt;
             delete window.__pmIsbDropOpenedAt;
+            delete window.__pmIsbDropAttempt;
+            delete window.__pmIsbOptTriedJs;
+            delete window.__pmIsbSearchTyped;
+            delete window.__pmIsbNativeWaitOnce;
             delete window.__pmIsbSsoAt;
           })()`).catch(() => {});
       }
@@ -2370,7 +2494,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       let res = null;
       for (const f of win.webContents.mainFrame.framesInSubtree) {
         try {
-          const r = await f.executeJavaScript(buildProbeAndFillAsanScript(cred, portalKey, comp.voen, !filledOnce, allowPreloginLogout));
+          const r = await f.executeJavaScript(buildProbeAndFillAsanScript(cred, portalKey, comp.voen, !filledOnce, allowPreloginLogout, comp.name || ''));
           if (r && r.state && r.state !== 'pending') { res = r; break; }
         } catch (_) {}
       }
@@ -2414,8 +2538,38 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             delete window.__pmIsbPickedVoen;
             delete window.__pmIsbPickedAt;
             delete window.__pmIsbDropOpenedAt;
+            delete window.__pmIsbDropAttempt;
+            delete window.__pmIsbOptTriedJs;
+            delete window.__pmIsbSearchTyped;
+            delete window.__pmIsbNativeWaitOnce;
             delete window.__pmIsbSsoAt;
           })()`).catch(() => {});
+        }
+        continue;
+      }
+
+      if (res?.state === 'isb_hardware_click' && res.point) {
+        const stepMsg = `VÖEN (${comp.voen}) seçilir...`;
+        if (lastStepNote !== 'selecting_company') {
+          lastStepNote = 'selecting_company';
+          await syncReport({ status: 'running', verificationCode: '', steps: { auth: stepMsg }, message: `${comp.name}: ${stepMsg}`, logLine: `${portalKey.toUpperCase()}: ${stepMsg}` });
+        }
+        try {
+          win.webContents.focus();
+          const x = Math.max(4, Math.round(Number(res.point.x || 0)));
+          const y = Math.max(4, Math.round(Number(res.point.y || 0)));
+          win.webContents.sendInputEvent({ type: 'mouseMove', x, y });
+          win.webContents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+          await sleepInterruptible(50, expectedLocalGen);
+          if (win && !win.isDestroyed()) {
+            win.webContents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+          }
+          if (res.point.tryJqueryOpen) {
+            await win.webContents.executeJavaScript(`try { const jq = window.jQuery || window.$; if (jq && jq('.select2-hidden-accessible').length) jq('.select2-hidden-accessible').select2('open'); } catch (_) {}`).catch(() => {});
+          }
+        } catch (_) {}
+        if (!(await sleepInterruptible(800, expectedLocalGen))) {
+          return { ok: false, aborted: expectedLocalGen === localSyncGen, superseded: expectedLocalGen !== localSyncGen };
         }
         continue;
       }
