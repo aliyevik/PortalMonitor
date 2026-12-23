@@ -16,79 +16,242 @@ const PAGE_OVERLAY_JS = `
   const bar = document.createElement('div');
   bar.id = '__pmFloatingBar';
   bar.style.cssText = [
-    'position:fixed', 'right:16px', 'bottom:16px', 'z-index:2147483646',
-    'background:#0f243e', 'color:#fff', 'padding:8px 12px', 'border-radius:10px',
-    'box-shadow:0 6px 20px rgba(15,36,62,0.35)', 'font-family:Segoe UI,sans-serif',
-    'font-size:12px', 'display:flex', 'align-items:center', 'gap:8px',
+    'position:fixed', 'right:16px', 'bottom:16px', 'z-index:2147483647',
+    'background:rgba(15,36,62,0.95)', 'color:#fff', 'padding:7px 11px', 'border-radius:10px',
+    'box-shadow:0 6px 20px rgba(15,36,62,0.38)', 'font-family:Segoe UI,sans-serif',
+    'font-size:12px', 'display:flex', 'align-items:center', 'gap:7px', 'flex-wrap:wrap',
+    'border:1px solid rgba(255,255,255,0.14)', 'max-width:96vw',
   ].join(';');
   bar.innerHTML =
-    '<span style="font-weight:700;">PortalMonitor</span>' +
+    '<span id="__pmBrandTxt" style="font-weight:700;">PortalMonitor</span>' +
     '<button id="__pmBtnBack" title="Portalda əvvəlki səhifəyə qayıt" style="background:rgba(255,255,255,0.18);color:#fff;border:none;border-radius:5px;padding:4px 8px;cursor:pointer;font-size:11px;font-weight:600;">← Geri</button>' +
     '<button id="__pmGoVergi" style="background:rgba(255,255,255,0.14);color:#fff;border:none;border-radius:5px;padding:4px 8px;cursor:pointer;font-size:11px;">Vergi</button>' +
     '<button id="__pmGoEmas" style="background:rgba(255,255,255,0.14);color:#fff;border:none;border-radius:5px;padding:4px 8px;cursor:pointer;font-size:11px;">ƏMAS</button>' +
     '<button id="__pmGoIsb" style="background:rgba(255,255,255,0.14);color:#fff;border:none;border-radius:5px;padding:4px 8px;cursor:pointer;font-size:11px;">İSB</button>' +
     '<button id="__pmGoGomruk" style="background:rgba(255,255,255,0.14);color:#fff;border:none;border-radius:5px;padding:4px 8px;cursor:pointer;font-size:11px;">Gömrük</button>' +
-    '<button id="__pmBtnAnalyze" style="background:#1d63b8;color:#fff;border:none;border-radius:6px;padding:5px 10px;cursor:pointer;font-weight:600;">Tanıt / Analiz et</button>' +
-    '<button id="__pmBtnFullInv" style="background:#16a34a;color:#fff;border:none;border-radius:6px;padding:5px 10px;cursor:pointer;font-weight:600;">Yenilərini Yüklə</button>' +
-    '<span id="__pmStatusTxt" style="opacity:0.95;"></span>' +
+    '<button id="__pmBtnRecStart" title="Portalda kliklədiyiniz yolu sıfırdan öyrət" style="background:#dc2626;color:#fff;border:none;border-radius:6px;padding:5px 10px;cursor:pointer;font-weight:700;">🔴 Yol Öyrət</button>' +
+    '<span id="__pmRecBadge" style="display:none;background:rgba(220,38,38,0.22);border:1px solid #ef4444;color:#fecaca;border-radius:999px;padding:3px 9px;font-weight:700;font-size:11px;">● Qeyd: <span id="__pmRecStepCount">0</span> addım</span>' +
+    '<button id="__pmBtnRecStop" style="display:none;background:#16a34a;color:#fff;border:none;border-radius:6px;padding:5px 10px;cursor:pointer;font-weight:700;">✅ Tamamla</button>' +
+    '<button id="__pmBtnRecCancel" style="display:none;background:rgba(255,255,255,0.16);color:#fecaca;border:none;border-radius:6px;padding:5px 9px;cursor:pointer;font-weight:600;">✕ Ləğv et</button>' +
+    '<span id="__pmStatusTxt" style="opacity:0.95;font-size:11.5px;"></span>' +
     '<button id="__pmBtnHideBar" title="Yığcamlaşdır" style="background:rgba(255,255,255,0.18);color:#fff;border:none;border-radius:6px;padding:3px 7px;cursor:pointer;font-weight:700;">–</button>';
   document.body.appendChild(bar);
+
+  function renderRecUi(st) {
+    if (bar.dataset.compact === '1') return;
+    const active = Boolean(st && st.active);
+    const cnt = Array.isArray(st?.steps) ? st.steps.length : 0;
+    const bStart = bar.querySelector('#__pmBtnRecStart');
+    const bBadge = bar.querySelector('#__pmRecBadge');
+    const bCnt = bar.querySelector('#__pmRecStepCount');
+    const bStop = bar.querySelector('#__pmBtnRecStop');
+    const bCancel = bar.querySelector('#__pmBtnRecCancel');
+    if (bStart) bStart.style.display = active ? 'none' : '';
+    if (bBadge) bBadge.style.display = active ? 'inline-flex' : 'none';
+    if (bCnt) bCnt.textContent = String(cnt);
+    if (bStop) bStop.style.display = active ? '' : 'none';
+    if (bCancel) bCancel.style.display = active ? '' : 'none';
+  }
+
+  window.addEventListener('message', (e) => {
+    if (!e.data) return;
+    if (e.data.__pmType === 'PM_REC_STATE') renderRecUi(e.data.state);
+  });
+  if (window.__pmBridge && typeof window.__pmBridge.getRecState === 'function') {
+    window.__pmBridge.getRecState().then(renderRecUi).catch(() => {});
+  }
 
   bar.querySelector('#__pmBtnBack')?.addEventListener('click', () => { try { window.history.back(); } catch (_) {} });
   bar.querySelector('#__pmGoVergi')?.addEventListener('click', () => { location.href = 'https://new.e-taxes.gov.az/eportal/login'; });
   bar.querySelector('#__pmGoEmas')?.addEventListener('click', () => { location.href = 'https://eroom.e-social.gov.az/core.dashboard'; });
   bar.querySelector('#__pmGoIsb')?.addEventListener('click', () => { location.href = 'https://isb.az/'; });
   bar.querySelector('#__pmGoGomruk')?.addEventListener('click', () => { location.href = 'https://e.customs.gov.az/'; });
-
-  const st = bar.querySelector('#__pmStatusTxt');
-  window.addEventListener('message', (e) => {
-    if (e.source !== window || !e.data) return;
-    if (e.data.__pmType === 'QUICK_ANALYZE_RES') {
-      const res = e.data.res;
-      if (res?.ok && res.summary) {
-        const s = res.summary;
-        if (s.mode === 'edv_evezlesme') {
-          st.textContent = s.bannerText || ('✓ ƏDV Əvəzləşmə hazırdır (' + (s.edvPeriod || 'Sonuncu') + ')');
-        } else {
-          st.textContent = s.toFetchCount > 0
-            ? 'Bazada ' + s.unchangedCount + ' var · Yeni: ' + s.newCount + (s.changedCount ? ' (+' + s.changedCount + ' yenilənən)' : '')
-            : '✓ Baza aktualdır (' + s.unchangedCount + ' qaimə)';
-        }
-      } else {
-        st.textContent = '⚠ ' + (res?.error || 'Xəta');
-      }
-    }
-    if (e.data.__pmType === 'QUICK_FETCH_RES') {
-      const res = e.data.res;
-      if (res?.upToDate && res?.mode !== 'edv_evezlesme') {
-        st.textContent = '✓ Baza aktualdır (' + (res.summary?.unchangedCount || 0) + ' qaimə)';
-      } else if (res?.ok && res.dbStats) {
-        st.textContent = '✓ ' + res.dbStats.new_count + ' yeni, ' + res.dbStats.updated_count + ' yenilənən yazıldı' + (res.edvPeriod ? ' (' + res.edvPeriod + ')' : '');
-      } else if (res?.ok && res.empty) {
-        st.textContent = '✓ Əlavə 1 boşdur (0 sətir)';
-      } else {
-        st.textContent = '⚠ ' + (res?.error || 'Xəta');
-      }
-    }
+  bar.querySelector('#__pmBtnRecStart')?.addEventListener('click', () => {
+    window.postMessage({ __pmType: 'PM_REC_START', opts: {} }, '*');
   });
-
-  bar.querySelector('#__pmBtnAnalyze').addEventListener('click', () => {
-    st.textContent = 'Analiz edilir...';
-    window.postMessage({ __pmType: 'QUICK_ANALYZE' }, '*');
+  bar.querySelector('#__pmBtnRecStop')?.addEventListener('click', () => {
+    window.postMessage({ __pmType: 'PM_REC_STOP' }, '*');
   });
-  bar.querySelector('#__pmBtnFullInv').addEventListener('click', () => {
-    st.textContent = 'Yeni qaimələr yoxlanılır...';
-    window.postMessage({ __pmType: 'QUICK_FETCH' }, '*');
+  bar.querySelector('#__pmBtnRecCancel')?.addEventListener('click', () => {
+    window.postMessage({ __pmType: 'PM_REC_CANCEL' }, '*');
   });
-  bar.querySelector('#__pmBtnHideBar').addEventListener('click', () => {
+  bar.querySelector('#__pmBtnHideBar')?.addEventListener('click', () => {
     const compact = bar.dataset.compact === '1';
     bar.dataset.compact = compact ? '0' : '1';
-    ['#__pmBtnAnalyze', '#__pmBtnFullInv', '#__pmStatusTxt'].forEach((s) => {
-      const el = bar.querySelector(s);
-      if (el) el.style.display = compact ? '' : 'none';
-    });
+    for (const ch of bar.children) {
+      if (ch.id === '__pmBtnHideBar' || ch.id === '__pmBrandTxt') continue;
+      ch.style.display = compact ? '' : 'none';
+    }
+    if (compact && window.__pmBridge?.getRecState) {
+      window.__pmBridge.getRecState().then(renderRecUi).catch(() => {});
+    }
     bar.querySelector('#__pmBtnHideBar').textContent = compact ? '–' : '+';
   });
+})();
+`;
+
+const RECORDER_JS = `
+(function () {
+  window.__pmRecActive = true;
+  if (window.__pmRecInstalled) return;
+  window.__pmRecInstalled = true;
+
+  const clean = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
+  const sendStep = (step) => {
+    try {
+      if (window.__pmBridge && typeof window.__pmBridge.recordStep === 'function') {
+        window.__pmBridge.recordStep(step);
+      } else if (window.top) {
+        window.top.postMessage({ __pmType: 'PM_REC_STEP', step }, '*');
+      }
+    } catch (_) {}
+  };
+
+  const cssEsc = (v) => {
+    try { return window.CSS && CSS.escape ? CSS.escape(v) : String(v).replace(/[^a-zA-Z0-9_-]/g, '\\\\$&'); }
+    catch (_) { return String(v).replace(/[^a-zA-Z0-9_-]/g, '\\\\$&'); }
+  };
+
+  function buildSelectors(el) {
+    const sels = [];
+    if (!el || el.nodeType !== 1) return sels;
+    if (el.id && !/^(:r|ng-|ember|react-select)/i.test(el.id) && !/\\d{5,}/.test(el.id)) {
+      sels.push('#' + cssEsc(el.id));
+    }
+    const dt = el.getAttribute('data-testid') || el.getAttribute('data-test') || el.getAttribute('data-key');
+    if (dt) sels.push(el.tagName.toLowerCase() + '[data-testid="' + dt.replace(/"/g, '\\\\"') + '"]');
+    if (el.getAttribute('name')) {
+      sels.push(el.tagName.toLowerCase() + '[name="' + el.getAttribute('name').replace(/"/g, '\\\\"') + '"]');
+    }
+    const a = el.closest('a[href]');
+    if (a) {
+      const href = a.getAttribute('href') || '';
+      if (href && href !== '#' && !/^javascript:/i.test(href)) {
+        try {
+          const u = new URL(href, location.href);
+          sels.push('a[href*="' + u.pathname.replace(/"/g, '\\\\"') + '"]');
+        } catch (_) {}
+      }
+    }
+    const parts = [];
+    let cur = el;
+    for (let depth = 0; cur && cur.nodeType === 1 && cur !== document.body && depth < 5; depth++) {
+      if (cur.id && !/\\d{5,}/.test(cur.id)) {
+        parts.unshift('#' + cssEsc(cur.id));
+        break;
+      }
+      let p = cur.tagName.toLowerCase();
+      const cls = clean(cur.className).split(/\\s+/).filter((c) => c && !/^(active|focus|hover|open|selected|ng-)/.test(c) && c.length < 28).slice(0, 2);
+      if (cls.length) p += '.' + cls.map(cssEsc).join('.');
+      const parent = cur.parentElement;
+      if (parent) {
+        const same = [...parent.children].filter((x) => x.tagName === cur.tagName);
+        if (same.length > 1) p += ':nth-of-type(' + (same.indexOf(cur) + 1) + ')';
+      }
+      parts.unshift(p);
+      cur = parent;
+    }
+    if (parts.length) sels.push(parts.join(' > '));
+    return [...new Set(sels)].slice(0, 5);
+  }
+
+  function isPeriodField(el) {
+    if (!el) return false;
+    const lbl = clean(
+      (el.labels && el.labels[0]?.innerText) ||
+      el.getAttribute('aria-label') ||
+      el.getAttribute('placeholder') ||
+      el.getAttribute('name') ||
+      el.id ||
+      (el.closest('.field,.form-group,label')?.innerText || '').slice(0, 80)
+    );
+    const txt = lbl + ' ' + clean(el.tagName === 'SELECT' ? [...el.options].slice(0, 4).map((o) => o.text).join(' ') : (el.value || ''));
+    return /dövr|dovr|period|hesabat|ay|il|month|year|tarix|\\b20\\d{2}\\b|(0?[1-9]|1[0-2])[.\\/-](20\\d{2})/i.test(txt);
+  }
+
+  function flashEl(el) {
+    try {
+      const prev = el.style.outline;
+      el.style.outline = '2px solid #dc2626';
+      setTimeout(() => { try { el.style.outline = prev; } catch (_) {} }, 380);
+    } catch (_) {}
+  }
+
+  document.addEventListener('pointerdown', (e) => {
+    if (!window.__pmRecActive) return;
+    const t = e.target;
+    if (!t || t.nodeType !== 1) return;
+    if (t.closest('#__pmFloatingBar')) return;
+    const interactive = t.closest('a,button,input,select,textarea,[role="button"],[role="tab"],[role="menuitem"],[role="option"],[onclick],td,th,tr');
+    const el = interactive || t;
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'select' || tag === 'textarea' || (tag === 'input' && !['button', 'submit', 'reset', 'checkbox', 'radio'].includes((el.type || 'text').toLowerCase()))) {
+      return;
+    }
+    if (el === document.body || el === document.documentElement) return;
+    const tr = el.closest('tbody tr, [role="row"]:not([aria-rowindex="1"])');
+    const inHeader = Boolean(el.closest('thead, [role="columnheader"]'));
+    let kind = 'click';
+    let rowText = '';
+    let cellTexts = [];
+    let rowActionText = '';
+    if (tr && !inHeader && tr.querySelectorAll('td,[role="cell"]').length >= 2) {
+      kind = 'open_row';
+      rowText = clean(tr.innerText).slice(0, 260);
+      cellTexts = [...tr.querySelectorAll('td,[role="cell"]')].map((c) => clean(c.innerText).slice(0, 90)).filter(Boolean);
+      const clickBtn = t.closest('a,button,[role="button"]') || el;
+      rowActionText = clean(clickBtn.innerText || clickBtn.title || clickBtn.getAttribute('aria-label') || '');
+    }
+    const text = clean(el.innerText || el.value || el.title || el.getAttribute('aria-label') || '').slice(0, 140);
+    if (!text && kind === 'click' && !el.closest('a,button')) return;
+    flashEl(el);
+    sendStep({
+      kind,
+      tag,
+      text: kind === 'open_row' ? (rowActionText || text) : text,
+      ariaLabel: clean(el.getAttribute('aria-label') || ''),
+      title: clean(el.getAttribute('title') || ''),
+      href: el.closest('a')?.getAttribute('href') || '',
+      selectors: buildSelectors(t.closest('a,button,[role="button"]') || el),
+      rowText,
+      cellTexts,
+      rowActionText,
+      pageUrl: location.href,
+      frameUrl: location.href,
+      isPopup: Boolean(window.opener),
+      ts: Date.now(),
+    });
+  }, true);
+
+  document.addEventListener('change', (e) => {
+    if (!window.__pmRecActive) return;
+    const el = e.target;
+    if (!el || el.nodeType !== 1 || el.closest('#__pmFloatingBar')) return;
+    const tag = el.tagName.toLowerCase();
+    if (tag !== 'select' && tag !== 'input' && tag !== 'textarea') return;
+    const inputType = (el.type || 'text').toLowerCase();
+    if (tag === 'input' && ['button', 'submit', 'reset', 'file'].includes(inputType)) return;
+    const selectedText = tag === 'select' && el.selectedOptions?.[0] ? clean(el.selectedOptions[0].text) : '';
+    const val = (tag === 'input' && (inputType === 'checkbox' || inputType === 'radio')) ? String(el.checked) : String(el.value ?? '');
+    flashEl(el);
+    sendStep({
+      kind: tag === 'select' ? 'select_change' : 'input_fill',
+      tag,
+      inputType,
+      text: selectedText || val,
+      value: val,
+      selectedText,
+      name: el.getAttribute('name') || '',
+      id: el.id || '',
+      ariaLabel: clean(el.getAttribute('aria-label') || el.getAttribute('placeholder') || ''),
+      isPeriodControl: isPeriodField(el),
+      selectors: buildSelectors(el),
+      pageUrl: location.href,
+      frameUrl: location.href,
+      isPopup: Boolean(window.opener),
+      ts: Date.now(),
+    });
+  }, true);
 })();
 `;
 
@@ -1262,32 +1425,60 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     portalWin.webContents.on('did-create-window', (cw) => {
       childWins.add(cw);
       cw.on('closed', () => childWins.delete(cw));
-      cw.webContents.on('did-finish-load', async () => {
+      const injectCw = async () => {
         if (!cw || cw.isDestroyed()) return;
         try {
           for (const f of cw.webContents.mainFrame.framesInSubtree) {
             await f.executeJavaScript(HOOK_JS).catch(() => {});
+            if (recSession.active) await f.executeJavaScript(RECORDER_JS).catch(() => {});
           }
+          if (recSession.active) cw.webContents.send('pm-portal:rec-state', getRecStateSnapshot());
         } catch (_) {}
-      });
+      };
+      cw.webContents.on('did-finish-load', injectCw);
+      cw.webContents.on('did-frame-finish-load', injectCw);
+      cw.webContents.on('did-navigate-in-page', injectCw);
     });
 
-    portalWin.webContents.on('did-finish-load', async () => {
+    const injectMain = async () => {
       if (!portalWin || portalWin.isDestroyed()) return;
       try {
         for (const f of portalWin.webContents.mainFrame.framesInSubtree) {
           await f.executeJavaScript(HOOK_JS).catch(() => {});
+          if (recSession.active) await f.executeJavaScript(RECORDER_JS).catch(() => {});
         }
         await portalWin.webContents.executeJavaScript(PAGE_OVERLAY_JS).catch(() => {});
+        portalWin.webContents.send('pm-portal:rec-state', getRecStateSnapshot());
+      } catch (_) {}
+    };
+    portalWin.webContents.on('did-finish-load', injectMain);
+    portalWin.webContents.on('did-frame-finish-load', async () => {
+      if (!portalWin || portalWin.isDestroyed() || !recSession.active) return;
+      try {
+        for (const f of portalWin.webContents.mainFrame.framesInSubtree) {
+          await f.executeJavaScript(RECORDER_JS).catch(() => {});
+        }
       } catch (_) {}
     });
-
     portalWin.webContents.on('did-navigate-in-page', async () => {
       if (!portalWin || portalWin.isDestroyed()) return;
       await portalWin.webContents.executeJavaScript(PAGE_OVERLAY_JS).catch(() => {});
+      if (recSession.active) {
+        try {
+          for (const f of portalWin.webContents.mainFrame.framesInSubtree) {
+            await f.executeJavaScript(RECORDER_JS).catch(() => {});
+          }
+        } catch (_) {}
+      }
+      portalWin.webContents.send('pm-portal:rec-state', getRecStateSnapshot());
     });
 
     portalWin.on('closed', () => {
+      detachRecDownloadListener();
+      if (recSession.active) {
+        recSession.active = false;
+        broadcastRecState().catch(() => {});
+      }
       closeChildPopups();
       portalWin = null;
     });
@@ -1301,6 +1492,801 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     await portalWin.webContents.executeJavaScript(
       `(() => { const el = document.getElementById('__pmStatusTxt'); if (el) el.textContent = ${JSON.stringify(String(text || ''))}; })()`
     ).catch(() => {});
+  }
+
+  // ---- V3.3.0 Unified Smart Action Recorder & Macro Replay Engine
+  let recSession = {
+    active: false,
+    readyToFinalize: false,
+    portal: 'vergi',
+    docType: 'vergi_evezlesen',
+    title: '',
+    startUrl: '',
+    steps: [],
+    excelPreview: null,
+    lastStepSig: '',
+    lastStepAt: 0,
+  };
+  const attachedRecSessions = new Map();
+
+  function getRecStateSnapshot() {
+    return {
+      active: Boolean(recSession.active),
+      readyToFinalize: Boolean(recSession.readyToFinalize),
+      portal: recSession.portal,
+      docType: recSession.docType,
+      title: recSession.title,
+      startUrl: recSession.startUrl,
+      steps: recSession.steps.slice(0, 60),
+      excelPreview: recSession.excelPreview || null,
+    };
+  }
+
+  async function broadcastRecState() {
+    const snap = getRecStateSnapshot();
+    await apiReq('POST', '/api/ext/rec-state', snap).catch(() => {});
+    if (portalWin && !portalWin.isDestroyed()) {
+      try { portalWin.webContents.send('pm-portal:rec-state', snap); } catch (_) {}
+    }
+    for (const cw of childWins) {
+      if (cw && !cw.isDestroyed()) {
+        try { cw.webContents.send('pm-portal:rec-state', snap); } catch (_) {}
+      }
+    }
+    return snap;
+  }
+
+  async function parseExcelAnyFormat(filePath, docType = 'vergi_evezlesen') {
+    const parsed = await parseDownloadedExcelFile(filePath, docType).catch(() => ({ headers: [], rows: [] }));
+    if (parsed && Array.isArray(parsed.rows) && parsed.rows.length > 0) return parsed;
+    if (parsed?.binaryXls) return parsed;
+    try {
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.readFile(filePath);
+      const ws = wb.worksheets[0];
+      if (!ws) return parsed || { headers: [], rows: [] };
+      const grid = [];
+      ws.eachRow({ includeEmpty: false }, (row) => {
+        const vals = (row.values || []).slice(1).map((v) => {
+          if (v && typeof v === 'object' && v.result !== undefined) return String(v.result ?? '').trim();
+          if (v && typeof v === 'object' && Array.isArray(v.richText)) return v.richText.map((r) => r.text || '').join('').trim();
+          return String(v ?? '').trim();
+        });
+        if (vals.some(Boolean)) grid.push(vals);
+      });
+      if (grid.length < 2) return { headers: grid[0] || [], rows: [] };
+      let hdrIdx = 0;
+      for (let i = 0; i < Math.min(12, grid.length - 1); i++) {
+        const nonEmpty = grid[i].filter(Boolean).length;
+        if (nonEmpty >= 2 && /tarix|vöen|voen|ad|məbləğ|mebleg|seriya|nömrə|nomre|status|sənəd|bəyannamə/i.test(grid[i].join(' '))) {
+          hdrIdx = i;
+          break;
+        }
+        if (nonEmpty >= 3 && grid[i + 1]?.filter(Boolean).length >= 3) { hdrIdx = i; break; }
+      }
+      const headers = grid[hdrIdx].map((h, i) => h || `Sütun_${i + 1}`);
+      const rows = grid.slice(hdrIdx + 1).filter((r) => r.some(Boolean) && !/^cəmi\b|^toplam\b/i.test(r.join(' ').trim()));
+      return { headers, rows };
+    } catch (_) {
+      return parsed || { headers: [], rows: [] };
+    }
+  }
+
+  function detachRecDownloadListener() {
+    for (const [ses, fn] of attachedRecSessions.entries()) {
+      try { ses.removeListener('will-download', fn); } catch (_) {}
+    }
+    attachedRecSessions.clear();
+  }
+
+  function attachRecDownloadListener(winObj) {
+    if (!winObj || winObj.isDestroyed()) return;
+    const ses = winObj.webContents.session;
+    if (!ses || attachedRecSessions.has(ses)) return;
+    const handler = (_ev, item) => {
+      if (!recSession.active) return;
+      const origName = item.getFilename ? item.getFilename() : 'export.xlsx';
+      const safe = String(origName || 'export.xlsx').replace(/[^A-Za-z0-9._-]/g, '_');
+      const tmpPath = path.join(os.tmpdir(), `pm_rec_${Date.now()}_${safe}`);
+      try { item.setSavePath(tmpPath); } catch (_) {}
+      setOverlayStatus('Excel faylı analiz edilir...').catch(() => {});
+      item.once('done', async (_e, state) => {
+        try {
+          if (state !== 'completed' || !recSession.active) return;
+          const parsed = await parseExcelAnyFormat(tmpPath, recSession.docType || 'vergi_evezlesen');
+          const last = recSession.steps[recSession.steps.length - 1];
+          const dlMeta = {
+            kind: 'download_excel',
+            fileName: origName,
+            previewHeaders: (parsed.headers || []).slice(0, 14),
+            previewRowCount: (parsed.rows || []).length,
+          };
+          if (last && last.kind === 'click' && Date.now() - Number(last.ts || 0) < 15000) {
+            Object.assign(last, dlMeta);
+          } else {
+            recSession.steps.push({ ...dlMeta, text: origName, ts: Date.now() });
+          }
+          recSession.excelPreview = {
+            fileName: origName,
+            headers: (parsed.headers || []).slice(0, 14),
+            rowCount: (parsed.rows || []).length,
+            sampleRows: (parsed.rows || []).slice(0, 3),
+          };
+          await setOverlayStatus(`✓ Excel tutuldu (${parsed.rows.length} sətir) — Tamamla basa bilərsiniz`);
+          await broadcastRecState();
+        } catch (_) {
+        } finally {
+          try { fs.unlinkSync(tmpPath); } catch (_) {}
+        }
+      });
+    };
+    ses.on('will-download', handler);
+    attachedRecSessions.set(ses, handler);
+  }
+
+  async function injectRecorderEverywhere() {
+    const wins = [portalWin, ...childWins].filter((w) => w && !w.isDestroyed());
+    for (const w of wins) {
+      attachRecDownloadListener(w);
+      try {
+        for (const f of w.webContents.mainFrame.framesInSubtree) {
+          await f.executeJavaScript(RECORDER_JS).catch(() => {});
+        }
+      } catch (_) {}
+    }
+  }
+
+  async function deactivateRecorderEverywhere() {
+    detachRecDownloadListener();
+    const wins = [portalWin, ...childWins].filter((w) => w && !w.isDestroyed());
+    for (const w of wins) {
+      try {
+        for (const f of w.webContents.mainFrame.framesInSubtree) {
+          await f.executeJavaScript('window.__pmRecActive = false;').catch(() => {});
+        }
+      } catch (_) {}
+    }
+  }
+
+  function recordRecStep(step) {
+    if (!recSession.active || !step || typeof step !== 'object') return;
+    const sig = [step.kind, step.selectors?.[0] || '', step.text || '', step.value || '', String(step.rowText || '').slice(0, 48)].join('|');
+    const now = Date.now();
+    if (sig === recSession.lastStepSig && now - recSession.lastStepAt < 350) return;
+    recSession.lastStepSig = sig;
+    recSession.lastStepAt = now;
+    if (!recSession.startUrl && step.pageUrl) recSession.startUrl = step.pageUrl;
+    if (recSession.steps.length < 60) {
+      recSession.steps.push({
+        kind: String(step.kind || 'click'),
+        tag: String(step.tag || ''),
+        text: String(step.text || '').slice(0, 140),
+        ariaLabel: String(step.ariaLabel || '').slice(0, 100),
+        title: String(step.title || '').slice(0, 100),
+        href: String(step.href || '').slice(0, 220),
+        selectors: Array.isArray(step.selectors) ? step.selectors.slice(0, 5) : [],
+        value: step.value !== undefined ? String(step.value).slice(0, 120) : undefined,
+        selectedText: step.selectedText ? String(step.selectedText).slice(0, 120) : undefined,
+        inputType: step.inputType || undefined,
+        isPeriodControl: Boolean(step.isPeriodControl),
+        rowText: step.rowText ? String(step.rowText).slice(0, 260) : undefined,
+        cellTexts: Array.isArray(step.cellTexts) ? step.cellTexts.slice(0, 14) : undefined,
+        rowActionText: step.rowActionText ? String(step.rowActionText).slice(0, 100) : undefined,
+        pageUrl: String(step.pageUrl || '').slice(0, 320),
+        frameUrl: String(step.frameUrl || '').slice(0, 320),
+        isPopup: Boolean(step.isPopup),
+        ts: now,
+      });
+    }
+    setOverlayStatus(`🔴 Qeyd: ${recSession.steps.length} addım`).catch(() => {});
+    broadcastRecState().catch(() => {});
+  }
+
+  async function startRecording(opts = {}) {
+    const portalKey = opts.portal || 'vergi';
+    if (!portalWin || portalWin.isDestroyed()) {
+      openPortal(opts.url || PORTAL_URLS[portalKey] || PORTAL_URLS.vergi);
+      await sleepInterruptible(700);
+    }
+    setVisible(true);
+    try { portalWin?.focus(); } catch (_) {}
+    const curUrl = portalWin && !portalWin.isDestroyed() ? portalWin.webContents.getURL() : (opts.url || '');
+    recSession = {
+      active: true,
+      readyToFinalize: false,
+      portal: portalKey || detectPortal(curUrl) || 'vergi',
+      docType: String(opts.docType || ''),
+      title: String(opts.title || ''),
+      startUrl: curUrl,
+      steps: [],
+      excelPreview: null,
+      lastStepSig: '',
+      lastStepAt: 0,
+    };
+    await injectRecorderEverywhere();
+    await setOverlayStatus('🔴 Yol öyrətmə aktivdir — portalda addımları klikləyin');
+    return await broadcastRecState();
+  }
+
+  async function stopRecording(opts = {}) {
+    recSession.active = false;
+    recSession.readyToFinalize = true;
+    await deactivateRecorderEverywhere();
+    await setOverlayStatus('✅ Qeyd tamamlandı — proqramda qaydaları seçib saxlayın');
+    const snap = await broadcastRecState();
+    if (opts.fromOverlay) {
+      try {
+        const mw = typeof getMainWindow === 'function' ? getMainWindow() : null;
+        if (mw && !mw.isDestroyed()) {
+          if (mw.isMinimized()) mw.restore();
+          mw.show();
+          mw.focus();
+        }
+      } catch (_) {}
+    }
+    return snap;
+  }
+
+  async function cancelRecording() {
+    recSession.active = false;
+    recSession.readyToFinalize = false;
+    recSession.steps = [];
+    recSession.excelPreview = null;
+    await deactivateRecorderEverywhere();
+    await setOverlayStatus('Qeyd ləğv edildi');
+    return await broadcastRecState();
+  }
+
+  async function selectAndOpenSmartTableRow(win, opts = {}, expectedGen = localSyncGen) {
+    const periodOpt = opts.periodOpt || parsePeriodChoice(opts);
+    const rules = opts.rules || {};
+    const stepHint = opts.stepHint || {};
+    const rowMode = rules.rowMode || 'period_latest';
+    const declPrio = Array.isArray(rules.declarationPriority) && rules.declarationPriority.length
+      ? rules.declarationPriority
+      : ['kameral', 'deqiq', 'cari'];
+    const maxPages = Math.min(15, Math.max(1, Number(rules.maxPages || 10)));
+
+    const foldHelperJs = `
+      const clean = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
+      const fold = (s) => clean(s).replace(/İ/g, 'i').toLowerCase().replace(/ə/g, 'e').replace(/ü/g, 'u').replace(/ö/g, 'o').replace(/ğ/g, 'g').replace(/ş/g, 's').replace(/ç/g, 'c').replace(/ı/g, 'i').replace(/\\u0307/g, '');
+      const findNextBtn = () => [...document.querySelectorAll('a,button,[role="button"],li')].find((el) => {
+        const r = el.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) return false;
+        const t = fold(el.innerText || el.getAttribute('aria-label') || el.title || '');
+        const cl = String(el.className || '');
+        const dis = el.disabled || /disabled/i.test(cl) || el.getAttribute('aria-disabled') === 'true';
+        if (dis) return false;
+        return t === 'sonraki' || t === 'novbeti' || t === 'next' || t === '>' || t === '›' || t === '»' || el.getAttribute('rel') === 'next';
+      });
+    `;
+
+    const scanPageJs = `(() => {
+      ${foldHelperJs}
+      const MONTHS = { yanvar: 1, fevral: 2, mart: 3, aprel: 4, may: 5, iyun: 6, iyul: 7, avqust: 8, sentyabr: 9, oktyabr: 10, noyabr: 11, dekabr: 12 };
+      const rows = [];
+      const trs = [...document.querySelectorAll('tbody tr, [role="row"]:not([aria-rowindex="1"])')];
+      for (let i = 0; i < trs.length; i++) {
+        const tr = trs[i];
+        if (tr.closest('thead')) continue;
+        const r = tr.getBoundingClientRect();
+        if (r.width < 10 || r.height < 6) continue;
+        const cells = [...tr.querySelectorAll('td,[role="cell"]')].map((c) => clean(c.innerText)).filter(Boolean);
+        const text = clean(tr.innerText);
+        if (!text || cells.length < 1) continue;
+        const low = fold(text);
+        let pYear = 0, pMonth = 0;
+        for (const c of cells) {
+          let m = c.match(/^(0?[1-9]|1[0-2])[./-](20\\d{2})$/);
+          if (m) { pMonth = Number(m[1]); pYear = Number(m[2]); break; }
+          m = c.match(/^(20\\d{2})[./-](0?[1-9]|1[0-2])$/);
+          if (m) { pYear = Number(m[1]); pMonth = Number(m[2]); break; }
+        }
+        if (!pYear) {
+          for (const [mn, mnum] of Object.entries(MONTHS)) {
+            const rx = new RegExp('\\\\b' + mn + '\\\\b[^0-9]{0,12}(20\\\\d{2})|(20\\\\d{2})[^0-9]{0,12}\\\\b' + mn + '\\\\b', 'i');
+            const mm = low.match(rx);
+            if (mm) { pMonth = mnum; pYear = Number(mm[1] || mm[2]); break; }
+          }
+        }
+        if (!pYear) {
+          const m = text.match(/\\b(0[1-9]|1[0-2])\\.(20\\d{2})\\b/);
+          if (m) { pMonth = Number(m[1]); pYear = Number(m[2]); }
+        }
+        let maxTs = 0, declDate = '';
+        const dtRx = /\\b(\\d{2})\\.(\\d{2})\\.(20\\d{2})(?:\\s+(\\d{2}):(\\d{2})(?::(\\d{2}))?)?\\b/g;
+        let dm;
+        while ((dm = dtRx.exec(text)) !== null) {
+          const ts = Date.UTC(Number(dm[3]), Number(dm[2]) - 1, Number(dm[1]), Number(dm[4] || 0), Number(dm[5] || 0), Number(dm[6] || 0));
+          if (ts > maxTs) { maxTs = ts; declDate = dm[0]; }
+        }
+        const isoRx = /\\b(20\\d{2})-(\\d{2})-(\\d{2})(?:[T\\s](\\d{2}):(\\d{2})(?::(\\d{2}))?)?\\b/g;
+        while ((dm = isoRx.exec(text)) !== null) {
+          const ts = Date.UTC(Number(dm[1]), Number(dm[2]) - 1, Number(dm[3]), Number(dm[4] || 0), Number(dm[5] || 0), Number(dm[6] || 0));
+          if (ts > maxTs) { maxTs = ts; declDate = dm[0]; }
+        }
+        const declKind = /kameral/.test(low) ? 'kameral' : (/deqiq/.test(low) ? 'deqiq' : 'cari');
+        const excluded = /legv|silinm|qaralama|imtina|draft|cancel|deleted/.test(low);
+        const declNo = cells.find((c) => /^[A-Z0-9\\/_-]{4,}$/i.test(c) && /\\d/.test(c) && !/^\\d{2}\\.\\d{2}\\./.test(c)) || '';
+        rows.push({ idx: i, text: text.slice(0, 280), pYear, pMonth, maxTs, declDate, declKind, excluded, declNo });
+      }
+      return { rows, hasNext: Boolean(findNextBtn()) };
+    })()`;
+
+    const clickNextJs = `(() => {
+      ${foldHelperJs}
+      const el = findNextBtn();
+      if (!el) return false;
+      el.scrollIntoView({ block: 'center' });
+      const target = el.querySelector('a,button') || el;
+      target.click();
+      return true;
+    })()`;
+
+    const clickPageNumJs = (pNum) => `(() => {
+      const btns = [...document.querySelectorAll('a,button,[role="button"]')];
+      const b = btns.find((x) => String(x.innerText || '').trim() === '${pNum}');
+      if (!b) return false;
+      b.click();
+      return true;
+    })()`;
+
+    const wins = [win, ...childWins].filter((w) => w && !w.isDestroyed());
+    let targetWin = win;
+    let targetFrame = win.webContents.mainFrame;
+    let bestRowsCount = -1;
+    for (const w of wins) {
+      let frames = [];
+      try { frames = w.webContents.mainFrame.framesInSubtree || []; } catch (_) {}
+      for (const f of frames) {
+        const res = await f.executeJavaScript(scanPageJs).catch(() => null);
+        if (res && res.rows && res.rows.length > bestRowsCount) {
+          bestRowsCount = res.rows.length;
+          targetWin = w;
+          targetFrame = f;
+        }
+      }
+    }
+    if (!targetFrame || bestRowsCount <= 0) {
+      return { ok: false, error: 'Sənəd / bəyannamə cədvəli tapılmadı.' };
+    }
+
+    const allScanned = [];
+    for (let page = 1; page <= maxPages; page++) {
+      if (expectedGen !== localSyncGen) return { ok: false, aborted: true };
+      const res = await targetFrame.executeJavaScript(scanPageJs).catch(() => null);
+      const rows = res?.rows || [];
+      rows.forEach((r) => allScanned.push({ ...r, page }));
+      const nonEx = rows.filter((r) => !r.excluded);
+      if (periodOpt?.year && periodOpt?.month) {
+        const matchHere = nonEx.filter((r) => r.pYear === periodOpt.year && r.pMonth === periodOpt.month);
+        if (matchHere.length > 0) break;
+      } else if (rowMode === 'first' && nonEx.length > 0) {
+        break;
+      } else if (!periodOpt?.year && page >= 2 && allScanned.some((r) => !r.excluded)) {
+        break;
+      }
+      if (!res?.hasNext || page === maxPages) break;
+      const moved = await targetFrame.executeJavaScript(clickNextJs).catch(() => false);
+      if (!moved) break;
+      await sleepInterruptible(850, expectedGen);
+      await waitInFlightLoad(targetWin, 5000).catch(() => {});
+    }
+
+    const activeRows = allScanned.filter((r) => !r.excluded);
+    if (!activeRows.length) return { ok: false, error: 'Cədvəldə aktiv sənəd sətri tapılmadı.' };
+
+    let candidates = activeRows;
+    let resolvedPeriodLabel = periodOpt?.azLabel || '';
+    if (rowMode === 'period_latest') {
+      if (periodOpt?.year && periodOpt?.month) {
+        candidates = activeRows.filter((r) => r.pYear === periodOpt.year && r.pMonth === periodOpt.month);
+        if (!candidates.length) {
+          return {
+            ok: false,
+            notFoundForPeriod: true,
+            error: `Seçilmiş dövr (${periodOpt.azLabel}) üzrə bəyannamə / sənəd tapılmadı.`,
+          };
+        }
+      } else if (periodOpt?.year) {
+        candidates = activeRows.filter((r) => r.pYear === periodOpt.year);
+        if (!candidates.length) {
+          return {
+            ok: false,
+            notFoundForPeriod: true,
+            error: `Seçilmiş il (${periodOpt.year}) üzrə sənəd tapılmadı.`,
+          };
+        }
+      } else {
+        const withP = activeRows.filter((r) => r.pYear && r.pMonth);
+        if (withP.length) {
+          const maxScore = Math.max(...withP.map((r) => r.pYear * 100 + r.pMonth));
+          candidates = withP.filter((r) => (r.pYear * 100 + r.pMonth) === maxScore);
+          const py = Math.floor(maxScore / 100);
+          const pm = String(maxScore % 100).padStart(2, '0');
+          resolvedPeriodLabel = `${pm}.${py}`;
+        }
+      }
+      candidates.sort((a, b) => {
+        if (b.maxTs !== a.maxTs) return b.maxTs - a.maxTs;
+        const pa = declPrio.indexOf(a.declKind);
+        const pb = declPrio.indexOf(b.declKind);
+        return (pa === -1 ? 99 : pa) - (pb === -1 ? 99 : pb);
+      });
+    } else if (rowMode === 'exact' && stepHint?.rowText) {
+      const hintTokens = new Set(String(stepHint.rowText).toLowerCase().split(/\s+/).filter((w) => w.length >= 3));
+      candidates = [...activeRows].sort((a, b) => {
+        const sa = [...hintTokens].filter((w) => a.text.toLowerCase().includes(w)).length;
+        const sb = [...hintTokens].filter((w) => b.text.toLowerCase().includes(w)).length;
+        return sb - sa;
+      });
+    }
+
+    const best = candidates[0];
+    if (!best) return { ok: false, error: 'Uyğun sətir seçilə bilmədi.' };
+    if (!resolvedPeriodLabel && best.pYear && best.pMonth) {
+      resolvedPeriodLabel = `${String(best.pMonth).padStart(2, '0')}.${best.pYear}`;
+    }
+
+    const curCheck = await targetFrame.executeJavaScript(scanPageJs).catch(() => ({ rows: [] }));
+    const onPageAlready = (curCheck.rows || []).some((r) => r.text === best.text);
+    if (!onPageAlready && best.page) {
+      await targetFrame.executeJavaScript(clickPageNumJs(best.page)).catch(() => false);
+      await sleepInterruptible(850, expectedGen);
+      await waitInFlightLoad(targetWin, 5000).catch(() => {});
+    }
+
+    const actionHint = String(stepHint.rowActionText || stepHint.text || '').trim();
+    const locateRowTargetJs = `(() => {
+      const clean = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
+      const targetTxt = ${JSON.stringify(best.text)};
+      const hintTxt = ${JSON.stringify(actionHint.toLowerCase())};
+      const trs = [...document.querySelectorAll('tbody tr, [role="row"]')].filter((t) => !t.closest('thead'));
+      let row = trs.find((t) => clean(t.innerText).slice(0, 280) === targetTxt) || trs[${best.idx}] || null;
+      if (!row) return null;
+      row.scrollIntoView({ block: 'center', inline: 'nearest' });
+      const clickables = [...row.querySelectorAll('a[href],button,[role="button"],[onclick]')].filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 4 && r.height > 4;
+      });
+      let target = null;
+      if (hintTxt) {
+        target = clickables.find((c) => clean(c.innerText || c.title || c.getAttribute('aria-label') || '').toLowerCase().includes(hintTxt));
+      }
+      if (!target) target = clickables[0] || row;
+      target.scrollIntoView({ block: 'center', inline: 'nearest' });
+      const rc = target.getBoundingClientRect();
+      return { x: Math.round(rc.left + rc.width / 2), y: Math.round(rc.top + rc.height / 2), href: target.getAttribute('href') || '' };
+    })()`;
+
+    const pt = await targetFrame.executeJavaScript(locateRowTargetJs).catch(() => null);
+    if (!pt) return { ok: false, error: 'Seçilmiş sətrin açma düyməsi tapılmadı.' };
+
+    const childCountBefore = childWins.size;
+    await hwClickPoint(targetWin, pt, expectedGen);
+    await sleepInterruptible(650, expectedGen);
+    await waitInFlightLoad(targetWin, 6000).catch(() => {});
+    if (childWins.size > childCountBefore) {
+      const newestChild = [...childWins].pop();
+      if (newestChild && !newestChild.isDestroyed()) await waitInFlightLoad(newestChild, 6000).catch(() => {});
+      await sleepInterruptible(500, expectedGen);
+    }
+
+    return {
+      ok: true,
+      periodLabel: resolvedPeriodLabel,
+      declType: best.declKind,
+      declDate: best.declDate,
+      declNo: best.declNo,
+      rowText: best.text,
+    };
+  }
+
+  async function findAndExecuteMacroStep(win, step, opts = {}, expectedGen = localSyncGen) {
+    const periodOpt = opts.periodOpt || {};
+    const rules = opts.rules || {};
+    const deadline = Date.now() + Number(opts.timeoutMs || 10000);
+    const kind = step.kind || 'click';
+
+    const buildLocateJs = () => `(() => {
+      const clean = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
+      const fold = (s) => clean(s).replace(/İ/g, 'i').toLowerCase().replace(/ə/g, 'e').replace(/ü/g, 'u').replace(/ö/g, 'o').replace(/ğ/g, 'g').replace(/ş/g, 's').replace(/ç/g, 'c').replace(/ı/g, 'i').replace(/\\u0307/g, '');
+      const sels = ${JSON.stringify(Array.isArray(step.selectors) ? step.selectors : [])};
+      const wantTxt = fold(${JSON.stringify(step.text || '')});
+      const wantAria = fold(${JSON.stringify(step.ariaLabel || '')});
+      const wantTitle = fold(${JSON.stringify(step.title || '')});
+      const wantHref = ${JSON.stringify(step.href || '')};
+      const wantKind = ${JSON.stringify(kind)};
+      const vis = (el) => {
+        if (!el || el.closest('#__pmFloatingBar')) return false;
+        const cs = getComputedStyle(el);
+        if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 3 && r.height > 3;
+      };
+      let el = null;
+      for (const s of sels) {
+        try {
+          const found = document.querySelector(s);
+          if (found && vis(found)) { el = found; break; }
+        } catch (_) {}
+      }
+      if (!el && wantKind === 'download_excel') {
+        const btns = [...document.querySelectorAll('a,button,[role="button"]')].filter(vis);
+        el = btns.find((b) => /excel|\\.xlsx|xls|ixrac|export|yüklə|yukle/i.test(clean(b.innerText + ' ' + (b.title || '') + ' ' + (b.getAttribute('aria-label') || '') + ' ' + (b.className || ''))));
+      }
+      if (!el && wantHref && wantHref !== '#') {
+        let p = wantHref;
+        try { p = new URL(wantHref, location.href).pathname; } catch (_) {}
+        const allA = [...document.querySelectorAll('a[href]')].filter(vis);
+        el = allA.find((a) => (a.getAttribute('href') || '').includes(p));
+      }
+      if (!el && (wantTxt || wantAria || wantTitle)) {
+        const cands = [...document.querySelectorAll('a,button,input,select,textarea,[role="button"],[role="tab"],[role="menuitem"],li,span,div')].filter(vis);
+        el = cands.find((c) => wantTxt && fold(c.innerText || c.value || '') === wantTxt)
+          || cands.find((c) => wantAria && fold(c.getAttribute('aria-label') || '') === wantAria)
+          || cands.find((c) => wantTitle && fold(c.title || '') === wantTitle)
+          || cands.find((c) => wantTxt && wantTxt.length >= 4 && fold(c.innerText || '').includes(wantTxt) && (c.innerText || '').length < 180);
+      }
+      if (!el) return null;
+      el.scrollIntoView({ block: 'center', inline: 'nearest' });
+      const r = el.getBoundingClientRect();
+      return {
+        found: true,
+        tag: el.tagName.toLowerCase(),
+        x: Math.round(r.left + r.width / 2),
+        y: Math.round(r.top + r.height / 2),
+        isExcelCandidate: wantKind === 'download_excel',
+      };
+    })()`;
+
+    while (Date.now() < deadline) {
+      if (expectedGen !== localSyncGen) return { ok: false, aborted: true };
+      const wins = [...[...childWins].reverse(), win].filter((w) => w && !w.isDestroyed());
+      for (const w of wins) {
+        let frames = [];
+        try { frames = w.webContents.mainFrame.framesInSubtree || []; } catch (_) {}
+        for (const f of frames) {
+          const hit = await f.executeJavaScript(buildLocateJs()).catch(() => null);
+          if (hit && hit.found) {
+            if (kind === 'select_change' || kind === 'input_fill') {
+              const targetVal = String(step.value ?? '');
+              const targetLabel = String(step.selectedText || '');
+              if ((step.isPeriodControl || rules.useSyncPeriod) && periodOpt?.year && periodOpt?.month) {
+                const mm = String(periodOpt.month).padStart(2, '0');
+                const yy = String(periodOpt.year);
+                const monthsAz = ['', 'yanvar', 'fevral', 'mart', 'aprel', 'may', 'iyun', 'iyul', 'avqust', 'sentyabr', 'oktyabr', 'noyabr', 'dekabr'];
+                await f.executeJavaScript(`(() => {
+                  const clean = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
+                  const sels = ${JSON.stringify(step.selectors || [])};
+                  let el = null;
+                  for (const s of sels) { try { el = document.querySelector(s); if (el) break; } catch (_) {} }
+                  if (!el) return false;
+                  if (el.tagName === 'SELECT') {
+                    const mName = ${JSON.stringify(monthsAz[periodOpt.month] || '')};
+                    const opt = [...el.options].find((o) => {
+                      const t = clean(o.text + ' ' + o.value).toLowerCase();
+                      return (t.includes('${yy}') && (t.includes('${mm}') || t.includes(mName))) || t === '${mm}.${yy}' || t === '${yy}-${mm}';
+                    });
+                    if (opt) el.value = opt.value;
+                  } else {
+                    const cur = String(${JSON.stringify(targetVal)});
+                    const next = /^\\d{4}-\\d{2}$/.test(cur) ? '${yy}-${mm}' : '${mm}.${yy}';
+                    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+                    if (setter) setter.call(el, next); else el.value = next;
+                  }
+                  el.dispatchEvent(new Event('input', { bubbles: true }));
+                  el.dispatchEvent(new Event('change', { bubbles: true }));
+                  return true;
+                })()`).catch(() => false);
+              } else {
+                await f.executeJavaScript(`(() => {
+                  const sels = ${JSON.stringify(step.selectors || [])};
+                  let el = null;
+                  for (const s of sels) { try { el = document.querySelector(s); if (el) break; } catch (_) {} }
+                  if (!el) return false;
+                  if (el.tagName === 'SELECT') {
+                    const lbl = ${JSON.stringify(targetLabel.toLowerCase())};
+                    const opt = [...el.options].find((o) => o.value === ${JSON.stringify(targetVal)} || (lbl && String(o.text || '').toLowerCase().includes(lbl)));
+                    if (opt) el.value = opt.value;
+                  } else {
+                    el.value = ${JSON.stringify(targetVal)};
+                  }
+                  el.dispatchEvent(new Event('input', { bubbles: true }));
+                  el.dispatchEvent(new Event('change', { bubbles: true }));
+                  return true;
+                })()`).catch(() => false);
+              }
+              await sleepInterruptible(500, expectedGen);
+              return { ok: true, win: w, frame: f };
+            }
+
+            if (kind === 'download_excel') {
+              await f.executeJavaScript(`(() => {
+                document.querySelectorAll('[data-pm-rec-dl]').forEach((n) => n.removeAttribute('data-pm-rec-dl'));
+                const sels = ${JSON.stringify(step.selectors || [])};
+                let el = null;
+                for (const s of sels) { try { const x = document.querySelector(s); if (x) { el = x; break; } } catch (_) {} }
+                if (!el) {
+                  el = [...document.querySelectorAll('a,button,[role="button"]')].find((b) => /excel|\\.xlsx|xls|ixrac|export|yüklə|yukle/i.test((b.innerText || '') + ' ' + (b.title || '') + ' ' + (b.className || '')));
+                }
+                if (el) el.setAttribute('data-pm-rec-dl', '1');
+              })()`).catch(() => {});
+              const dlRes = await downloadPortalExcel(win, w, f, { ...hit, point: { x: hit.x, y: hit.y }, attrSel: '[data-pm-rec-dl="1"]' }, expectedGen, opts.docType || 'macro');
+              return { ok: Boolean(dlRes?.completedPath), downloadedPath: dlRes?.completedPath || null, error: dlRes?.error || '', win: w, frame: f };
+            }
+
+            const cwBefore = childWins.size;
+            await hwClickPoint(w, { x: hit.x, y: hit.y }, expectedGen);
+            await sleepInterruptible(550, expectedGen);
+            await waitInFlightLoad(w, 5000).catch(() => {});
+            if (childWins.size > cwBefore) {
+              const newestChild = [...childWins].pop();
+              if (newestChild && !newestChild.isDestroyed()) await waitInFlightLoad(newestChild, 6000).catch(() => {});
+              await sleepInterruptible(500, expectedGen);
+            }
+            return { ok: true, win: w, frame: f };
+          }
+        }
+      }
+      if (step.pageUrl && /e-taxes\.gov\.az/i.test(step.pageUrl)) {
+        await dismissPortalModals(win, expectedGen).catch(() => {});
+      }
+      await sleepInterruptible(320, expectedGen);
+    }
+    return { ok: false, error: `Addım tapılmadı: ${step.text || step.selectors?.[0] || kind}` };
+  }
+
+  async function runRecordedMacro(win, comp, flow, opts = {}, expectedGen = localSyncGen) {
+    if (!win || win.isDestroyed()) return { ok: false, error: 'Portal pəncərəsi bağlıdır.' };
+    let stepsCfg = {};
+    try { stepsCfg = typeof flow.steps_json === 'string' ? JSON.parse(flow.steps_json || '{}') : (flow.steps || flow); } catch (_) {}
+    const actions = Array.isArray(stepsCfg.actions) ? stepsCfg.actions : [];
+    const rules = stepsCfg.rules || {};
+    const periodOpt = parsePeriodChoice({
+      ...opts,
+      ...(rules.periodMode === 'latest' ? { syncPeriod: { mode: 'auto' }, year: null, month: null } : {}),
+    });
+    const docType = flow.doc_type || opts.docType || 'custom_macro';
+    const portalKey = flow.portal || detectPortal(win.webContents.getURL()) || 'vergi';
+    const reportMacro = async (msg, logLine) => {
+      await syncReport({ status: 'running', stage: msg, ...(logLine ? { logLine } : {}) }).catch(() => {});
+    };
+
+    if (!actions.length) {
+      return { ok: false, error: `${flow.title || docType}: qeydə alınmış addım tapılmadı.` };
+    }
+
+    await reportMacro(`${flow.title || docType} işlədilir...`, `${flow.title || docType}: öyrədilmiş yol başladılır (${actions.length} addım)...`);
+
+    async function _continueMacroActions(startIdx, initChosenRow, prevStepResult) {
+      let chosenRowInfo = initChosenRow;
+      let excelPath = prevStepResult?.downloadedPath || null;
+
+      for (let i = startIdx; i < actions.length; i++) {
+        if (expectedGen !== localSyncGen) return { ok: false, aborted: true };
+        const st = actions[i];
+        if (st.kind === 'open_row') {
+          const rowRes = await selectAndOpenSmartTableRow(win, { periodOpt, rules, stepHint: st, targetTitle: flow.title }, expectedGen);
+          if (!rowRes.ok) return rowRes;
+          chosenRowInfo = rowRes;
+          await reportMacro(`${flow.title || docType} (${rowRes.periodLabel || 'seçildi'})`, `${flow.title || docType}: sətir açıldı (${rowRes.periodLabel || ''} · ${rowRes.declType || ''})`);
+          continue;
+        }
+        const res = await findAndExecuteMacroStep(win, st, { periodOpt, rules, docType, timeoutMs: 10000 }, expectedGen);
+        if (!res.ok) return res;
+        if (res.downloadedPath) excelPath = res.downloadedPath;
+      }
+
+      if (excelPath) {
+        try {
+          const parsed = await parseExcelAnyFormat(excelPath, docType);
+          const periodLabel = chosenRowInfo?.periodLabel || periodOpt.azLabel || '';
+          const meta = {
+            edvPeriod: periodLabel,
+            declType: chosenRowInfo?.declType || '',
+            declDate: chosenRowInfo?.declDate || '',
+            declNo: chosenRowInfo?.declNo || '',
+            replaceEdvPeriod: Boolean(docType === 'vergi_evezlesen' && periodLabel),
+            fromPortalExcel: true,
+            fromRecordedMacro: true,
+          };
+          const saveRes = await apiReq('POST', '/api/ext/extract-result', {
+            companyId: opts.companyId || comp?.id || 0,
+            portal: portalKey,
+            docType,
+            headers: parsed.headers,
+            rows: parsed.rows,
+            pagesRead: 1,
+            saveToDb: true,
+            meta,
+          });
+          if (saveRes?.ok) {
+            const dbStats = saveRes.data?.dbStats || saveRes.dbStats || {};
+            const msg = `${flow.title || docType}${periodLabel ? ` (${periodLabel})` : ''}: ${parsed.rows.length} sətir (+${dbStats.new_count || 0} yeni, ${dbStats.updated_count || 0} yenilənən)`;
+            await reportMacro(msg, msg);
+            return { ok: true, mode: 'recorded_excel', rowCount: parsed.rows.length, dbStats, periodLabel, declType: chosenRowInfo?.declType || '', empty: parsed.rows.length === 0 };
+          }
+        } finally {
+          try { fs.unlinkSync(excelPath); } catch (_) {}
+        }
+      }
+
+      if (rules.extractMode !== 'excel') {
+        const targetW = [...[...childWins].reverse(), win].find((w) => w && !w.isDestroyed()) || win;
+        if (docType === 'vergi_evezlesen' && /\/eportal\/invoice\b/i.test(targetW.webContents.getURL() || '')) {
+          return { ok: false, error: 'Əvəzləşmə səhifəsi açılmadı (Gələn qaimələr səhifəsində qaldı).' };
+        }
+        const exRes = await runExtract({
+          companyId: opts.companyId || comp?.id || 0,
+          portal: portalKey,
+          docType,
+          frameIndex: Number(rules.frameIndex || 0),
+          selector: rules.tableSelector || '',
+          maxPages: 15,
+          autoPaginate: true,
+          saveToDb: true,
+        });
+        return {
+          ok: Boolean(exRes?.ok),
+          mode: 'recorded_dom',
+          rowCount: Number(exRes?.rowCount || 0),
+          empty: Boolean(exRes?.empty),
+          dbStats: exRes?.dbStats || null,
+          periodLabel: chosenRowInfo?.periodLabel || periodOpt.azLabel || '',
+          declType: chosenRowInfo?.declType || '',
+        };
+      }
+      return { ok: false, error: `${flow.title || docType}: Excel faylı endirilə bilmədi.` };
+    }
+
+    const curUrl = win.webContents.getURL() || '';
+    if (stepsCfg.startUrl) {
+      try {
+        const curU = new URL(curUrl || 'about:blank');
+        const startU = new URL(stepsCfg.startUrl);
+        if (curU.origin === startU.origin && curU.pathname !== startU.pathname) {
+          const firstProbe = await findAndExecuteMacroStep(win, actions[0], { periodOpt, rules, docType, timeoutMs: 1200 }, expectedGen);
+          if (firstProbe.ok) {
+            return await _continueMacroActions(1, null, firstProbe);
+          }
+          await loadAndWait(win, stepsCfg.startUrl, 9000).catch(() => {});
+          await sleepInterruptible(600, expectedGen);
+          if (portalKey === 'vergi') await dismissPortalModals(win, expectedGen).catch(() => {});
+        } else if (curU.origin !== startU.origin && /^https?:\/\/127\.0\.0\.1[:/]/i.test(stepsCfg.startUrl)) {
+          await loadAndWait(win, stepsCfg.startUrl, 9000).catch(() => {});
+          await sleepInterruptible(600, expectedGen);
+        }
+      } catch (_) {}
+    }
+
+    return await _continueMacroActions(0, null, null);
+  }
+
+  async function runRecordedFlowByCmd(cmd = {}) {
+    const fRes = await apiReq('GET', '/api/flows').catch(() => null);
+    const flows = fRes?.flows || fRes?.data?.flows || [];
+    const fl = flows.find((f) => cmd.flowId && Number(f.id) === Number(cmd.flowId))
+      || flows.find((f) => f.portal === cmd.portal && f.doc_type === cmd.docType && f.is_active)
+      || flows.find((f) => f.doc_type === cmd.docType && f.is_active);
+    if (!fl) return { ok: false, error: 'Öyrədilmiş yol tapılmadı.' };
+
+    const portalKey = fl.portal || cmd.portal || 'vergi';
+    let win = await getPortalTabOrOpen(false, portalKey, true);
+    if (!win) {
+      await sleepInterruptible(900);
+      win = portalWin;
+    }
+    if (!win || win.isDestroyed()) return { ok: false, error: 'Portal pəncərəsi açıq deyil.' };
+    const cRes = await apiReq('GET', '/api/companies').catch(() => null);
+    const comps = cRes?.companies || cRes?.data?.companies || [];
+    const comp = comps.find((c) => Number(c.id) === Number(cmd.companyId)) || comps[0] || { id: Number(cmd.companyId || 0) };
+    const res = await runRecordedMacro(win, comp, fl, cmd, localSyncGen);
+    await syncReport({
+      status: res.ok ? 'completed' : 'error',
+      stage: res.ok ? `${fl.title || fl.doc_type}: tamamlandı (${res.rowCount || 0} sətir)` : (res.error || 'Xəta'),
+    }).catch(() => {});
+    return res;
   }
 
   const PORTAL_URLS = {
@@ -1796,6 +2782,9 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
 
     const portalName = detectPortal(win.webContents.getURL());
     const effectivePortal = cmd.portal || (portalName !== 'other' ? portalName : (activePortalIntent || 'vergi'));
+    if (cmd.docType === 'vergi_evezlesen' && /\/eportal\/invoice\b/i.test(win.webContents.getURL() || '') && !/declaration|appendix-1/i.test(win.webContents.getURL() || '')) {
+      return { ok: false, error: 'Əvəzləşmə qaimələri Gələn qaimələr səhifəsindən yox, ƏDV bəyannaməsinin Əlavə 1 hissəsindən oxunmalıdır.' };
+    }
 
     let activeTaxpayer = null;
     for (const f of [targetFrame, ...frames]) {
@@ -3800,7 +4789,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
 
       const part = partitionForSessionKey(comp.sessionKey);
       const wantShow = ctrl0 ? Boolean(ctrl0.desiredVisible) : initShow;
-      const portals = comp.syncPortals || { vergi: true, emas: true, isb: false, gomruk: false };
+      const portals = cmd.portals || comp.syncPortals || { vergi: true, emas: true, isb: false, gomruk: false };
       const needFreshLogin = cmd.freshLogin !== false;
 
       await syncReport({
@@ -3895,43 +4884,78 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
               : (invRes?.upToDate ? 'aktual' : (invRes?.error || 'məlumat oxunmadı'));
           }
 
-          // Automated ƏDV Əvəzləşmə (Bəyannamələr -> Əlavə dəyər vergisi -> Sonuncu bəyannamə -> Əlavə 1 Excel)
+          // ƏDV Əvəzləşmə & Xüsusi Modullar: yalnız öyrədilmiş (recorded-macro) yol varsa icra olunur; əks halda Gələn qaimələri çəkmir
           let edvMsg = '';
           let edvWarn = '';
-          const shouldRunEdv = !cmd.skipEdv;
+          const vergiCustomFlows = activeFlows.filter((f) => f.portal === 'vergi' && !['gelen_qaime', 'geden_qaime'].includes(f.doc_type));
+          const edvRecordedFlow = vergiCustomFlows.find((f) => {
+            if (f.doc_type !== 'vergi_evezlesen') return false;
+            try { return JSON.parse(f.steps_json || '{}').mode === 'recorded-macro'; } catch (_) { return false; }
+          });
+          const isLocalMockUrl = /^https?:\/\/127\.0\.0\.1[:/]/i.test(curVergiUrl);
+          let hasMockEdvMenu = false;
+          if (!edvRecordedFlow && isLocalMockUrl && !cmd.skipEdv) {
+            hasMockEdvMenu = await win.webContents.executeJavaScript(`(() => {
+              const t = String(document.body?.innerText || '').replace(/İ/g, 'i').toLowerCase();
+              return /bəyannamə|əlavə\\s*dəyər\\s*vergisi|əlavə\\s*1/.test(t);
+            })()`).catch(() => false);
+          }
+          const shouldRunEdv = !cmd.skipEdv && (Boolean(edvRecordedFlow) || skipToEdvOnly || (isLocalMockUrl && (hasMockEdvMenu || Boolean(cmd.syncPeriod))));
           if (shouldRunEdv) {
-            const isLocalMockUrl = /^https?:\/\/127\.0\.0\.1[:/]/i.test(curVergiUrl);
-            let hasMockEdvMenu = true;
-            if (isLocalMockUrl && !cmd.syncPeriod && !skipToEdvOnly) {
-              hasMockEdvMenu = await win.webContents.executeJavaScript(`(() => {
-                const t = String(document.body?.innerText || '').replace(/İ/g, 'i').toLowerCase();
-                return /bəyannamə|əlavə\\s*dəyər\\s*vergisi|əlavə\\s*1/.test(t);
-              })()`).catch(() => false);
-            }
-            if (!isLocalMockUrl || hasMockEdvMenu || cmd.syncPeriod || skipToEdvOnly) {
-              const edvRes = await runVergiEdvEvezlesme(win, comp, {
+            if (edvRecordedFlow) {
+              const edvRes = await runRecordedMacro(win, comp, edvRecordedFlow, {
                 companyId: comp.id,
                 syncPeriod: cmd.syncPeriod || null,
                 dateFrom: cmd.dateFrom || null,
                 dateTo: cmd.dateTo || null,
                 _fromAutoSync: true,
               }, myGen).catch((e) => ({ ok: false, error: e.message }));
+              if (myGen !== localSyncGen || edvRes?.aborted) break;
               if (edvRes?.ok) {
                 const rCnt = Number(edvRes.rowCount || 0);
-                const pLbl = edvRes.edvPeriod || vergiPeriod.azLabel || 'sonuncu';
+                const pLbl = edvRes.periodLabel || vergiPeriod.azLabel || 'sonuncu';
                 edvMsg = `Əvəzləşmə (${pLbl}): ${rCnt}`;
               } else if (edvRes?.error) {
                 edvWarn = edvRes.error;
               }
+            } else {
+              if (isLocalMockUrl) {
+                const edvRes = await runVergiEdvEvezlesme(win, comp, {
+                  companyId: comp.id,
+                  syncPeriod: cmd.syncPeriod || null,
+                  dateFrom: cmd.dateFrom || null,
+                  dateTo: cmd.dateTo || null,
+                  _fromAutoSync: true,
+                }, myGen).catch((e) => ({ ok: false, error: e.message }));
+                if (edvRes?.ok) {
+                  const rCnt = Number(edvRes.rowCount || 0);
+                  const pLbl = edvRes.edvPeriod || vergiPeriod.azLabel || 'sonuncu';
+                  edvMsg = `Əvəzləşmə (${pLbl}): ${rCnt}`;
+                } else if (edvRes?.error) {
+                  edvWarn = edvRes.error;
+                }
+              } else {
+                edvWarn = 'ƏDV Əvəzləşmə yolu öyrədilməyib — "Yol Öyrət" düyməsi ilə bəyannamədən Excel-ə qədər yolu bir dəfə qeyd edin.';
+                await syncReport({ logLine: `${comp.name} -> ${edvWarn}` });
+              }
             }
           }
 
-          // Run any saved custom Vergi table flows (excluding vergi_evezlesen already handled natively)
-          const extraFlows = activeFlows.filter((f) => f.portal === 'vergi' && !['gelen_qaime', 'geden_qaime', 'vergi_evezlesen'].includes(f.doc_type));
+          // Run other saved Vergi flows (custom modules / recorded-macro or dom-table, excluding vergi_evezlesen)
+          const extraFlows = vergiCustomFlows.filter((f) => f.doc_type !== 'vergi_evezlesen');
           for (const fl of extraFlows) {
             let st = {};
             try { st = JSON.parse(fl.steps_json || '{}'); } catch (_) {}
-            if (st.url && st.selector) {
+            if (st.mode === 'recorded-macro') {
+              await syncReport({ steps: { vergi: `${fl.title || fl.doc_type}...` } });
+              await runRecordedMacro(win, comp, fl, {
+                companyId: comp.id,
+                syncPeriod: cmd.syncPeriod || null,
+                year: cmd.year || null,
+                month: cmd.month || null,
+                _fromAutoSync: true,
+              }, myGen).catch(() => {});
+            } else if (st.url && st.selector) {
               await syncReport({ steps: { vergi: `${fl.title || fl.doc_type}...` } });
               await loadAndWait(win, st.url, 14000);
               await sleepInterruptible(1600);
@@ -4265,6 +5289,25 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
               await syncReport({ logLine: `ƏMAS · ${sec.label}: ${sTxt}` });
             } else {
               await syncReport({ logLine: `ƏMAS · ${sec.label} xətası: ${emRes?.error || 'oxunmadı'}` });
+            }
+          }
+
+          // Run any custom ƏMAS recorded-macro flows (custom modules added under ƏMAS)
+          const emasMacroFlows = activeFlows.filter((f) => f.portal === 'emas' && (() => { try { return JSON.parse(f.steps_json || '{}').mode === 'recorded-macro'; } catch (_) { return false; } })());
+          for (const fl of emasMacroFlows) {
+            const rMac = await runRecordedMacro(win, comp, fl, {
+              companyId: comp.id,
+              syncPeriod: cmd.syncPeriod || null,
+              year: cmd.year || null,
+              month: cmd.month || null,
+              _fromAutoSync: true,
+            }, myGen).catch(() => null);
+            if (rMac?.ok) {
+              emasSectionsOk++;
+              emasSectionsTried++;
+              emasNewTotal += Number(rMac.dbStats?.new_count || 0);
+              emasUpdTotal += Number(rMac.dbStats?.updated_count || 0);
+              emasSecNotes.push(`${fl.title || fl.doc_type}: ${rMac.rowCount || 0} sətir`);
             }
           }
 
@@ -4634,7 +5677,22 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           for (const fl of isbFlows) {
             let st = {};
             try { st = JSON.parse(fl.steps_json || '{}'); } catch (_) {}
-            if (st.selector) {
+            if (st.mode === 'recorded-macro') {
+              const rMac = await runRecordedMacro(win, comp, fl, {
+                companyId: comp.id,
+                syncPeriod: cmd.syncPeriod || null,
+                year: cmd.year || null,
+                month: cmd.month || null,
+                _fromAutoSync: true,
+              }, myGen).catch(() => null);
+              if (rMac?.ok) {
+                ran++;
+                isbNew += Number(rMac.dbStats?.new_count || 0);
+                isbUpd += Number(rMac.dbStats?.updated_count || 0);
+                isbTotalRows += Number(rMac.rowCount || 0);
+                isbNotes.push(`${fl.title || fl.doc_type}: ${rMac.rowCount || 0} sətir`);
+              }
+            } else if (st.selector) {
               if (st.url) { await loadAndWait(win, st.url, 14000); await sleepInterruptible(1400); }
               const rEx = await runExtract({
                 companyId: comp.id,
@@ -4692,7 +5750,16 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           for (const fl of gomrukFlows) {
             let st = {};
             try { st = JSON.parse(fl.steps_json || '{}'); } catch (_) {}
-            if (st.selector) {
+            if (st.mode === 'recorded-macro') {
+              const rMac = await runRecordedMacro(win, comp, fl, {
+                companyId: comp.id,
+                syncPeriod: cmd.syncPeriod || null,
+                year: cmd.year || null,
+                month: cmd.month || null,
+                _fromAutoSync: true,
+              }, myGen).catch(() => null);
+              if (rMac?.ok) ran++;
+            } else if (st.selector) {
               if (st.url) { await loadAndWait(win, st.url, 14000); await sleepInterruptible(1400); }
               await runExtract({ companyId: comp.id, portal: 'gomruk', docType: fl.doc_type, frameIndex: Number(st.frameIndex || 0), selector: st.selector, saveToDb: true }).catch(() => {});
               ran++;
@@ -4763,6 +5830,10 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
   async function runCommand(cmd) {
     if (!cmd) return;
     if (cmd.action === 'auto_sync_companies') return runAutoSyncCompanies(cmd);
+    if (cmd.action === 'rec_start') return startRecording(cmd);
+    if (cmd.action === 'rec_stop') return stopRecording({ fromOverlay: false });
+    if (cmd.action === 'rec_cancel') return cancelRecording();
+    if (cmd.action === 'run_recorded_flow') return runRecordedFlowByCmd(cmd);
     if (cmd.action === 'analyze_invoices') return runAnalyzeInvoices(cmd, false);
     if (cmd.action === 'fetch_selected_invoices') {
       const win = await getPortalTabOrOpen(true);
@@ -4882,6 +5953,13 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     ipcMain.on('pm-portal:picked', (_e, picked) => {
       apiReq('POST', '/api/ext/picked', { picked }).catch(() => {});
     });
+    ipcMain.on('pm-portal:rec-step', (_e, step) => {
+      recordRecStep(step);
+    });
+    ipcMain.handle('pm-portal:rec-start', async (_e, opts) => startRecording(opts || {}));
+    ipcMain.handle('pm-portal:rec-stop', async () => stopRecording({ fromOverlay: true }));
+    ipcMain.handle('pm-portal:rec-cancel', async () => cancelRecording());
+    ipcMain.handle('pm-portal:rec-get-state', () => getRecStateSnapshot());
     const detectFloatingDocType = async () => {
       if (!portalWin || portalWin.isDestroyed()) return 'both';
       const u = (portalWin.webContents.getURL() || '').toLowerCase();
@@ -4929,6 +6007,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
 
   function stop() {
     stopped = true;
+    detachRecDownloadListener();
     try { if (portalWin && !portalWin.isDestroyed()) portalWin.close(); } catch (_) {}
     portalWin = null;
   }

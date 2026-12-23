@@ -68,6 +68,17 @@ const extState = {
   activeJobs: new Map(),
   pendingPlans: new Map(),
   seq: 0,
+  recState: {
+    active: false,
+    readyToFinalize: false,
+    portal: 'vergi',
+    docType: 'vergi_evezlesen',
+    title: '',
+    startUrl: '',
+    steps: [],
+    excelPreview: null,
+    updatedAt: '',
+  },
   bgSync: {
     status: 'idle',
     companyId: 0,
@@ -464,6 +475,31 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, history: db.getDocumentHistory(docId, companyId) });
     }
 
+    if (req.method === 'POST' && p === '/api/documents/clear-section') {
+      const b = await readJsonBody(req);
+      const companyId = Number(b.companyId || 0);
+      if (!companyId) throw new Error('Şirkət seçilməyib.');
+      const backup = db.createBackup(null, companyId);
+      const result = db.clearDocumentsByType(companyId, b.portal || null, b.docType || null);
+      rpa.log(`Bölmə təmizləndi (${b.docType || b.portal || 'hamısı'}): ${result.removedCount} sənəd silindi. Backup: ${backup.fileName}`);
+      return sendJson(res, 200, { ...result, backupFile: backup.fileName });
+    }
+    if (req.method === 'GET' && p === '/api/modules') {
+      return sendJson(res, 200, { ok: true, modules: db.listCustomModules(u.searchParams.get('portal') || null) });
+    }
+    if (req.method === 'POST' && p === '/api/modules') {
+      const b = await readJsonBody(req);
+      const mod = db.createCustomModule(b);
+      rpa.log(`Yeni modul yaradıldı: ${mod.title} (${mod.portal} / ${mod.doc_type})`);
+      return sendJson(res, 200, { ok: true, module: mod });
+    }
+    if (req.method === 'DELETE' && p === '/api/modules') {
+      const id = Number(u.searchParams.get('id'));
+      const mod = db.deleteCustomModule(id);
+      rpa.log(`Modul silindi: ${mod.title}`);
+      return sendJson(res, 200, { ok: true, module: mod });
+    }
+
     // ---- Learned Flows
     if (req.method === 'GET' && p === '/api/flows') {
       return sendJson(res, 200, { ok: true, flows: db.listFlows(u.searchParams.get('portal') || null) });
@@ -565,9 +601,28 @@ const server = http.createServer(async (req, res) => {
         lastExtract: extState.lastExtract,
         lastError: extState.lastError,
         lastPicked: rpa.lastPicked,
+        recState: extState.recState,
         bgSync: extState.bgSync,
         logs: rpa.logs.slice(0, 25),
       });
+    }
+    if (req.method === 'POST' && p === '/api/ext/rec-state') {
+      extState.lastSeenAt = Date.now();
+      const b = await readJsonBody(req);
+      extState.recState = {
+        ...extState.recState,
+        ...(b.active !== undefined ? { active: Boolean(b.active) } : {}),
+        ...(b.readyToFinalize !== undefined ? { readyToFinalize: Boolean(b.readyToFinalize) } : {}),
+        ...(b.portal !== undefined ? { portal: b.portal } : {}),
+        ...(b.docType !== undefined ? { docType: b.docType } : {}),
+        ...(b.title !== undefined ? { title: b.title } : {}),
+        ...(b.startUrl !== undefined ? { startUrl: b.startUrl } : {}),
+        ...(Array.isArray(b.steps) ? { steps: b.steps } : {}),
+        ...(b.excelPreview !== undefined ? { excelPreview: b.excelPreview } : {}),
+        updatedAt: new Date().toISOString(),
+      };
+      extState.seq++;
+      return sendJson(res, 200, { ok: true, recState: extState.recState });
     }
     if (req.method === 'GET' && p === '/api/sync/state') {
       return sendJson(res, 200, { ok: true, bgSync: extState.bgSync });

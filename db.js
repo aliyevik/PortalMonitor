@@ -138,6 +138,16 @@ regDb.exec(`
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS custom_modules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    portal TEXT NOT NULL,
+    doc_type TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    icon TEXT NOT NULL DEFAULT '📄',
+    supports_period INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+  );
 `);
 
 const COMPANY_EXTRA_COLS = [
@@ -784,6 +794,44 @@ function deleteFlow(id) {
   regDb.prepare('DELETE FROM learned_flows WHERE id = ?').run(Number(id));
 }
 
+function listCustomModules(portal = null) {
+  if (portal) {
+    return regDb.prepare('SELECT * FROM custom_modules WHERE portal = ? ORDER BY id ASC').all(portal);
+  }
+  return regDb.prepare('SELECT * FROM custom_modules ORDER BY portal, id ASC').all();
+}
+
+function slugifyModuleType(portal, title) {
+  const map = { 'ə': 'e', 'ı': 'i', 'İ': 'i', 'ö': 'o', 'ü': 'u', 'ğ': 'g', 'ş': 's', 'ç': 'c' };
+  const folded = String(title || '').split('').map((ch) => map[ch] || map[ch.toLowerCase()] || ch).join('').toLowerCase();
+  const clean = folded.replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 32) || 'sened';
+  return `${portal}_mod_${clean}`;
+}
+
+function createCustomModule({ portal = 'vergi', title = '', icon = '📄', supportsPeriod = true }) {
+  const p = ['vergi', 'emas', 'isb', 'gomruk'].includes(String(portal)) ? String(portal) : 'vergi';
+  const t = String(title || '').trim();
+  if (!t) throw new Error('Modul / sənəd adı boş ola bilməz.');
+  const baseSlug = slugifyModuleType(p, t);
+  let docType = baseSlug;
+  let seq = 2;
+  while (regDb.prepare('SELECT id FROM custom_modules WHERE doc_type = ?').get(docType)) {
+    docType = `${baseSlug}_${seq++}`;
+  }
+  const info = regDb.prepare(
+    'INSERT INTO custom_modules (portal, doc_type, title, icon, supports_period, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+  ).run(p, docType, t, String(icon || '📄').trim().slice(0, 4) || '📄', supportsPeriod ? 1 : 0, nowIso());
+  return regDb.prepare('SELECT * FROM custom_modules WHERE id = ?').get(info.lastInsertRowid);
+}
+
+function deleteCustomModule(id) {
+  const row = regDb.prepare('SELECT * FROM custom_modules WHERE id = ?').get(Number(id));
+  if (!row) throw new Error('Modul tapılmadı.');
+  regDb.prepare('DELETE FROM learned_flows WHERE portal = ? AND doc_type = ?').run(row.portal, row.doc_type);
+  regDb.prepare('DELETE FROM custom_modules WHERE id = ?').run(Number(id));
+  return row;
+}
+
 function logError(companyId, portal, stage, message) {
   regDb.prepare('INSERT INTO error_logs (company_id, portal, stage, message, created_at) VALUES (?, ?, ?, ?, ?)').run(
     companyId || null,
@@ -1031,6 +1079,33 @@ function deleteDocument(companyId, docId) {
   return { ok: true, deleted: row };
 }
 
+function clearDocumentsByType(companyId, portal, docType) {
+  const cid = Number(companyId || 0);
+  if (!cid || !getCompanyRow(cid)) throw new Error('Şirkət bazası tapılmadı.');
+  const ctx = getCompanyCtx(cid);
+  const where = [];
+  const params = [];
+  if (portal) { where.push('portal = ?'); params.push(String(portal)); }
+  if (docType) { where.push('doc_type = ?'); params.push(String(docType)); }
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const targetIds = ctx.db.prepare(`SELECT id FROM documents ${whereSql}`).all(...params).map((r) => r.id);
+  if (!targetIds.length) return { ok: true, removedCount: 0 };
+  ctx.db.exec('BEGIN');
+  try {
+    const delHist = ctx.db.prepare('DELETE FROM document_history WHERE document_id = ?');
+    const delDoc = ctx.db.prepare('DELETE FROM documents WHERE id = ?');
+    for (const id of targetIds) {
+      delHist.run(id);
+      delDoc.run(id);
+    }
+    ctx.db.exec('COMMIT');
+  } catch (e) {
+    ctx.db.exec('ROLLBACK');
+    throw e;
+  }
+  return { ok: true, removedCount: targetIds.length };
+}
+
 function getInvoiceAnalysisContext(companyId, portal = 'vergi') {
   if (!companyId || !getCompanyRow(companyId)) {
     return {
@@ -1198,6 +1273,10 @@ module.exports = {
   listFlows,
   saveFlow,
   deleteFlow,
+  listCustomModules,
+  createCustomModule,
+  deleteCustomModule,
+  clearDocumentsByType,
   createSyncRun,
   updateSyncRun,
   logError,

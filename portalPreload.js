@@ -3,30 +3,35 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('__pmBridge', {
   forwardJson: (capture) => ipcRenderer.send('pm-portal:json-capture', capture),
   forwardPick: (picked) => ipcRenderer.send('pm-portal:picked', picked),
-  analyzeInvoices: () => ipcRenderer.invoke('pm-portal:analyze-invoices'),
-  fetchFullInvoices: () => ipcRenderer.invoke('pm-portal:fetch-full-invoices'),
+  recordStep: (step) => ipcRenderer.send('pm-portal:rec-step', step),
+  getRecState: () => ipcRenderer.invoke('pm-portal:rec-get-state'),
 });
 
 window.addEventListener('message', (event) => {
-  if (event.source !== window || !event.data) return;
-  if (event.data.__pmType === 'JSON_CAPTURE') {
+  if (!event.data || typeof event.data !== 'object') return;
+  if (event.data.__pmType === 'JSON_CAPTURE' && event.source === window) {
     ipcRenderer.send('pm-portal:json-capture', event.data.capture);
   }
-  if (event.data.__pmType === 'PICKED') {
-    ipcRenderer.send('pm-portal:picked', event.data.picked);
+  if (event.data.__pmType === 'PM_REC_STEP') {
+    ipcRenderer.send('pm-portal:rec-step', event.data.step);
   }
-  if (event.data.__pmType === 'QUICK_ANALYZE') {
-    ipcRenderer.invoke('pm-portal:analyze-invoices').then((res) => {
-      window.postMessage({ __pmType: 'QUICK_ANALYZE_RES', res }, '*');
-    }).catch((err) => {
-      window.postMessage({ __pmType: 'QUICK_ANALYZE_RES', res: { ok: false, error: err.message } }, '*');
-    });
+  if (event.data.__pmType === 'PM_REC_START' && event.source === window) {
+    ipcRenderer.invoke('pm-portal:rec-start', event.data.opts || {}).then((state) => {
+      window.postMessage({ __pmType: 'PM_REC_STATE', state }, '*');
+    }).catch(() => {});
   }
-  if (event.data.__pmType === 'QUICK_FETCH') {
-    ipcRenderer.invoke('pm-portal:fetch-full-invoices').then((res) => {
-      window.postMessage({ __pmType: 'QUICK_FETCH_RES', res }, '*');
-    }).catch((err) => {
-      window.postMessage({ __pmType: 'QUICK_FETCH_RES', res: { ok: false, error: err.message } }, '*');
-    });
+  if (event.data.__pmType === 'PM_REC_STOP' && event.source === window) {
+    ipcRenderer.invoke('pm-portal:rec-stop').then((state) => {
+      window.postMessage({ __pmType: 'PM_REC_STATE', state }, '*');
+    }).catch(() => {});
   }
+  if (event.data.__pmType === 'PM_REC_CANCEL' && event.source === window) {
+    ipcRenderer.invoke('pm-portal:rec-cancel').then((state) => {
+      window.postMessage({ __pmType: 'PM_REC_STATE', state }, '*');
+    }).catch(() => {});
+  }
+});
+
+ipcRenderer.on('pm-portal:rec-state', (_e, state) => {
+  window.postMessage({ __pmType: 'PM_REC_STATE', state }, '*');
 });

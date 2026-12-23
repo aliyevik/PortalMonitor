@@ -24,7 +24,7 @@
             </span>
             <span class="brand-meta">
               <span class="brand-title">PortalMonitor</span>
-              <span class="brand-sub">v3.1.3 · Desktop App</span>
+              <span class="brand-sub">v3.3.0 · Desktop App</span>
             </span>
           </button>
 
@@ -63,7 +63,7 @@
           </div>
 
           <div class="util-actions">
-            <button class="icon-btn nav-item" data-tab="pilot" data-title="Əl ilə Oxuma &amp; Yol Öyrət" type="button" title="Əl ilə Oxuma &amp; Yol Öyrət">
+            <button class="icon-btn nav-item" data-tab="pilot" data-title="Yol Öyrət &amp; Modullar" type="button" title="Yol Öyrət &amp; Modullar">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
             </button>
             <button class="icon-btn nav-item" data-tab="flows" data-title="Öyrədilmiş Yollar" type="button" title="Öyrədilmiş Yollar">
@@ -329,11 +329,12 @@
                   <span class="win-link-label">🧾 Vergi öhdəlikləri</span>
                   <span class="win-badge tint-vergi" id="badgeOhdelik">0</span>
                 </button>
+                <div class="custom-mod-slot" data-custom-mod-portal="vergi"></div>
               </div>
 
               <div class="win-foot">
                 <button class="win-foot-btn" data-quick-open-portal="vergi" type="button">🌐 Portalı Aç</button>
-                <button class="win-foot-btn tint-vergi" data-quick-pilot="vergi" type="button">⚡ Oxu / Analiz</button>
+                <button class="win-foot-btn tint-vergi" data-quick-pilot="vergi" type="button">🧭 Yol Öyrət</button>
               </div>
             </div>
 
@@ -365,11 +366,12 @@
                   <span class="win-link-label">📕 Etibarlı xitam əmrləri</span>
                   <span class="win-badge tint-emas" id="badgeEmasXitam">0</span>
                 </button>
+                <div class="custom-mod-slot" data-custom-mod-portal="emas"></div>
               </div>
 
               <div class="win-foot">
                 <button class="win-foot-btn" data-quick-open-portal="emas" type="button">🌐 Portalı Aç</button>
-                <button class="win-foot-btn tint-emas" data-quick-pilot="emas" type="button">⚡ Oxu / Analiz</button>
+                <button class="win-foot-btn tint-emas" data-quick-pilot="emas" type="button">🧭 Yol Öyrət</button>
               </div>
             </div>
 
@@ -405,11 +407,12 @@
                   <span class="win-link-label">📂 Bütün İSB sənədləri</span>
                   <span class="win-badge tint-isb" id="badgeIsb">0</span>
                 </button>
+                <div class="custom-mod-slot" data-custom-mod-portal="isb"></div>
               </div>
 
               <div class="win-foot">
                 <button class="win-foot-btn" data-quick-open-portal="isb" type="button">🌐 Portalı Aç</button>
-                <button class="win-foot-btn tint-isb" data-quick-pilot="isb" type="button">⚡ Oxu / Analiz</button>
+                <button class="win-foot-btn tint-isb" data-quick-pilot="isb" type="button">🧭 Yol Öyrət</button>
               </div>
             </div>
 
@@ -448,11 +451,12 @@
                   <span class="win-link-label">💳 Rüsum &amp; ödənişlər</span>
                   <span class="win-badge tint-gomruk" id="badgeGomrukOdenis">0</span>
                 </button>
+                <div class="custom-mod-slot" data-custom-mod-portal="gomruk"></div>
               </div>
 
               <div class="win-foot">
                 <button class="win-foot-btn" data-quick-open-portal="gomruk" type="button">🌐 Portalı Aç</button>
-                <button class="win-foot-btn tint-gomruk" data-quick-pilot="gomruk" type="button">⚡ Oxu / Analiz</button>
+                <button class="win-foot-btn tint-gomruk" data-quick-pilot="gomruk" type="button">🧭 Yol Öyrət</button>
               </div>
             </div>
           </div>
@@ -484,25 +488,44 @@
           </div>
         </div>
 
-        <div id="extSetupCard" class="card hidden" style="background:var(--warn-bg); border-color:#e6c980;">
-          <div class="row" style="justify-content:space-between; align-items:center;">
-            <div>
-              <h2 class="card-title" style="margin-bottom:4px;">Bir dəfəlik quraşdırma: Chrome Bağlayıcı (Extension)</h2>
-              <div style="font-size:12.5px; line-height:1.55;">
-                Chrome-da <code>chrome://extensions</code> açın → <strong>Developer mode</strong> → <strong>Load unpacked</strong> →
-                <code id="extFolderPathCode">D:\PortalMonitor\extension</code> seçin.
-              </div>
-            </div>
-            <button id="btnOpenExtSetup" class="btn primary sm" type="button">Uzantı Papkasını Aç</button>
-          </div>
-        </div>
-
         <div class="card">
-          <div class="inline-section-head">
-            <button class="btn sm back-hub-btn" data-go-back type="button" title="Əvvəlki hissəyə qayıt (ESC)">← Geri</button>
-            <h2 class="card-title" style="margin:0;">Portallar üzrə Analiz və Avtomatik Yükləmə</h2>
+          <div class="inline-section-head" style="justify-content:space-between; width:100%;">
+            <div class="row" style="gap:10px; align-items:center;">
+              <button class="btn sm back-hub-btn" data-go-back type="button" title="Əvvəlki hissəyə qayıt (ESC)">← Geri</button>
+              <h2 class="card-title" style="margin:0;">🧭 Vahid Yol Öyrət &amp; Modullar</h2>
+            </div>
+            <button id="btnToggleNewModForm" class="btn primary sm" type="button">➕ Yeni Modul Artır</button>
           </div>
-          <div class="row" style="align-items:flex-end;">
+
+          <div id="newModFormCard" class="new-mod-card hidden" style="margin:10px 0 14px;">
+            <div style="font-weight:700; font-size:13px; margin-bottom:8px;">Yeni Modul / Sənəd Bölməsi Yarat</div>
+            <div class="row" style="align-items:flex-end; gap:10px; flex-wrap:wrap;">
+              <div class="field" style="min-width:150px;">
+                <label for="newModPortal">Portal</label>
+                <select id="newModPortal">
+                  <option value="vergi">Vergi</option>
+                  <option value="emas">ƏMAS</option>
+                  <option value="isb">İSB</option>
+                  <option value="gomruk">Gömrük</option>
+                </select>
+              </div>
+              <div class="field" style="flex:2; min-width:220px;">
+                <label for="newModTitle">Sənəd / Modul Adı</label>
+                <input id="newModTitle" type="text" placeholder="Məs: Əmlak vergisi bəyannaməsi / Kadr əmri" />
+              </div>
+              <div class="field" style="width:90px;">
+                <label for="newModIcon">İkon</label>
+                <input id="newModIcon" type="text" value="📄" maxlength="4" />
+              </div>
+              <label style="display:inline-flex; align-items:center; gap:6px; padding-bottom:8px; font-size:12.5px; cursor:pointer;">
+                <input id="chkNewModPeriod" type="checkbox" checked />
+                Dövr seçimi (Ay/İl)
+              </label>
+              <button id="btnCreateModule" class="btn ok" type="button">💾 Modulu Əlavə Et</button>
+            </div>
+          </div>
+
+          <div class="row" style="align-items:flex-end; margin-top:10px; gap:10px; flex-wrap:wrap;">
             <div class="field">
               <label for="pilotPortal">Portal</label>
               <div class="row" style="gap:6px; align-items:center;">
@@ -512,45 +535,38 @@
                   <option value="isb">İSB</option>
                   <option value="gomruk">Gömrük (e.customs.gov.az)</option>
                 </select>
-                <button id="btnOpenPortalInline" class="btn primary sm" type="button">🌐 Aç</button>
+                <button id="btnOpenPortalInline" class="btn primary sm" type="button">🌐 Portalı Aç</button>
               </div>
             </div>
-            <div id="invDirField" class="field vergi-inv-field">
-              <label for="invDirSelect">İstiqamət / Bölmə</label>
-              <select id="invDirSelect">
-                <option value="both">Hər ikisi (Gələnlər + Göndərilənlər)</option>
-                <option value="gelen_qaime">Yalnız Gələnlər (Alış)</option>
-                <option value="geden_qaime">Yalnız Göndərilənlər (Satış)</option>
-                <option value="vergi_evezlesen">Əvəzləşən qaimələr (Əlavə 1 Excel)</option>
-              </select>
+            <div class="field" style="min-width:260px; flex:1;">
+              <label for="pilotModuleSelect">Hansı Modul / Bölməyə Yol Öyrədilir?</label>
+              <select id="pilotModuleSelect"></select>
             </div>
-            <div id="pilotPeriodField" class="field vergi-inv-field">
-              <label for="pilotPeriodYear">Hesabat dövrü (ƏDV / Qaimə)</label>
+            <div id="pilotPeriodField" class="field">
+              <label for="pilotPeriodYear">📅 Test / Oxuma Dövrü</label>
               <div class="row" style="gap:6px; align-items:center;">
                 <select id="pilotPeriodYear" aria-label="Oxuma ili"></select>
                 <select id="pilotPeriodMonth" aria-label="Oxuma ayı"></select>
               </div>
             </div>
-            <div id="invDateFromField" class="field vergi-inv-field">
-              <label id="lblInvDateFrom" for="invDateFrom">Başlanğıc tarix (boş = 01.01.2026)</label>
-              <input id="invDateFrom" type="date" />
-            </div>
-            <div id="invDateToField" class="field vergi-inv-field">
-              <label for="invDateTo">Son tarix (boş = bu gün)</label>
-              <input id="invDateTo" type="date" />
-            </div>
-          </div>
-          <div id="portalModeHint" class="note-banner hidden" style="margin-top:8px;"></div>
-
-          <div class="action-pair">
-            <button id="btnAnalyzeInvoices" class="btn primary lg" type="button">1. Tanıt / Analiz et</button>
-            <button id="btnDownloadAnalyzed" class="btn ok lg" type="button" disabled>2. Avtomat Yüklə</button>
-            <span id="pilotHintText" style="font-size:12px; color:var(--muted);">Proqramın öz daxili Portal pəncərəsində ASAN İmza ilə daxil olun, sonra basın (VÖEN avtomatik tanınır).</span>
           </div>
 
-          <div id="analyzeBox" class="analyze-box hidden"></div>
+          <div id="recLiveBox" class="rec-panel" style="margin-top:12px;">
+            <div class="row" style="justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+              <div id="recStatusTitle" style="font-weight:700; font-size:13.5px;">Portalda kliklədiyiniz bütün addımlar (menyu, cədvəl sətri, yeni pəncərə, Excel) avtomatik yazılır.</div>
+              <div class="row" style="gap:8px; align-items:center;">
+                <button id="btnStartRec" class="btn warn lg" type="button">🔴 Yol Öyrətməyə Başla</button>
+                <button id="btnStopRec" class="btn ok lg hidden" type="button">✅ Tamamla və Qaydaları Seç</button>
+                <button id="btnCancelRec" class="btn sm hidden" type="button">✕ Ləğv et</button>
+                <button id="btnOpenRulesModal" class="btn primary sm hidden" type="button">⚙️ Qaydaları Aç</button>
+              </div>
+            </div>
+            <div id="recStepsTimeline" class="rec-steps-list">
+              <div style="font-size:12px;color:var(--muted);">Hələ addım qeyd edilməyib. Portalı açıb «🔴 Yol Öyrətməyə Başla» basın (və ya portal pəncərəsində aşağıdakı «🔴 Yol Öyrət» düyməsindən istifadə edin).</div>
+            </div>
+          </div>
 
-          <div id="syncBox" class="sync-box hidden">
+          <div id="syncBox" class="sync-box hidden" style="margin-top:12px;">
             <div class="row" style="justify-content:space-between; align-items:center;">
               <strong id="syncProgressText">Hazırlanır...</strong>
               <div class="row" style="gap:8px; align-items:center;">
@@ -568,7 +584,7 @@
         <div class="split">
           <div class="card" style="margin-bottom:0;">
             <div class="row" style="justify-content:space-between; align-items:center; margin-bottom:10px;">
-              <h3 class="card-title" style="margin:0; font-size:14.5px;">Öyrədilmiş Yollar</h3>
+              <h3 class="card-title" style="margin:0; font-size:14.5px;">Bu Portalın Öyrədilmiş Yolları</h3>
               <button id="btnViewAllFlows" class="btn sm" type="button">Hamısına bax →</button>
             </div>
             <div id="pilotFlowsList" class="flow-mini-list"></div>
@@ -579,48 +595,6 @@
             <div id="rpaLogs" class="log-box">Hələ əməliyyat yoxdur.</div>
           </div>
         </div>
-
-        <details id="advancedSection" class="adv-details">
-          <summary>➕ Digər Səhifələri Oxu (Əvəzləşən / ƏDV / ƏMAS / İSB / Gömrük)</summary>
-
-          <div class="card" style="margin-top:8px;">
-            <div class="inline-section-head">
-              <button class="btn sm" data-close-details="advancedSection" type="button" title="Bağla (ESC)">← Geri</button>
-              <h3 class="card-title" style="font-size:14px; margin:0;">Açıq Portal Səhifəsindən Məlumat Götürmə</h3>
-            </div>
-            <p class="hint" style="margin-top:0;">Portalda istədiyiniz səhifəni (məsələn, <strong>Əvəzləşən qaimələr</strong>, ƏDV depozit, ƏMAS, İSB və ya <strong>Gömrük</strong>) açın, aşağıdan sənəd növünü seçib düyməyə basın:</p>
-            <div class="row" style="align-items:flex-end;">
-              <div class="field" style="min-width:260px;">
-                <label for="selDocType">Hansı sənəd növü kimi yazılsın?</label>
-                <select id="selDocType">
-                  <option value="vergi_evezlesen">Vergi · Əvəzləşən qaimələr</option>
-                  <option value="edv_depozit">Vergi · ƏDV depozit</option>
-                  <option value="vergi_ohdelik">Vergi · Vergi öhdəlikləri</option>
-                  <option value="gelen_qaime">Vergi · Gələn qaimələr (siyahıdan)</option>
-                  <option value="geden_qaime">Vergi · Göndərilən qaimələr (siyahıdan)</option>
-                  <option value="emas_auto">ƏMAS · Avtomatik ayır (Müqavilə / Dəyişiklik / Xitam)</option>
-                  <option value="emas_muqavile">ƏMAS · Qüvvədə olan əmək müqavilələri</option>
-                  <option value="emas_deyisiklik">ƏMAS · Əmək müqaviləsinə dəyişiklik</option>
-                  <option value="emas_xitam">ƏMAS · Etibarlı xitam əmrləri</option>
-                  <option value="emas_isciler">ƏMAS · İşçilər</option>
-                  <option value="isb_isciler">İSB · İşçilərin siyahısı / Üzləşmə</option>
-                  <option value="isb_muqavile">İSB · Sığorta müqavilələri</option>
-                  <option value="isb_faktura">İSB · Hesab-fakturalar</option>
-                  <option value="gomruk_beyanname">Gömrük · Bəyannamələr (YGB)</option>
-                  <option value="gomruk_idxal">Gömrük · İdxal əməliyyatları</option>
-                  <option value="gomruk_ixrac">Gömrük · İxrac əməliyyatları</option>
-                  <option value="gomruk_odenis">Gömrük · Rüsum &amp; ödənişlər</option>
-                </select>
-              </div>
-              <button id="btnInspectPage" class="btn primary" type="button">🔍 Açıq Səhifədəki Cədvəli Tap</button>
-            </div>
-          </div>
-
-          <div class="card" style="margin-bottom:0;">
-            <h3 class="card-title" style="font-size:14px;">Səhifədə Tapılan Cədvəl və Siyahılar</h3>
-            <div id="inspectOutput" style="color:var(--muted);">Açıq portal səhifəsindəki cədvəl və siyahılar burada görünəcək — qarşısındakı yaşıl düyməyə basmaqla bütün səhifələr bazaya yazılacaq.</div>
-          </div>
-        </details>
       </section>
 
       <!-- TAB: DETALLI DASHBOARD -->
@@ -676,6 +650,7 @@
                 <option value="gomruk_odenis">Gömrük · Rüsum &amp; ödənişlər</option>
               </select>
               <button id="btnRefreshDocs" class="btn sm" type="button">↻ Yenilə</button>
+              <button id="btnClearDocsSection" class="btn warn sm" type="button" title="Seçili bölmədəki köhnə sənədləri təmizlə">🧹 Bölməni Təmizlə</button>
               <button id="btnPrintDocsList" class="btn sm" type="button" title="Hazırkı filtr üzrə siyahını çap et">🖨️ Çap</button>
               <button id="btnPdfDocsList" class="btn sm" type="button" title="Hazırkı filtr üzrə siyahını PDF kimi saxla">📄 PDF</button>
               <button id="btnExportDocsCsv" class="btn ok sm" type="button">📊 Excel (.xlsx)</button>
