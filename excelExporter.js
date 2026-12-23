@@ -829,6 +829,16 @@ function buildGenericWorkbook(wb, parsedDocs) {
   ws.getColumn(1).width = 6;
 }
 
+function isUninsuredIsbDoc(doc, pld) {
+  const st = String(doc?.status || pld?.Status || pld?.status || pld?.['Vəziyyət'] || '')
+    .replace(/İ/g, 'i')
+    .toLowerCase()
+    .replace(/\u0307/g, '')
+    .trim();
+  if (!st) return false;
+  return /sığortasız|sigortasiz|sığortalanmayıb|sigortalanmayib|sığortalanmamış|sigortalanmamis|sığorta\s*olunmayıb|sigorta\s*olunmayib|sığortası\s*yox|sigortasi\s*yox|sığorta\s*yox|sığorta\s*edilməyib/.test(st);
+}
+
 function buildIsbIscilerWorkbook(wb, parsedDocs) {
   const ws = wb.addWorksheet('İSB İşçilər (Üzləşmə)', {
     pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
@@ -853,10 +863,12 @@ function buildIsbIscilerWorkbook(wb, parsedDocs) {
 
   const salaryColIdx = portalCols.findIndex((k) => /əmək\s*haqq|maaş|salary/i.test(k.replace(/İ/g, 'i').replace(/I/g, 'ı')));
   const coefColIdx = portalCols.findIndex((k) => /əmsal|tarif/i.test(k.replace(/İ/g, 'i').replace(/I/g, 'ı')));
+  const statusColIdx = portalCols.findIndex((k) => /^status$|^vəziyyət$/i.test(k.replace(/İ/g, 'i').replace(/I/g, 'ı').trim()));
   let rIdx = 2;
 
-  parsedDocs.forEach(({ pld }, idx) => {
+  parsedDocs.forEach(({ doc, pld }, idx) => {
     const row = ws.getRow(rIdx);
+    const isUninsured = isUninsuredIsbDoc(doc, pld);
     const vals = [
       idx + 1,
       ...portalCols.map((k) => {
@@ -873,9 +885,25 @@ function buildIsbIscilerWorkbook(wb, parsedDocs) {
     vals.forEach((v, ci) => {
       const c = row.getCell(ci + 1);
       c.value = v;
-      c.font = { name: 'Calibri', size: 10, color: { argb: 'FF0F172A' } };
-      c.border = THIN_BORDER;
-      if (idx % 2 === 1) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF6F9FD' } };
+      if (isUninsured) {
+        const isStatusCell = statusColIdx >= 0 && (ci - 1 === statusColIdx);
+        c.font = {
+          name: 'Calibri',
+          size: 10,
+          bold: isStatusCell || ci === 2,
+          color: { argb: isStatusCell ? 'FF991B1B' : 'FF7F1D1D' },
+        };
+        c.fill = {
+          type: 'pattern',
+          pattern: 'solid',
+          fgColor: { argb: isStatusCell ? 'FFFECACA' : 'FFFEE2E2' },
+        };
+        c.border = THIN_BORDER;
+      } else {
+        c.font = { name: 'Calibri', size: 10, color: { argb: 'FF0F172A' } };
+        c.border = THIN_BORDER;
+        if (idx % 2 === 1) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF6F9FD' } };
+      }
       if (typeof v === 'number' && ci > 0) {
         c.numFmt = (ci - 1 === coefColIdx) ? '0.0000' : '#,##0.00';
         c.alignment = { vertical: 'middle', horizontal: 'right' };

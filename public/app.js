@@ -179,6 +179,17 @@ function fmtStatus(s) {
   return STATUS_LABELS[s] || s || '—';
 }
 
+function isUninsuredIsbRow(doc, pld = {}) {
+  if (!doc || doc.portal !== 'isb' || doc.doc_type !== 'isb_isciler') return false;
+  const st = String(doc.status || pld?.Status || pld?.status || pld?.['Vəziyyət'] || '')
+    .replace(/İ/g, 'i')
+    .toLowerCase()
+    .replace(/\u0307/g, '')
+    .trim();
+  if (!st) return false;
+  return /sığortasız|sigortasiz|sığortalanmayıb|sigortalanmayib|sığortalanmamış|sigortalanmamis|sığorta\s*olunmayıb|sigorta\s*olunmayib|sığortası\s*yox|sigortasi\s*yox|sığorta\s*yox|sığorta\s*edilməyib/.test(st);
+}
+
 function openModal({ title, html, invoiceDoc = null }) {
   currentModalInvoice = invoiceDoc;
   $('#histTitle').textContent = title || 'Məlumat';
@@ -602,10 +613,16 @@ function summarizeFilteredTotals(items) {
   let emasSalSum = 0;
   let genNumCount = 0;
   let genNumSum = 0;
+  let isbIscilerCount = 0;
+  let isbUninsuredCount = 0;
 
   for (const it of items) {
     const pld = it.pld || {};
     const meta = it.meta || getGenericDocMeta(it.doc, pld);
+    if (it.doc?.portal === 'isb' && it.doc?.doc_type === 'isb_isciler') {
+      isbIscilerCount++;
+      if (isUninsuredIsbRow(it.doc, pld)) isbUninsuredCount++;
+    }
     if (pld.fullInvoice) {
       invCount++;
       sumCost += Number(pld.costWithoutVat || 0);
@@ -621,7 +638,14 @@ function summarizeFilteredTotals(items) {
       genNumSum += meta.numAmount;
     }
   }
-  return { invCount, sumCost, sumVat, sumTot, emasSalCount, emasSalSum, genNumCount, genNumSum };
+  return {
+    invCount, sumCost, sumVat, sumTot,
+    emasSalCount, emasSalSum,
+    genNumCount, genNumSum,
+    isbIscilerCount,
+    isbUninsuredCount,
+    isbInsuredCount: Math.max(0, isbIscilerCount - isbUninsuredCount),
+  };
 }
 
 function buildPrintableGenericDocHtml(doc, pld, pdfMode = false) {
@@ -683,21 +707,29 @@ function buildPrintableDocsListHtml(items, heading, pdfMode = false) {
     totParts.push(`Qaimələr — ƏDV-siz: <strong>${tot.sumCost.toFixed(2)} ₼</strong>`, `ƏDV: <strong>${tot.sumVat.toFixed(2)} ₼</strong>`, `Yekun: <strong>${tot.sumTot.toFixed(2)} ₼</strong>`);
   }
   if (tot.emasSalCount > 0) totParts.push(`ƏMAS aylıq əməkhaqqı cəmi (${tot.emasSalCount}): <strong>${tot.emasSalSum.toFixed(2)} ₼</strong>`);
+  if (tot.isbIscilerCount > 0) {
+    totParts.push(`İSB işçi — Sığortalı: <strong>${tot.isbInsuredCount}</strong>, Sığortasız: <strong style="color:#DC2626;">${tot.isbUninsuredCount}</strong>`);
+  }
   if (tot.genNumCount > 0) totParts.push(`Digər sənədlər cəmi (${tot.genNumCount}): <strong>${tot.genNumSum.toFixed(2)} ₼</strong>`);
 
   const rowsHtml = items.length
     ? items.map((it, idx) => {
       const d = it.doc;
       const meta = it.meta || getGenericDocMeta(d, it.pld || {});
-      return `<tr>
-        <td style="text-align:right;white-space:nowrap;">${idx + 1}</td>
+      const isUnins = isUninsuredIsbRow(d, it.pld || {});
+      const rowStyle = isUnins ? ' style="background:#FEE2E2;color:#7F1D1D;"' : '';
+      const statusCell = isUnins
+        ? `<span style="background:#DC2626;color:#FFFFFF;padding:2px 7px;border-radius:999px;font-weight:700;">${esc(fmtStatus(d.status))}</span>`
+        : esc(fmtStatus(d.status));
+      return `<tr${rowStyle}>
+        <td style="text-align:right;white-space:nowrap;${isUnins ? 'border-left:4px solid #DC2626;' : ''}">${idx + 1}</td>
         <td>${esc(String(d.portal || '').toUpperCase())}</td>
         <td>${esc(DOC_LABELS[d.doc_type] || d.doc_type)}</td>
         <td style="white-space:nowrap;">${esc(d.doc_no || '')}</td>
         <td style="white-space:nowrap;">${esc(fmtAzDate(d.doc_date))}</td>
         <td>${esc(d.counterparty || '')}</td>
         <td>${esc(meta.infoText || '')}</td>
-        <td>${esc(fmtStatus(d.status))}</td>
+        <td>${statusCell}</td>
       </tr>`;
     }).join('')
     : '<tr><td colspan="8" style="text-align:center;color:#666;">Siyahıda sənəd yoxdur</td></tr>';
@@ -1497,6 +1529,11 @@ function updateDocsTbodyAndTotals() {
       if (tot.emasSalCount > 0) {
         totSegs.push(`Aylıq əməkhaqqı cəmi (${tot.emasSalCount}): <strong style="color:var(--navy);">${tot.emasSalSum.toFixed(2)} ₼</strong>`);
       }
+      if (tot.isbIscilerCount > 0) {
+        totSegs.push(
+          `Sığortalı: <strong style="color:var(--ok);">${tot.isbInsuredCount}</strong> · Sığortasız: <strong style="color:#dc2626;">${tot.isbUninsuredCount}</strong>`
+        );
+      }
       if (tot.genNumCount > 0) {
         totSegs.push(`Məbləğ cəmi (${tot.genNumCount}): <strong style="color:var(--navy);">${tot.genNumSum.toFixed(2)} ₼</strong>`);
       }
@@ -1555,14 +1592,18 @@ function updateDocsTbodyAndTotals() {
         <button class="btn warn sm" data-del-doc="${d.id}" title="Sənədi bazadan sil">🗑</button>
       `;
     }
-    return `<tr>
+    const isUninsured = isUninsuredIsbRow(d, pld);
+    const statusHtml = isUninsured
+      ? `<span class="status-pill-uninsured">${esc(fmtStatus(d.status))}</span>`
+      : esc(fmtStatus(d.status));
+    return `<tr${isUninsured ? ' class="row-uninsured"' : ''}>
       <td>${esc(d.portal.toUpperCase())}</td>
       <td>${esc(DOC_LABELS[d.doc_type] || d.doc_type)}</td>
       <td style="white-space:nowrap;">${esc(d.doc_no)}</td>
       <td style="white-space:nowrap;">${esc(fmtAzDate(d.doc_date))}</td>
       <td class="cell-cp">${esc(d.counterparty)}</td>
       <td>${infoCol}</td>
-      <td>${esc(fmtStatus(d.status))}</td>
+      <td>${statusHtml}</td>
       <td style="white-space:nowrap;">${actionCol}</td>
     </tr>`;
   }).join('');
