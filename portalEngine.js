@@ -1947,9 +1947,13 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         const hasPlatformSelectBtn = Boolean(platformSelectBtn);
         const onPlatformSelectPage = /x[iı]dmət[iı]n[iı]zə\\s*uyğun\\s*platforman[iı]\\s*seç[iı]n/.test(txt) || /platform-select/.test(location.pathname);
         const isAccModal = /hesab[iı]n[iı]z[iı]\\s*seç[iı]n|hesablar[iı]n\\s*s[iı]yah[iı]s[iı]/.test(txt);
-        const isIbeisWorkspace = !hasPlatformSelectBtn && !onPlatformSelectPage && (
-          /ibais/i.test(host)
-          || /[iı]şç[iı]lər[iı]n\\s*s[iı]yah[iı]s[iı]|s[iı]ğorta\\s*müqavilələr[iı]n[iı]n|məşğulluqla\\s*iş|axtarmaq\\s*istədiyiniz\\s*menu/.test(txt)
+        const anySsoEl = document.querySelector('a[href*="/sso/init"]');
+        const visSsoEl = [...document.querySelectorAll('a[href*="/sso/"], a, button')]
+          .find((el) => vis(el) && (/\\/sso\\/init/i.test(el.getAttribute('href') || '') || /^(daxil\\s*ol|giriş)$/.test(foldAz(el.innerText || ''))) && !/ç[ıi]x[iı]ş|xidmətlərə|platforma\\s*seç/.test(foldAz(el.innerText || '')));
+        const hasLoginOnPublicIsb = Boolean(visSsoEl || (!/ibais|ibeis/i.test(host + location.pathname) && anySsoEl));
+        const isIbeisWorkspace = !hasPlatformSelectBtn && !onPlatformSelectPage && !isAccModal && !hasLoginOnPublicIsb && (
+          /ibais|ibeis/i.test(host + location.pathname)
+          || /[iı]şç[iı]lər[iı]n\\s*s[iı]yah[iı]s[iı]\\s*\\/\\s*üzləşmə|məşğulluqla\\s*iş\\s*yerlərinin|axtarmaq\\s*istədiyiniz\\s*menu\\s*adını/.test(txt)
         );
         const isbLogoutBtn = findLogoutControl();
 
@@ -2066,9 +2070,6 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         }
 
         // Step C: Public landing page -> detect SSO link BEFORE checking workspace words
-        const anySsoEl = document.querySelector('a[href*="/sso/init"]');
-        const visSsoEl = [...document.querySelectorAll('a[href*="/sso/"], a, button')]
-          .find((el) => vis(el) && (/\\/sso\\/init/i.test(el.getAttribute('href') || '') || /^(daxil\\s*ol|giriş)$/.test(foldAz(el.innerText || ''))) && !/ç[iı]x[iı]ş|xidmətlərə|platforma\\s*seç/.test(foldAz(el.innerText || '')));
         const loginTarget = (!hasPlatformSelectBtn && !isIbeisWorkspace) ? (visSsoEl || anySsoEl) : null;
         if (loginTarget && !isIbeisWorkspace) {
           if (Date.now() - (window.__pmIsbSsoAt || 0) < 4000) {
