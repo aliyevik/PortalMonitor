@@ -115,13 +115,16 @@ const RECORDER_JS = `
   function buildSelectors(el) {
     const sels = [];
     if (!el || el.nodeType !== 1) return sels;
-    if (el.id && !/^(:r|ng-|ember|react-select)/i.test(el.id) && !/\\d{5,}/.test(el.id)) {
+    if (el.id && !/^(:r|ng-|ember|react-select|rc_select|rc-tabs)/i.test(el.id) && !/\\d{5,}/.test(el.id)) {
       sels.push('#' + cssEsc(el.id));
     }
     const dt = el.getAttribute('data-testid') || el.getAttribute('data-test') || el.getAttribute('data-key');
     if (dt) sels.push(el.tagName.toLowerCase() + '[data-testid="' + dt.replace(/"/g, '\\\\"') + '"]');
     if (el.getAttribute('name')) {
       sels.push(el.tagName.toLowerCase() + '[name="' + el.getAttribute('name').replace(/"/g, '\\\\"') + '"]');
+    }
+    if (el.getAttribute('title')) {
+      sels.push(el.tagName.toLowerCase() + '[title="' + el.getAttribute('title').replace(/"/g, '\\\\"') + '"]');
     }
     const a = el.closest('a[href]');
     if (a) {
@@ -136,7 +139,7 @@ const RECORDER_JS = `
     const parts = [];
     let cur = el;
     for (let depth = 0; cur && cur.nodeType === 1 && cur !== document.body && depth < 5; depth++) {
-      if (cur.id && !/\\d{5,}/.test(cur.id)) {
+      if (cur.id && !/^(:r|ng-|ember|react-select|rc_select|rc-tabs)/i.test(cur.id) && !/\\d{5,}/.test(cur.id)) {
         parts.unshift('#' + cssEsc(cur.id));
         break;
       }
@@ -165,8 +168,10 @@ const RECORDER_JS = `
       el.id ||
       (el.closest('.field,.form-group,label')?.innerText || '').slice(0, 80)
     );
-    const txt = lbl + ' ' + clean(el.tagName === 'SELECT' ? [...el.options].slice(0, 4).map((o) => o.text).join(' ') : (el.value || ''));
-    return /dövr|dovr|period|hesabat|ay|il|month|year|tarix|\\b20\\d{2}\\b|(0?[1-9]|1[0-2])[.\\/-](20\\d{2})/i.test(txt);
+    const fold = lbl.replace(/İ/g, 'i').toLowerCase().replace(/ə/g, 'e').replace(/ü/g, 'u').replace(/ö/g, 'o').replace(/\\u0307/g, '');
+    if (/istifadeci\\s*id|pin|telefon|phone|userid|parol|sifre/.test(fold)) return false;
+    const txt = fold + ' ' + clean(el.tagName === 'SELECT' ? [...el.options].slice(0, 4).map((o) => o.text).join(' ') : (el.value || ''));
+    return /\\bdovr\\b|\\bperiod\\b|\\bhesabat\\b|\\bay\\b|\\bil\\b|\\bmonth\\b|\\byear\\b|\\btarix\\b|\\b20\\d{2}\\b|(0?[1-9]|1[0-2])[.\\/-](20\\d{2})/i.test(txt);
   }
 
   function flashEl(el) {
@@ -1953,7 +1958,11 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       if (hintTxt) {
         target = clickables.find((c) => clean(c.innerText || c.title || c.getAttribute('aria-label') || '').toLowerCase().includes(hintTxt));
       }
-      if (!target) target = clickables[0] || row;
+      if (!target) {
+        target = clickables[0]
+          || [...row.querySelectorAll('td,[role="cell"]')].find((td) => clean(td.innerText).length > 3)
+          || row;
+      }
       target.scrollIntoView({ block: 'center', inline: 'nearest' });
       const rc = target.getBoundingClientRect();
       return { x: Math.round(rc.left + rc.width / 2), y: Math.round(rc.top + rc.height / 2), href: target.getAttribute('href') || '' };
@@ -2159,6 +2168,26 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
 
     await reportMacro(`${flow.title || docType} işlədilir...`, `${flow.title || docType}: öyrədilmiş yol başladılır (${actions.length} addım)...`);
 
+    const isLoginAuthStep = (st) => {
+      if (!st) return false;
+      const pu = String(st.pageUrl || '').toLowerCase();
+      if (/\/login|\/asan|\/certificates|mygovid|digital\.login|ssoauth/i.test(pu)) return true;
+      const sels = (st.selectors || []).join(' ');
+      if (/#phone|#userId|#loginPageSignInButton|asan-sign-login/i.test(sels)) return true;
+      const t = String(st.text || '').toLowerCase();
+      return /^(asan imza|daxil ol)$/.test(t) || /^vöen\s*\d{10}$/.test(t);
+    };
+
+    const isOptionalUiStep = (st) => {
+      if (!st) return false;
+      const t = String(st.text || '').replace(/İ/g, 'i').toLowerCase().trim();
+      const sels = (st.selectors || []).join(' ');
+      if (/ant-modal-close|modal-close/.test(sels)) return true;
+      if (/^(qəbul|close|bağla|ok|tamam|oldu)$/.test(t)) return true;
+      if (/^say\s*\d+$/.test(t) || /rc_select_/.test(sels)) return true;
+      return false;
+    };
+
     async function _continueMacroActions(startIdx, initChosenRow, prevStepResult) {
       let chosenRowInfo = initChosenRow;
       let excelPath = prevStepResult?.downloadedPath || null;
@@ -2166,6 +2195,11 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       for (let i = startIdx; i < actions.length; i++) {
         if (expectedGen !== localSyncGen) return { ok: false, aborted: true };
         const st = actions[i];
+        const nowUrl = win.webContents.getURL() || '';
+        const currentlyLoggedIn = !isAuthPortalUrl(nowUrl) && !/\/login\b/i.test(nowUrl);
+        if (currentlyLoggedIn && isLoginAuthStep(st)) {
+          continue;
+        }
         if (st.kind === 'open_row') {
           const rowRes = await selectAndOpenSmartTableRow(win, { periodOpt, rules, stepHint: st, targetTitle: flow.title }, expectedGen);
           if (!rowRes.ok) return rowRes;
@@ -2173,8 +2207,12 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           await reportMacro(`${flow.title || docType} (${rowRes.periodLabel || 'seçildi'})`, `${flow.title || docType}: sətir açıldı (${rowRes.periodLabel || ''} · ${rowRes.declType || ''})`);
           continue;
         }
-        const res = await findAndExecuteMacroStep(win, st, { periodOpt, rules, docType, timeoutMs: 10000 }, expectedGen);
-        if (!res.ok) return res;
+        const optional = isOptionalUiStep(st);
+        const res = await findAndExecuteMacroStep(win, st, { periodOpt, rules, docType, timeoutMs: optional ? 1800 : 10000 }, expectedGen);
+        if (!res.ok) {
+          if (optional) continue;
+          return res;
+        }
         if (res.downloadedPath) excelPath = res.downloadedPath;
       }
 
@@ -2217,6 +2255,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         if (docType === 'vergi_evezlesen' && /\/eportal\/invoice\b/i.test(targetW.webContents.getURL() || '')) {
           return { ok: false, error: 'Əvəzləşmə səhifəsi açılmadı (Gələn qaimələr səhifəsində qaldı).' };
         }
+        const periodLabel = chosenRowInfo?.periodLabel || periodOpt.azLabel || '';
         const exRes = await runExtract({
           companyId: opts.companyId || comp?.id || 0,
           portal: portalKey,
@@ -2226,6 +2265,14 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           maxPages: 15,
           autoPaginate: true,
           saveToDb: true,
+          meta: {
+            edvPeriod: periodLabel,
+            declType: chosenRowInfo?.declType || '',
+            declDate: chosenRowInfo?.declDate || '',
+            declNo: chosenRowInfo?.declNo || '',
+            replaceEdvPeriod: Boolean(docType === 'vergi_evezlesen' && periodLabel),
+            fromRecordedMacro: true,
+          },
         });
         return {
           ok: Boolean(exRes?.ok),
@@ -2233,34 +2280,51 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           rowCount: Number(exRes?.rowCount || 0),
           empty: Boolean(exRes?.empty),
           dbStats: exRes?.dbStats || null,
-          periodLabel: chosenRowInfo?.periodLabel || periodOpt.azLabel || '',
+          periodLabel,
           declType: chosenRowInfo?.declType || '',
         };
       }
       return { ok: false, error: `${flow.title || docType}: Excel faylı endirilə bilmədi.` };
     }
 
+    const firstWorkIdx = Math.max(0, actions.findIndex((a) => !isLoginAuthStep(a)));
+    const firstNonModalIdx = Math.max(0, actions.findIndex((a) => !isLoginAuthStep(a) && !isOptionalUiStep(a)));
+    const effectiveStartIdx = (() => {
+      const cu = win.webContents.getURL() || '';
+      return (!isAuthPortalUrl(cu) && !/\/login\b/i.test(cu)) ? firstWorkIdx : 0;
+    })();
+    const effectiveStartUrl = (() => {
+      const raw = actions[effectiveStartIdx]?.pageUrl || stepsCfg.startUrl || '';
+      if (/\/login|\/asan|\/certificates/i.test(raw) && actions[firstNonModalIdx]?.pageUrl) {
+        return actions[firstNonModalIdx].pageUrl;
+      }
+      return raw;
+    })();
+
     const curUrl = win.webContents.getURL() || '';
-    if (stepsCfg.startUrl) {
+    if (effectiveStartUrl && !/\/login|\/asan|\/certificates/i.test(effectiveStartUrl)) {
       try {
         const curU = new URL(curUrl || 'about:blank');
-        const startU = new URL(stepsCfg.startUrl);
+        const startU = new URL(effectiveStartUrl);
         if (curU.origin === startU.origin && curU.pathname !== startU.pathname) {
-          const firstProbe = await findAndExecuteMacroStep(win, actions[0], { periodOpt, rules, docType, timeoutMs: 1200 }, expectedGen);
+          const probeStep = actions[firstNonModalIdx] || actions[effectiveStartIdx];
+          const firstProbe = probeStep
+            ? await findAndExecuteMacroStep(win, probeStep, { periodOpt, rules, docType, timeoutMs: 1200 }, expectedGen)
+            : { ok: false };
           if (firstProbe.ok) {
-            return await _continueMacroActions(1, null, firstProbe);
+            return await _continueMacroActions(firstNonModalIdx + 1, null, firstProbe);
           }
-          await loadAndWait(win, stepsCfg.startUrl, 9000).catch(() => {});
+          await loadAndWait(win, effectiveStartUrl, 9000).catch(() => {});
           await sleepInterruptible(600, expectedGen);
           if (portalKey === 'vergi') await dismissPortalModals(win, expectedGen).catch(() => {});
-        } else if (curU.origin !== startU.origin && /^https?:\/\/127\.0\.0\.1[:/]/i.test(stepsCfg.startUrl)) {
-          await loadAndWait(win, stepsCfg.startUrl, 9000).catch(() => {});
+        } else if (curU.origin !== startU.origin && /^https?:\/\/127\.0\.0\.1[:/]/i.test(effectiveStartUrl)) {
+          await loadAndWait(win, effectiveStartUrl, 9000).catch(() => {});
           await sleepInterruptible(600, expectedGen);
         }
       } catch (_) {}
     }
 
-    return await _continueMacroActions(0, null, null);
+    return await _continueMacroActions(effectiveStartIdx, null, null);
   }
 
   async function runRecordedFlowByCmd(cmd = {}) {
@@ -2621,12 +2685,21 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     const extractFn = `async (sel) => {
       const clean = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
       const cellTxt = (c) => clean(c.innerText || c.textContent);
-      const el = document.querySelector(sel);
+      let el = null;
+      if (sel === 'table') {
+        const visTables = [...document.querySelectorAll('table')].filter((t) => {
+          const r = t.getBoundingClientRect();
+          return r.width > 20 && r.height > 10;
+        });
+        el = visTables.sort((a, b) => b.querySelectorAll('tbody tr').length - a.querySelectorAll('tbody tr').length)[0] || document.querySelector(sel);
+      } else {
+        el = document.querySelector(sel);
+      }
       if (!el) return null;
 
       const readSnapshot = (root) => {
         if (root.matches('table') || root.querySelector('table')) {
-          const wrap = root.closest('.dx-datagrid, .ant-table, [class*="table-container"], [class*="grid"], .card-body') || root.parentElement;
+          const wrap = root.closest('.dx-datagrid, .ant-table, .vis-table, [class*="table-container"], [class*="grid"], .card-body') || root.parentElement;
           const siblingTables = wrap ? [...wrap.querySelectorAll('table')].filter((t) => {
             const bCnt = t.querySelectorAll('tbody tr').length;
             return bCnt > 0 && Math.abs(bCnt - root.querySelectorAll('tbody tr').length) <= 1;
@@ -2636,7 +2709,12 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           let rows = [];
           tbls.forEach((tbl, tIdx) => {
             const trs = [...tbl.querySelectorAll('tr')];
-            const headTr = tbl.querySelector('thead tr') || trs[0];
+            let headTr = tbl.querySelector('thead tr');
+            if (!headTr && wrap) {
+              const sibHead = [...wrap.querySelectorAll('table thead tr')].find((ht) => ht.querySelectorAll('th').length >= 2);
+              if (sibHead) headTr = sibHead;
+            }
+            if (!headTr) headTr = trs[0];
             const ths = headTr ? [...headTr.querySelectorAll('th,td')].map(cellTxt) : [];
             const bodyTrs = [...tbl.querySelectorAll('tbody tr')];
             const rList = (bodyTrs.length ? bodyTrs : trs.slice(1)).map((tr) => [...tr.querySelectorAll('td,th')].map(cellTxt));
@@ -2707,17 +2785,17 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     }`;
     const findClickNextFn = `() => {
       const isDisabled = (b) => !b || b.disabled || b.getAttribute('aria-disabled') === 'true'
-        || /disabled|dx-state-disabled|ant-pagination-disabled/i.test(b.className || '')
-        || /disabled|ant-pagination-disabled/i.test(b.parentElement?.className || '');
+        || /disabled|dx-state-disabled|ant-pagination-disabled|vis-pagination-disabled/i.test(b.className || '')
+        || /disabled|ant-pagination-disabled|vis-pagination-disabled/i.test(b.parentElement?.className || '');
       const candidates = [
-        ...document.querySelectorAll('button.next, [aria-label*="next" i], [aria-label*="növbəti" i], [title*="next" i], [title*="növbəti" i], .ant-pagination-next button, .ant-pagination-next, .dx-next-button, li.next a, li.next button'),
+        ...document.querySelectorAll('button.next, [aria-label*="next" i], [aria-label*="növbəti" i], [title*="next" i], [title*="növbəti" i], .ant-pagination-next button, .ant-pagination-next, .vis-pagination-next button, .vis-pagination-next, .dx-next-button, li.next a, li.next button'),
         ...document.querySelectorAll('button, a, [role="button"]'),
       ];
       for (const b of candidates) {
         const st = getComputedStyle(b);
         if (st.display === 'none' || st.visibility === 'hidden') continue;
         const label = ((b.innerText || '') + ' ' + (b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '')).trim();
-        const isSelMatch = b.matches('button.next, [aria-label*="next" i], [aria-label*="növbəti" i], [title*="next" i], [title*="növbəti" i], .ant-pagination-next, .ant-pagination-next button, .dx-next-button, li.next a, li.next button');
+        const isSelMatch = b.matches('button.next, [aria-label*="next" i], [aria-label*="növbəti" i], [title*="next" i], [title*="növbəti" i], .ant-pagination-next, .ant-pagination-next button, .vis-pagination-next, .vis-pagination-next button, .dx-next-button, li.next a, li.next button');
         if (!isSelMatch && !/^(>|›|»|növbəti|sonrakı|next)$/i.test(label)) continue;
         if (isDisabled(b)) return false;
         b.click();
@@ -2820,7 +2898,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       pagesRead,
       headers,
       rows: allRows,
-      meta: { syncDate },
+      meta: { syncDate, ...(cmd.meta && typeof cmd.meta === 'object' ? cmd.meta : {}) },
       saveToDb: Boolean(cmd.saveToDb),
     }).catch((e) => ({ ok: false, error: e.message }));
     return {

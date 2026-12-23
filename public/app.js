@@ -101,6 +101,26 @@ let latestRecState = null;
 let lastOpenedRecModalAt = '';
 let lastDocCountsMap = {};
 
+function buildPeriodObject(yearVal, monthVal) {
+  const year = Number(yearVal || 0);
+  const month = Number(monthVal || 0);
+  if (!year) return null;
+  const mm = month ? String(month).padStart(2, '0') : '';
+  const lastDay = month ? new Date(year, month, 0).getDate() : 31;
+  return {
+    year,
+    month: month || 0,
+    key: month ? `${year}-${mm}` : `${year}`,
+    azLabel: month ? `${mm}.${year}` : `${year}`,
+    dateFrom: month ? `${year}-${mm}-01` : `${year}-01-01`,
+    dateTo: month ? `${year}-${mm}-${String(lastDay).padStart(2, '0')}` : `${year}-12-31`,
+  };
+}
+
+function getSelectedSyncPeriod() {
+  return buildPeriodObject($('#syncPeriodYear')?.value, $('#syncPeriodMonth')?.value);
+}
+
 function renderCustomModuleSlots(docMap = lastDocCountsMap) {
   lastDocCountsMap = docMap || {};
   ['vergi', 'emas', 'isb', 'gomruk'].forEach((p) => {
@@ -360,10 +380,11 @@ function openRecRulesModal(sourceObj, isEditFlow = false) {
         <div class="rule-box">
           <label for="ruleRecRowMode">4. Cədvəl / Bəyannamə sətri necə açılsın? ${hasRowStep ? '<span class="pill ok" style="font-size:10.5px;">Sətir klikləməsi tutuldu</span>' : ''}</label>
           <select id="ruleRecRowMode" style="width:100%;">
-            <option value="period_latest" ${existingRules.rowMode !== 'first' && existingRules.rowMode !== 'exact' ? 'selected' : ''}>⭐ Seçilmiş dövrdə ƏN SONUNCU göndəriləni aç (Kameral / Dəqiqləşdirilmiş / Cari · Ləğvləri atla)</option>
-            <option value="first" ${existingRules.rowMode === 'first' ? 'selected' : ''}>🔝 Həmişə 1-ci aktiv sətri aç</option>
+            <option value="period_latest" ${existingRules.rowMode !== 'first' && existingRules.rowMode !== 'exact' ? 'selected' : ''}>⭐ Seçilmiş dövrdə ən son tarixli bəyannaməni aç (Cari, Dəqiqləşdirilmiş və Kameral hamısı daxil)</option>
+            <option value="first" ${existingRules.rowMode === 'first' ? 'selected' : ''}>🔝 Həmişə cədvəldəki 1-ci sətri aç</option>
             <option value="exact" ${existingRules.rowMode === 'exact' ? 'selected' : ''}>🎯 Qeyd etdiyim sətir adına uyğun gələni aç</option>
           </select>
+          <div style="font-size:11.5px;color:var(--muted);margin-top:4px;">Cari, Dəqiqləşdirilmiş və Kameral bəyannamələrin hamısı nəzərə alınır — seçilmiş dövr üzrə ən son tarixli olanı açılır.</div>
           <label style="display:flex;align-items:center;gap:6px;margin-top:8px;font-weight:500;cursor:pointer;">
             <input type="checkbox" id="chkRecUseSyncPeriod" ${existingRules.useSyncPeriod !== false ? 'checked' : ''} />
             Portalda ay / il filtri varsa seçilmiş Dövrə avtomatik uyğunlaşdır
@@ -3016,23 +3037,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     ['#syncPeriodMonth', '#pilotPeriodMonth'].forEach((s) => { if ($(s)) $(s).innerHTML = mHtml; });
   };
   populatePeriodSelects();
-
-  const buildPeriodObject = (yearVal, monthVal) => {
-    const year = Number(yearVal || 0);
-    const month = Number(monthVal || 0);
-    if (!year) return null;
-    const mm = month ? String(month).padStart(2, '0') : '';
-    const lastDay = month ? new Date(year, month, 0).getDate() : 31;
-    return {
-      year,
-      month: month || 0,
-      key: month ? `${year}-${mm}` : `${year}`,
-      azLabel: month ? `${mm}.${year}` : `${year}`,
-      dateFrom: month ? `${year}-${mm}-01` : `${year}-01-01`,
-      dateTo: month ? `${year}-${mm}-${String(lastDay).padStart(2, '0')}` : `${year}-12-31`,
-    };
-  };
-  const getSelectedSyncPeriod = () => buildPeriodObject($('#syncPeriodYear')?.value, $('#syncPeriodMonth')?.value);
 
   const applyPeriodSelection = (yearVal, monthVal, fromPilot = false) => {
     const yStr = String(yearVal || '');
