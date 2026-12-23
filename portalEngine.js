@@ -717,6 +717,17 @@ const DETECT_TAXPAYER_EXPR = `(() => {
         if (nameLine) compName = nameLine;
       }
       activeTaxpayer = { voen: voenMatch[1], identifier: voenMatch[1], name: compName.slice(0, 120), source: 'dom_voen' };
+    } else if (/isb\\.az/i.test(location.hostname || '') || /icbari\\s*sığorta\\s*bürosu/i.test(headerTxt)) {
+      const selOptTxt = clean([...document.querySelectorAll('select option:checked')].map((o) => o.textContent).join(' '));
+      const srcTxt = headerTxt + '\\n' + selOptTxt;
+      const isbMatch = srcTxt.match(/([^\\n·]{3,100}?(?:MMC|QSC|ASC|MƏHDUD MƏSULİYYƏTLİ|FİLIAL|BƏLƏDİYYƏ|İDARƏ)[^\\n·]{0,40})\\s*[·\\-]\\s*(\\d{10})/i)
+        || srcTxt.match(/([^\\n·-]{3,90})\\s*[·\\-]\\s*(\\d{10})/);
+      if (isbMatch) {
+        activeTaxpayer = { voen: isbMatch[2], identifier: isbMatch[2], name: clean(isbMatch[1]).slice(0, 120), source: 'isb_header' };
+      } else {
+        const d10 = srcTxt.match(/\\b(\\d{10})\\b/);
+        if (d10) activeTaxpayer = { voen: d10[1], identifier: d10[1], name: '', source: 'isb_header_digits' };
+      }
     } else if (/e-social\\.gov\\.az|sosial\\.gov\\.az/i.test(location.hostname || '')) {
       const finMatch = bodyTxt.match(/\\bFİN\\s*[:№#-]?\\s*([A-Z0-9]{7})\\b/i);
       const nameCand = headerTxt.split(/\\r?\\n/).map((x) => clean(x)).find((l) => l.length >= 5 && l.length <= 90 && !/çıxış|logout|azərbaycan|dil|menu|menyu/i.test(l) && /[A-ZƏÖÜĞŞÇI]{3,}/i.test(l));
@@ -742,22 +753,24 @@ const INSPECT_FRAME_CODE = `(function() {
   const seenEls = new Set();
 
   const extractDomGrid = (el, tIdx) => {
+    const cellTxt = (c) => clean(c.innerText || c.textContent);
     if (el.matches('table')) {
       const trs = [...el.querySelectorAll('tr')];
       if (!trs.length) return null;
       const headTr = el.querySelector('thead tr') || trs[0];
-      const headers = [...headTr.querySelectorAll('th,td')].map((c) => clean(c.innerText));
+      const headers = [...headTr.querySelectorAll('th,td')].map(cellTxt);
       const bodyTrs = [...el.querySelectorAll('tbody tr')];
-      const rows = (bodyTrs.length ? bodyTrs : trs.slice(1)).map((tr) => [...tr.querySelectorAll('td,th')].map((c) => clean(c.innerText))).filter((r) => r.some(Boolean));
+      const rows = (bodyTrs.length ? bodyTrs : trs.slice(1)).map((tr) => [...tr.querySelectorAll('td,th')].map(cellTxt))
+        .filter((r) => r.some(Boolean) && !/^məlumat\\s*(tapılmadı|yoxdur)$/i.test(r.join(' ')));
       if (!rows.length && headers.filter(Boolean).length < 2) return null;
       return { kind: 'table', frameUrl: location.href, index: tIdx, selector: buildSelector(el), headers, rowCount: rows.length, sampleRows: rows.slice(0, 5) };
     }
-    const headers = [...el.querySelectorAll('[role="columnheader"]')].map((c) => clean(c.innerText));
+    const headers = [...el.querySelectorAll('[role="columnheader"]')].map(cellTxt);
     const rowEls = [...el.querySelectorAll('[role="row"]')];
     const dataRows = [];
     for (const rEl of rowEls) {
       if (rEl.querySelector('[role="columnheader"]')) continue;
-      const cells = [...rEl.querySelectorAll('[role="gridcell"], [role="cell"]')].map((c) => clean(c.innerText));
+      const cells = [...rEl.querySelectorAll('[role="gridcell"], [role="cell"]')].map(cellTxt);
       if (cells.some(Boolean)) dataRows.push(cells);
     }
     if (!dataRows.length && headers.filter(Boolean).length < 2) return null;
@@ -1056,7 +1069,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       const detected = detectPortal(curUrl);
       if (portalKey === 'vergi' && !low.includes('e-taxes.gov.az')) return null;
       if (portalKey === 'emas' && detected !== 'emas') return null;
-      if (portalKey === 'isb' && detected !== 'isb') return null;
+      if (portalKey === 'isb' && detected !== 'isb' && !(activePortalIntent === 'isb' && !['vergi', 'emas', 'gomruk'].includes(detected))) return null;
       if (portalKey === 'gomruk' && detected !== 'gomruk') return null;
       if (portalKey !== 'vergi' && portalKey !== 'emas' && portalKey !== 'isb' && portalKey !== 'gomruk' && detected === 'other') return null;
     }
@@ -1332,28 +1345,110 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     }
     const selector = cmd.selector || 'table';
     const maxPages = Math.max(1, Math.min(Number(cmd.maxPages || 25), 50));
-    const extractFn = `(sel) => {
-      const clean = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
-      const el = document.querySelector(sel);
-      if (!el) return null;
-      let headers = [];
-      let rows = [];
-      if (el.matches('table') || el.querySelector('table')) {
-        const tbl = el.matches('table') ? el : el.querySelector('table');
-        const trs = [...tbl.querySelectorAll('tr')];
-        const headTr = tbl.querySelector('thead tr') || trs[0];
-        headers = headTr ? [...headTr.querySelectorAll('th,td')].map((c) => clean(c.innerText)) : [];
-        const bodyTrs = [...tbl.querySelectorAll('tbody tr')];
-        rows = (bodyTrs.length ? bodyTrs : trs.slice(1)).map((tr) => [...tr.querySelectorAll('td,th')].map((c) => clean(c.innerText))).filter((r) => r.some(Boolean));
-      } else {
-        headers = [...el.querySelectorAll('[role="columnheader"]')].map((c) => clean(c.innerText));
-        for (const rEl of el.querySelectorAll('[role="row"]')) {
-          if (rEl.querySelector('[role="columnheader"]')) continue;
-          const cells = [...rEl.querySelectorAll('[role="gridcell"], [role="cell"]')].map((c) => clean(c.innerText));
-          if (cells.some(Boolean)) rows.push(cells);
+    const bumpPageSizeFn = `() => {
+      const sels = [...document.querySelectorAll('select')];
+      for (const s of sels) {
+        const opts = [...s.options].map((o) => ({ o, val: Number(String(o.value || o.textContent).replace(/\\D/g, '')) })).filter((x) => x.val >= 10 && x.val <= 200);
+        if (opts.length >= 2 && opts.some((x) => x.val === 20 || x.val === 50 || x.val === 100)) {
+          const best = opts.filter((x) => x.val <= 100).sort((a, b) => b.val - a.val)[0] || opts.sort((a, b) => b.val - a.val)[0];
+          const curVal = Number(String(s.value || '').replace(/\\D/g, ''));
+          if (best && best.val > curVal) {
+            best.o.selected = true;
+            s.value = best.o.value;
+            s.dispatchEvent(new Event('input', { bubbles: true }));
+            s.dispatchEvent(new Event('change', { bubbles: true }));
+            return best.val;
+          }
         }
       }
-      return { headers, rows, sig: rows.slice(0, 3).map((r) => r.join('|')).join(';;') };
+      return 0;
+    }`;
+    const extractFn = `async (sel) => {
+      const clean = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
+      const cellTxt = (c) => clean(c.innerText || c.textContent);
+      const el = document.querySelector(sel);
+      if (!el) return null;
+
+      const readSnapshot = (root) => {
+        if (root.matches('table') || root.querySelector('table')) {
+          const wrap = root.closest('.dx-datagrid, .ant-table, [class*="table-container"], [class*="grid"], .card-body') || root.parentElement;
+          const siblingTables = wrap ? [...wrap.querySelectorAll('table')].filter((t) => {
+            const bCnt = t.querySelectorAll('tbody tr').length;
+            return bCnt > 0 && Math.abs(bCnt - root.querySelectorAll('tbody tr').length) <= 1;
+          }) : [];
+          const tbls = siblingTables.length > 1 ? siblingTables : [root.matches('table') ? root : root.querySelector('table')];
+          let headers = [];
+          let rows = [];
+          tbls.forEach((tbl, tIdx) => {
+            const trs = [...tbl.querySelectorAll('tr')];
+            const headTr = tbl.querySelector('thead tr') || trs[0];
+            const ths = headTr ? [...headTr.querySelectorAll('th,td')].map(cellTxt) : [];
+            const bodyTrs = [...tbl.querySelectorAll('tbody tr')];
+            const rList = (bodyTrs.length ? bodyTrs : trs.slice(1)).map((tr) => [...tr.querySelectorAll('td,th')].map(cellTxt));
+            if (tIdx === 0) {
+              headers = ths;
+              rows = rList;
+            } else if (rList.length === rows.length) {
+              const dupPrefix = (ths[0] && headers[0] && ths[0] === headers[0]) ? 1 : 0;
+              headers = headers.concat(ths.slice(dupPrefix));
+              rows = rows.map((r, ri) => r.concat((rList[ri] || []).slice(dupPrefix)));
+            }
+          });
+          rows = rows.filter((r) => r.some(Boolean) && !/^məlumat\\s*(tapılmadı|yoxdur)$/i.test(r.join(' ')));
+          return { headers, rows };
+        }
+        const headers = [...root.querySelectorAll('[role="columnheader"]')].map(cellTxt);
+        const rows = [];
+        for (const rEl of root.querySelectorAll('[role="row"]')) {
+          if (rEl.querySelector('[role="columnheader"]')) continue;
+          const cells = [...rEl.querySelectorAll('[role="gridcell"], [role="cell"]')].map(cellTxt);
+          if (cells.some(Boolean)) rows.push(cells);
+        }
+        return { headers, rows };
+      };
+
+      // Sweep horizontally if the container virtualizes/scrolls columns offscreen
+      const scroller = [el, el.parentElement, el.closest('.table-responsive, .dx-scrollable-container, .ant-table-content, [style*="overflow"]')]
+        .find((x) => x && x.scrollWidth > x.clientWidth + 24);
+      let combined = readSnapshot(el);
+      if (scroller && scroller.scrollWidth > scroller.clientWidth + 24) {
+        const origLeft = scroller.scrollLeft;
+        const maxLeft = scroller.scrollWidth - scroller.clientWidth;
+        const mergedHeaders = [...combined.headers];
+        const mergedRows = combined.rows.map((r) => [...r]);
+        const steps = [Math.round(maxLeft * 0.35), Math.round(maxLeft * 0.7), maxLeft];
+        for (const sx of steps) {
+          scroller.scrollLeft = sx;
+          await new Promise((res) => setTimeout(res, 65));
+          const snap = readSnapshot(el);
+          if (snap.rows.length === mergedRows.length && snap.headers.length) {
+            const newIdx = [];
+            snap.headers.forEach((h, hi) => {
+              if (h && !mergedHeaders.includes(h)) {
+                mergedHeaders.push(h);
+                newIdx.push(hi);
+              }
+            });
+            if (newIdx.length) {
+              mergedRows.forEach((mr, ri) => {
+                for (const hi of newIdx) mr.push(snap.rows[ri]?.[hi] ?? '');
+              });
+            }
+          }
+        }
+        scroller.scrollLeft = origLeft;
+        combined = { headers: mergedHeaders, rows: mergedRows };
+      }
+
+      const bodyTxt = String(document.body?.innerText || '');
+      const syncMatch = bodyTxt.match(/son\\s*üzləşmə\\s*vaxtı[\\s:\\n]*(\\d{2}\\.\\d{2}\\.\\d{4}(?:\\s+\\d{2}:\\d{2}(?::\\d{2})?)?)/i);
+      const syncDate = syncMatch ? syncMatch[1].trim() : '';
+      return {
+        headers: combined.headers,
+        rows: combined.rows,
+        syncDate,
+        sig: combined.rows.slice(0, 3).map((r) => r.join('|')).join(';;'),
+      };
     }`;
     const findClickNextFn = `() => {
       const isDisabled = (b) => !b || b.disabled || b.getAttribute('aria-disabled') === 'true'
@@ -1380,30 +1475,38 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     let targetFrame = null;
     let firstRes = null;
     const prefIdx = Number(cmd.frameIndex);
+    const tryBumpAndExtract = async (frame) => {
+      if (cmd.maxPageSize !== false) {
+        const bumped = await frame.executeJavaScript(`(${bumpPageSizeFn})()`).catch(() => 0);
+        if (bumped > 0) await new Promise((r) => setTimeout(r, 800));
+      }
+      return await frame.executeJavaScript(`(${extractFn})(${JSON.stringify(selector)})`);
+    };
     if (!Number.isNaN(prefIdx) && frames[prefIdx]) {
       try {
-        const r = await frames[prefIdx].executeJavaScript(`(${extractFn})(${JSON.stringify(selector)})`);
-        if (r?.rows?.length) { targetFrame = frames[prefIdx]; firstRes = r; }
+        const r = await tryBumpAndExtract(frames[prefIdx]);
+        if (r?.rows?.length || (cmd.allowEmpty && r?.headers?.length)) { targetFrame = frames[prefIdx]; firstRes = r; }
       } catch (_) {}
     }
     if (!targetFrame) {
       for (const f of frames) {
         try {
-          const r = await f.executeJavaScript(`(${extractFn})(${JSON.stringify(selector)})`);
-          if (r?.rows?.length) { targetFrame = f; firstRes = r; break; }
+          const r = await tryBumpAndExtract(f);
+          if (r?.rows?.length || (cmd.allowEmpty && r?.headers?.length)) { targetFrame = f; firstRes = r; break; }
         } catch (_) {}
       }
     }
     if (!targetFrame || !firstRes) {
       await apiReq('POST', '/api/ext/error', { message: `Cədvəl tapılmadı və ya boşdur (${selector}).` }).catch(() => {});
-      return;
+      return { ok: false, error: `Cədvəl tapılmadı və ya boşdur (${selector}).` };
     }
 
     let headers = firstRes.headers || [];
     const allRows = [...firstRes.rows];
     let pagesRead = 1;
     let lastSig = firstRes.sig || '';
-    if (cmd.autoPaginate !== false) {
+    const syncDate = firstRes.syncDate || '';
+    if (cmd.autoPaginate !== false && allRows.length > 0) {
       for (let p = 1; p < maxPages; p++) {
         await setOverlayStatus(`Səhifə ${p + 1} yoxlanılır...`);
         const clicked = await targetFrame.executeJavaScript(`(${findClickNextFn})()`).catch(() => false);
@@ -1448,7 +1551,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     }
 
     await setOverlayStatus(`✓ ${allRows.length} sətir oxundu (${pagesRead} səhifə)`);
-    await apiReq('POST', '/api/ext/extract-result', {
+    const extRes = await apiReq('POST', '/api/ext/extract-result', {
       companyId: cmd.companyId,
       activeTaxpayer,
       portal: effectivePortal,
@@ -1459,8 +1562,16 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       pagesRead,
       headers,
       rows: allRows,
+      meta: { syncDate },
       saveToDb: Boolean(cmd.saveToDb),
-    });
+    }).catch((e) => ({ ok: false, error: e.message }));
+    return {
+      ok: Boolean(extRes?.ok !== false),
+      empty: allRows.length === 0,
+      rowCount: allRows.length,
+      pagesRead,
+      dbStats: extRes?.data?.dbStats || null,
+    };
   }
 
   async function runInspect() {
@@ -1792,11 +1903,76 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         }
       }
 
-      if (!isAuthHost && cfg.portalKey === 'isb' && host.includes('isb.az')) {
-        const loginLink = [...document.querySelectorAll('a[href*="/sso/"], a, button')]
-          .find((el) => vis(el) && (/\\/sso\\/init/i.test(el.getAttribute('href') || '') || /daxil ol|mygov|asan/.test(foldAz(el.innerText || ''))) && !/ç[ıi]x[ıi]ş/.test(foldAz(el.innerText || '')));
-        if (!loginLink) return { state: 'authenticated' };
-        if (cfg.allowFill) { loginLink.click(); return { state: 'navigating_auth' }; }
+      if (!isAuthHost && cfg.portalKey === 'isb' && (host.includes('isb.az') || /icbari\\s*sığorta\\s*bürosu|hesabınızı\\s*seçin|işçilərin\\s*siyahısı|xidmətinizə\\s*uyğun\\s*platforma/.test(txt))) {
+        const voen = String(cfg.targetVoen || '').replace(/\\D/g, '').trim();
+
+        // Step A: Platform selector ("Xidmətinizə uyğun platformanı seçin" -> Hüquqi şəxslər (İBƏİS) / Korporativ xidmətlərə daxil ol)
+        if (/xidmətinizə\\s*uyğun\\s*platformanı\\s*seçin/.test(txt) || /platform-select/.test(location.pathname)) {
+          if (Date.now() - (window.__pmIsbPlatformAt || 0) < 5500) {
+            return { state: 'selecting_company', voen };
+          }
+          const corpBtns = [...document.querySelectorAll('a, button')].filter((el) => vis(el) && /korporativ\\s*xidmətlərə\\s*daxil\\s*ol/.test(foldAz(el.innerText || '')));
+          const cardMatches = corpBtns.filter((b) => {
+            const card = b.closest('.card, [class*="card"], [class*="platform"], div');
+            return card && /hüquqi\\s*şəxs|ibəis/.test(foldAz(card.innerText || ''));
+          });
+          const pickBtn = cardMatches[cardMatches.length - 1] || corpBtns[corpBtns.length - 1] || null;
+          if (pickBtn) {
+            window.__pmIsbPlatformAt = Date.now();
+            pickBtn.click();
+            return { state: 'selecting_company', voen };
+          }
+        }
+
+        // Step B: Account modal ("Hesabınızı seçin" -> select matching VÖEN from dropdown)
+        const accSelect = [...document.querySelectorAll('select')].find((s) => vis(s) && ([...s.options].some((o) => /\\b\\d{10}\\b/.test(o.textContent || '')) || /hesab/.test(foldAz(s.innerText || ''))));
+        if (/hesabınızı\\s*seçin|hesabların\\s*siyahısı/.test(txt) && accSelect) {
+          const opts = [...accSelect.options];
+          const voenOpt = voen ? opts.find((o) => String(o.textContent || '').includes(voen)) : null;
+          if (voenOpt) {
+            if (window.__pmIsbPickedVoen === voen && Date.now() - (window.__pmIsbPickedAt || 0) < 5500) {
+              return { state: 'selecting_company', voen };
+            }
+            window.__pmIsbPickedVoen = voen;
+            window.__pmIsbPickedAt = Date.now();
+            voenOpt.selected = true;
+            const selSet = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
+            if (selSet) selSet.call(accSelect, voenOpt.value);
+            else accSelect.value = voenOpt.value;
+            accSelect.dispatchEvent(new Event('input', { bubbles: true }));
+            accSelect.dispatchEvent(new Event('change', { bubbles: true }));
+            accSelect.dispatchEvent(new Event('blur', { bubbles: true }));
+            const goBtn = [...document.querySelectorAll('button, a')].find((b) => vis(b) && accSelect.closest('.modal, [role="dialog"], form, div')?.contains(b) && /^(seç|davam|təsdiq|daxil\\s*ol)$/.test(foldAz(b.innerText || '')));
+            if (goBtn) setTimeout(() => { try { goBtn.click(); } catch (_) {} }, 120);
+            return { state: 'selecting_company', voen };
+          }
+          if (opts.length > 1) return { state: 'need_company_pick' };
+          return { state: 'selecting_company', voen };
+        }
+
+        // Step C: Public landing page -> detect SSO link BEFORE checking workspace words (since navbar links mention icbari sigorta)
+        const anySsoEl = document.querySelector('a[href*="/sso/init"]');
+        const visSsoEl = [...document.querySelectorAll('a[href*="/sso/"], a, button')]
+          .find((el) => vis(el) && (/\\/sso\\/init/i.test(el.getAttribute('href') || '') || /^(daxil\\s*ol|giriş)$/.test(foldAz(el.innerText || ''))) && !/ç[ıi]x[ıi]ş|xidmətlərə/.test(foldAz(el.innerText || '')));
+        const loginTarget = visSsoEl || anySsoEl;
+        if (loginTarget && !/hesabım|işçilərin\\s*siyahısı\\s*\\/\\s*üzləşmə/.test(txt)) {
+          if (Date.now() - (window.__pmIsbSsoAt || 0) < 4000) {
+            return { state: 'navigating_auth' };
+          }
+          if (cfg.allowFill) {
+            window.__pmIsbSsoAt = Date.now();
+            if (visSsoEl) visSsoEl.click();
+            else if (anySsoEl?.href) location.href = anySsoEl.href;
+            return { state: 'navigating_auth' };
+          }
+          return { state: 'navigating_auth' };
+        }
+
+        // Step D: Inside İBƏİS workspace
+        if (/hesabım|işçilərin\\s*siyahısı|sığorta\\s*müqavilələrinin|məşğulluq|ç[ıi]x[ıi]ş/.test(txt)) {
+          return { state: 'authenticated' };
+        }
+        return { state: 'pending' };
       }
 
       if (!isAuthHost && cfg.portalKey === 'gomruk' && host.includes('customs.gov.az')) {
@@ -2662,24 +2838,164 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         if (authRes.ok) {
           await dismissPortalModals(win, myGen);
           let ran = 0;
+          let isbNew = 0;
+          let isbUpd = 0;
+          let isbTotalRows = 0;
+          let isbNotes = [];
+
+          // Built-in: İşçilərin siyahısı/Üzləşmə (unless custom flow overrides isb_isciler)
+          const hasCustomIscilerFlow = isbFlows.some((f) => f.doc_type === 'isb_isciler' && (() => { try { return Boolean(JSON.parse(f.steps_json || '{}').selector); } catch (_) { return false; } })());
+          if (!hasCustomIscilerFlow) {
+            await syncReport({ portal: 'isb', steps: { isb: 'İşçilər/Üzləşmə açılır...' }, logLine: 'İSB: «İşçilərin siyahısı / Üzləşmə» bölməsi açılır...' });
+            const tryOpenIsciler = async () => win.webContents.executeJavaScript(`(() => {
+              const foldAz = (s) => String(s || '').replace(/İ/g, 'i').toLowerCase().replace(/\\u0307/g, '').replace(/\\s+/g, ' ').trim();
+              const vis = (el) => { if (!el) return false; const st = getComputedStyle(el); const r = el.getBoundingClientRect(); return st.visibility !== 'hidden' && st.display !== 'none' && r.width > 0 && r.height > 0; };
+              const bodyTxt = foldAz(document.body?.innerText || '');
+              if (/işçilərin\\s*siyahısı\\s*\\/\\s*üzləşmə/.test(bodyTxt) && document.querySelector('table')) {
+                const thTxt = foldAz([...document.querySelectorAll('table th')].map((x) => x.innerText || x.textContent || '').join(' '));
+                if (/f[iİı]n|tam\\s*ad|sığorta\\s*əmsal|doğum/.test(thTxt)) return { status: 'already_open' };
+              }
+              const cands = [...document.querySelectorAll('a, button, li, [role="button"], span, div')]
+                .filter((el) => {
+                  if (!vis(el) || el.closest('#__pmFloatingBar')) return false;
+                  const f = foldAz(el.innerText || '');
+                  if (!f || f.length > 90) return false;
+                  if (/əlavə\\s*siyahı/.test(f)) return false;
+                  return /işçilərin\\s*siyahısı\\s*\\/\\s*üzləşmə/.test(f);
+                })
+                .sort((a, b) => a.children.length - b.children.length || (a.innerText || '').length - (b.innerText || '').length);
+              if (cands.length) {
+                const tgt = cands[0].closest('a, button, li, [role="button"]') || cands[0];
+                tgt.scrollIntoView({ block: 'center' });
+                tgt.click();
+                return { status: 'clicked', text: (tgt.innerText || '').trim().slice(0, 80) };
+              }
+              // Open MENYU if not currently visible on dashboard
+              const menuBtn = [...document.querySelectorAll('a, button, [role="button"], div, span')]
+                .filter((el) => vis(el) && !el.closest('#__pmFloatingBar'))
+                .find((el) => /^menyu$/.test(foldAz(el.innerText || '')));
+              if (menuBtn && !window.__pmIsbMenuClicked) {
+                window.__pmIsbMenuClicked = true;
+                menuBtn.click();
+                return { status: 'opened_menu' };
+              }
+              return { status: 'not_found' };
+            })()`).catch(() => ({ status: 'err' }));
+
+            let navRes = await tryOpenIsciler();
+            if (navRes?.status === 'opened_menu') {
+              await sleepInterruptible(650, myGen);
+              navRes = await tryOpenIsciler();
+            }
+            if (navRes?.status === 'clicked' || navRes?.status === 'already_open') {
+              if (navRes.status === 'clicked') {
+                await waitInFlightLoad(win, 8000);
+                await sleepInterruptible(900, myGen);
+              }
+              // Wait up to 9s for table or empty-table message
+              const tWait = Date.now();
+              let tableReady = null;
+              while (Date.now() - tWait < 9000 && !stopped && myGen === localSyncGen) {
+                tableReady = await (async () => {
+                  const frames = win.webContents.mainFrame.framesInSubtree;
+                  for (let fi = 0; fi < frames.length; fi++) {
+                    const chk = await frames[fi].executeJavaScript(`(() => {
+                      const foldAz = (s) => String(s || '').replace(/İ/g, 'i').toLowerCase().replace(/\\u0307/g, '');
+                      const tbls = [...document.querySelectorAll('table')];
+                      for (let ti = 0; ti < tbls.length; ti++) {
+                        const tbl = tbls[ti];
+                        const hTxt = foldAz([...tbl.querySelectorAll('th')].map((x) => x.innerText || x.textContent || '').join(' '));
+                        if (/f[iİı]n|tam\\s*ad|sığorta\\s*əmsal|əmək\\s*haqq|vəzifə/.test(hTxt)) {
+                          const rCnt = tbl.querySelectorAll('tbody tr').length;
+                          const sel = tbl.id ? '#' + CSS.escape(tbl.id) : 'table';
+                          return { ready: true, selector: sel, thCount: tbl.querySelectorAll('th').length, rowCount: rCnt };
+                        }
+                      }
+                      const bTxt = foldAz(document.body?.innerText || '');
+                      if (/məlumat\\s*(tapılmadı|yoxdur)/.test(bTxt)) return { ready: true, emptyText: true };
+                      return null;
+                    })()`).catch(() => null);
+                    if (chk?.ready) return { ...chk, frameIndex: fi };
+                  }
+                  return null;
+                })();
+                if (tableReady?.ready) break;
+                if (!(await sleepInterruptible(450, myGen))) break;
+              }
+              await dismissPortalModals(win, myGen);
+
+              if (tableReady?.selector) {
+                await syncReport({ portal: 'isb', steps: { isb: 'İşçilər oxunur...' }, logLine: 'İSB: «İşçilərin siyahısı / Üzləşmə» cədvəli oxunur...' });
+                const exRes = await runExtract({
+                  companyId: comp.id,
+                  portal: 'isb',
+                  docType: 'isb_isciler',
+                  frameIndex: Number(tableReady.frameIndex || 0),
+                  selector: tableReady.selector,
+                  maxPages: 50,
+                  autoPaginate: true,
+                  allowEmpty: true,
+                  saveToDb: true,
+                }).catch((e) => ({ ok: false, error: e.message }));
+                if (exRes?.ok) {
+                  ran++;
+                  isbNew += Number(exRes.dbStats?.new_count || 0);
+                  isbUpd += Number(exRes.dbStats?.updated_count || 0);
+                  isbTotalRows += Number(exRes.rowCount || 0);
+                  const txtNote = exRes.rowCount > 0
+                    ? `Üzləşmə: ${exRes.rowCount} işçi (+${exRes.dbStats?.new_count || 0} yeni, ${exRes.dbStats?.updated_count || 0} yenilənən)`
+                    : 'Üzləşmə: 0 işçi';
+                  isbNotes.push(txtNote);
+                  await syncReport({ logLine: `İSB: ${txtNote}` });
+                } else {
+                  isbNotes.push(`Üzləşmə xətası: ${exRes?.error || 'oxunmadı'}`);
+                }
+              } else if (tableReady?.emptyText) {
+                ran++;
+                isbNotes.push('Üzləşmə: 0 işçi');
+              } else {
+                isbNotes.push('Üzləşmə cədvəli tapılmadı');
+              }
+            } else {
+              isbNotes.push('«İşçilərin siyahısı/Üzləşmə» linki tapılmadı');
+            }
+          }
+
           for (const fl of isbFlows) {
             let st = {};
             try { st = JSON.parse(fl.steps_json || '{}'); } catch (_) {}
             if (st.selector) {
               if (st.url) { await loadAndWait(win, st.url, 14000); await sleepInterruptible(1400); }
-              await runExtract({ companyId: comp.id, portal: 'isb', docType: fl.doc_type, frameIndex: Number(st.frameIndex || 0), selector: st.selector, saveToDb: true }).catch(() => {});
-              ran++;
+              const rEx = await runExtract({
+                companyId: comp.id,
+                portal: 'isb',
+                docType: fl.doc_type,
+                frameIndex: Number(st.frameIndex || 0),
+                selector: st.selector,
+                maxPages: 50,
+                autoPaginate: true,
+                saveToDb: true,
+              }).catch(() => null);
+              if (rEx?.ok) {
+                ran++;
+                isbNew += Number(rEx.dbStats?.new_count || 0);
+                isbUpd += Number(rEx.dbStats?.updated_count || 0);
+                isbTotalRows += Number(rEx.rowCount || 0);
+                isbNotes.push(`${fl.title || fl.doc_type}: ${rEx.rowCount || 0} sətir`);
+              }
             }
           }
-          const iMsg = ran ? `${ran} cədvəl yeniləndi` : 'yol yoxdur';
+          const iMsg = ran
+            ? (isbTotalRows > 0 ? `+${isbNew} yeni, ${isbUpd} yenilənən (${isbTotalRows} işçi/sətir)` : 'aktual (0 işçi)')
+            : (isbNotes[0] || 'məlumat tapılmadı');
           if (ran > 0) {
             compOkPortals++; totalOkPortals++;
-            await syncReport({ steps: { isb: `✓ ${iMsg}` }, logLine: `İSB: ${iMsg}` });
+            await syncReport({ steps: { isb: `✓ ${iMsg}` }, logLine: `İSB tamamlandı: ${isbNotes.join(' · ')}` });
             compNotes.push(`İSB: ${iMsg}`);
           } else {
             compFailPortals++; totalFailPortals++;
-            lastFailMessage = 'İSB üçün aktiv yol seçilməyib';
-            await syncReport({ steps: { isb: `⚠ ${iMsg}` }, logLine: `İSB: ${iMsg}` });
+            lastFailMessage = `İSB: ${iMsg}`;
+            await syncReport({ steps: { isb: `⚠ ${iMsg}` }, logLine: `İSB xətası: ${iMsg}` });
             compNotes.push(`İSB: ⚠ ${iMsg}`);
           }
         } else {

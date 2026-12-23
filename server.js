@@ -192,7 +192,7 @@ function resolveOrCreateCompany(rawCompanyId, activeTaxpayer) {
   return { company, companyId, voen };
 }
 
-function normalizeExtractedRows(headers, rows) {
+function normalizeExtractedRows(headers, rows, extraMeta = {}) {
   return (rows || []).map((cells) => {
     const obj = {};
     (headers || []).forEach((h, i) => { obj[h || `Sütun_${i + 1}`] = cells[i] ?? ''; });
@@ -208,16 +208,24 @@ function normalizeExtractedRows(headers, rows) {
     const cp = (empName && employer && empName !== employer)
       ? `${empName} · ${employer}`
       : (findVal(/ad|satıcı|alıcı|kontragent|işçi|şirkət/i) || employer);
+    const finVal = findVal(/^f[iİı]n$/i) || findVal(/\bf[iİı]n\b/i);
+    const docNo = findVal(/^(?!.*xitam).*(sənədin nömr|sənəd nömr|qaimə.*nömr|ə\/m|a\/m|müq\.?\s*n[oö]|müqavilə.*nömr|seriya.*nömr|serial|doc.?no|nömrəsi)/i)
+      || findVal(/^(?!.*xitam)(?=.*(nömr|nomr|seriya)).*$/i)
+      || findVal(/^(?!.*xitam).*(müqavilə|sənəd)/i)
+      || finVal
+      || String(cells[1] || cells[0] || '').trim();
+    const rawExtId = findVal(/^(id|kod|guid)$/i);
+    const extId = rawExtId || (finVal && docNo && docNo !== finVal ? `${docNo}::${finVal}` : '');
+    const docDate = findVal(/^(?!.*(doğum|birth)).*(üzləşmə.*tarix|daxilolma tarix|bağlanma tarix|imza.*tarix|başlama.*tarix|tarix|date)/i)
+      || String(extraMeta.syncDate || '').trim()
+      || findVal(/tarix|date/i);
     return {
-      external_id: findVal(/^(id|kod|guid)$/i),
-      doc_no: findVal(/sənədin nömr|sənəd nömr|qaimə.*nömr|müqavilə.*nömr|seriya.*nömr|serial|doc.?no|nömrəsi/i)
-        || findVal(/^(?=.*(nömr|nomr|seriya)).*$/i)
-        || findVal(/müqavilə|sənəd/i)
-        || String(cells[1] || cells[0] || '').trim(),
-      doc_date: findVal(/daxilolma tarix|bağlanma tarix|tarix|date/i),
+      external_id: extId,
+      doc_no: docNo,
+      doc_date: docDate,
       counterparty: cp,
       status: findVal(/status|vəziyyət/i),
-      raw: obj,
+      raw: extraMeta.syncDate && !obj['Son üzləşmə vaxtı'] ? { ...obj, 'Son üzləşmə vaxtı': extraMeta.syncDate } : obj,
     };
   });
 }
@@ -700,7 +708,7 @@ const server = http.createServer(async (req, res) => {
         const preDaily = db.ensureDailyBackup(companyId);
         if (preDaily) rpa.log(`Gündəlik avtomatik backup (yükləmədən əvvəl): ${preDaily.fileName}`);
         const syncId = db.createSyncRun(companyId, b.portal || 'vergi', 'Portal cədvəlindən yazılır');
-        const normalized = normalizeExtractedRows(b.headers, b.rows);
+        const normalized = normalizeExtractedRows(b.headers, b.rows, { syncDate: b.meta?.syncDate || '' });
         dbStats = db.upsertDocuments(companyId, b.portal || 'vergi', b.docType || 'custom_table', normalized, syncId);
         const backup = db.createBackup(null, companyId);
         db.updateSyncRun(syncId, {
@@ -736,6 +744,14 @@ const server = http.createServer(async (req, res) => {
         .reduce((sum, r) => sum + Number(r.cnt || 0), 0);
 
       const tables = Array.isArray(b.tables) ? b.tables : [];
+      const suggestTableDocType = (t) => {
+        const hdrTxt = (t.headers || []).join(' ').replace(/İ/g, 'i').replace(/I/g, 'ı').toLowerCase();
+        if (portal === 'isb' && (/tam\s*ad|doğum\s*tarix|sığorta\s*əmsal|ə\/m|kateqoriya/.test(hdrTxt) || (/f[iİı]n/.test(hdrTxt) && /vəzifə|əmək\s*haqq|status/.test(hdrTxt)))) {
+          return 'isb_isciler';
+        }
+        if (portal === 'isb' && /hesab[\s-]*faktura|faktura/.test(hdrTxt)) return 'isb_faktura';
+        return '';
+      };
       extState.lastInspect = {
         url: b.url || '',
         title: b.title || '',
@@ -755,7 +771,13 @@ const server = http.createServer(async (req, res) => {
         taxpayerAutoDetected: Boolean(hasTaxpayer),
         dbTotal: portalCount,
         tablesCount: tables.length,
-        tables: tables.map((t) => ({ selector: t.selector, frameIndex: t.frameIndex, rowCount: t.rowCount, headers: t.headers })),
+        tables: tables.map((t) => ({
+          selector: t.selector,
+          frameIndex: t.frameIndex,
+          rowCount: t.rowCount,
+          headers: t.headers,
+          suggestedDocType: suggestTableDocType(t),
+        })),
         analyzedAt: new Date().toISOString(),
       };
       extState.lastError = null;

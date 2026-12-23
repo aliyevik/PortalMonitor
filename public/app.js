@@ -22,7 +22,7 @@ const PORTAL_ANALYZE_LABELS = {
 const DEFAULT_DOCTYPE_BY_PORTAL = {
   vergi: 'vergi_evezlesen',
   emas: 'emas_auto',
-  isb: 'isb_muqavile',
+  isb: 'isb_isciler',
   gomruk: 'gomruk_beyanname',
 };
 
@@ -37,6 +37,7 @@ const DOC_LABELS = {
   emas_muqavile: 'Qüvvədə olan əmək müqavilələri',
   emas_deyisiklik: 'Əmək müqaviləsinə dəyişiklik',
   emas_xitam: 'Etibarlı xitam əmrləri',
+  isb_isciler: 'İşçilərin siyahısı / Üzləşmə',
   isb_muqavile: 'Sığorta müqavilələri',
   isb_faktura: 'Hesab-fakturalar',
   gomruk_beyanname: 'Gömrük bəyannamələri (YGB)',
@@ -938,17 +939,22 @@ async function renderAnalysisSummary(s) {
   }
 
   if (s.mode === 'portal_dom') {
-    const portalLabel = s.detectedPortal === 'emas' ? 'ƏMAS' : (s.detectedPortal === 'isb' ? 'İSB' : 'Vergi');
+    const portalLabel = s.detectedPortal === 'emas' ? 'ƏMAS' : (s.detectedPortal === 'isb' ? 'İSB' : (s.detectedPortal === 'gomruk' ? 'Gömrük' : 'Vergi'));
+    const bestSuggest = (s.tables || []).map((t) => t.suggestedDocType).find(Boolean);
+    if (bestSuggest && $('#selDocType')) $('#selDocType').value = bestSuggest;
     const tblsHtml = (s.tables || []).length
-      ? (s.tables || []).map((t, i) => `
+      ? (s.tables || []).map((t, i) => {
+        const dtTag = t.suggestedDocType && DOC_LABELS[t.suggestedDocType] ? ` · <span class="pill" style="font-size:11px;">${esc(DOC_LABELS[t.suggestedDocType])}</span>` : '';
+        return `
           <div class="row" style="justify-content:space-between; align-items:center; padding:8px 10px; background:white; border:1px solid var(--border); border-radius:6px; margin-top:6px;">
             <div>
-              <strong>Cədvəl #${i + 1}</strong> (${t.rowCount} sətir)
-              <div style="font-size:11.5px;color:var(--muted);">${esc((t.headers || []).slice(0, 6).join(' · '))}</div>
+              <strong>Cədvəl #${i + 1}</strong> (${t.rowCount} sətir)${dtTag}
+              <div style="font-size:11.5px;color:var(--muted);">${esc((t.headers || []).slice(0, 8).join(' · '))}</div>
             </div>
-            <button class="btn ok sm" type="button" data-quick-extract="${t.frameIndex || 0}|${esc(t.selector)}|${esc(s.detectedPortal)}">✓ Bazaya Yaz</button>
+            <button class="btn ok sm" type="button" data-quick-extract="${t.frameIndex || 0}|${esc(t.selector)}|${esc(s.detectedPortal)}|${esc(t.suggestedDocType || '')}">✓ Bazaya Yaz</button>
           </div>
-        `).join('')
+        `;
+      }).join('')
       : '<div style="margin-top:8px; color:var(--muted);">Bu səhifədə cədvəl tapılmadı — siyahı səhifəsini açıb yenidən «1. Tanıt / Analiz et» basın.</div>';
 
     box.className = 'analyze-box';
@@ -1304,7 +1310,7 @@ async function loadDashboard() {
   if ($('#hubKpiEmas')) $('#hubKpiEmas').textContent = String(totalEmas);
   if ($('#hubKpiEmasSub')) $('#hubKpiEmasSub').textContent = `${map['emas:emas_muqavile'] || 0} müqavilə · ${map['emas:emas_deyisiklik'] || 0} dəyişiklik`;
   if ($('#hubKpiIsb')) $('#hubKpiIsb').textContent = String(totalIsb);
-  if ($('#hubKpiIsbSub')) $('#hubKpiIsbSub').textContent = `${map['isb:isb_muqavile'] || 0} müqavilə · ${map['isb:isb_faktura'] || 0} faktura`;
+  if ($('#hubKpiIsbSub')) $('#hubKpiIsbSub').textContent = `${map['isb:isb_isciler'] || 0} işçi · ${map['isb:isb_muqavile'] || 0} müqavilə · ${map['isb:isb_faktura'] || 0} faktura`;
   if ($('#hubKpiGomruk')) $('#hubKpiGomruk').textContent = String(totalGomruk);
   if ($('#hubKpiGomrukSub')) $('#hubKpiGomrukSub').textContent = `${map['gomruk:gomruk_beyanname'] || 0} YGB · ${map['gomruk:gomruk_idxal'] || 0} idxal · ${map['gomruk:gomruk_ixrac'] || 0} ixrac`;
 
@@ -1317,6 +1323,7 @@ async function loadDashboard() {
   if ($('#badgeEmasMuqavile')) $('#badgeEmasMuqavile').textContent = String(map['emas:emas_muqavile'] || 0);
   if ($('#badgeEmasDeyisiklik')) $('#badgeEmasDeyisiklik').textContent = String(map['emas:emas_deyisiklik'] || 0);
   if ($('#badgeEmasXitam')) $('#badgeEmasXitam').textContent = String(map['emas:emas_xitam'] || 0);
+  if ($('#badgeIsbIsciler')) $('#badgeIsbIsciler').textContent = String(map['isb:isb_isciler'] || 0);
   if ($('#badgeIsbMuqavile')) $('#badgeIsbMuqavile').textContent = String(map['isb:isb_muqavile'] || 0);
   if ($('#badgeIsbFaktura')) $('#badgeIsbFaktura').textContent = String(map['isb:isb_faktura'] || 0);
   if ($('#badgeIsb')) $('#badgeIsb').textContent = String(totalIsb);
@@ -2021,6 +2028,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     ],
     isb: [
       ['isb', '', 'Hamısı'],
+      ['isb', 'isb_isciler', 'İşçilərin siyahısı / Üzləşmə'],
       ['isb', 'isb_muqavile', 'Müqavilələr'],
       ['isb', 'isb_faktura', 'Fakturalar'],
     ],
@@ -2746,8 +2754,9 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     const quickExtractBtn = e.target.closest('[data-quick-extract]');
     if (quickExtractBtn) {
-      const [fi, sel, portalHint] = quickExtractBtn.dataset.quickExtract.split('|');
-      let docType = $('#selDocType')?.value || 'vergi_evezlesen';
+      const [fi, sel, portalHint, suggestDt] = quickExtractBtn.dataset.quickExtract.split('|');
+      let docType = suggestDt || $('#selDocType')?.value || 'vergi_evezlesen';
+      if (suggestDt && $('#selDocType')) $('#selDocType').value = suggestDt;
       if (portalHint && portalFromDocType(docType, portalHint) !== portalHint) {
         docType = DEFAULT_DOCTYPE_BY_PORTAL[portalHint] || docType;
         if ($('#selDocType')) $('#selDocType').value = docType;
@@ -2763,7 +2772,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             docType,
             frameIndex: Number(fi || 0),
             selector: sel,
-            maxPages: 25,
+            maxPages: 50,
             autoPaginate: true,
             saveToDb: true,
           }),
