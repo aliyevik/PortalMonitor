@@ -1141,7 +1141,9 @@ html, body {
 .btn.lg { padding: 9px 18px; font-size: 13.5px; border-radius: 10px; }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
-.cell-cp { max-width: 260px; word-break: break-word; }
+.cell-docno { max-width: 195px; white-space: normal; word-break: break-word; overflow-wrap: anywhere; }
+.cell-cp { max-width: 240px; white-space: normal; word-break: break-word; overflow-wrap: anywhere; }
+#docsWrap td { max-width: 270px; overflow-wrap: anywhere; vertical-align: middle; }
 
 .notice {
   padding: 9px 14px;

@@ -188,13 +188,12 @@ function normalizeSyncPortals(raw) {
     const p = typeof raw === 'string' ? JSON.parse(raw || '{}') : (raw || {});
     return {
       vergi: p.vergi !== false,
-      vergiEdv: p.vergiEdv !== false,
       emas: p.emas !== false,
       isb: Boolean(p.isb),
       gomruk: Boolean(p.gomruk),
     };
   } catch (_) {
-    return { vergi: true, vergiEdv: true, emas: true, isb: false, gomruk: false };
+    return { vergi: true, emas: true, isb: false, gomruk: false };
   }
 }
 

@@ -1443,7 +1443,6 @@ async function loadCompanies() {
             <label style="font-size:11px;">Avto-Yeniləmə Portalları</label>
             <div class="row" style="gap:10px;padding:3px 0;font-size:12px;">
               <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" data-sync-portal="${c.id}:vergi" ${sp.vergi ? 'checked' : ''} /> Vergi</label>
-              <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;" title="Bəyannamələr → Əlavə dəyər vergisi → Əlavə 1 Excel"><input type="checkbox" data-sync-portal="${c.id}:vergiEdv" ${sp.vergiEdv !== false ? 'checked' : ''} /> ƏDV Əvəzləşmə</label>
               <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" data-sync-portal="${c.id}:emas" ${sp.emas ? 'checked' : ''} /> ƏMAS</label>
               <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" data-sync-portal="${c.id}:isb" ${sp.isb ? 'checked' : ''} /> İSB</label>
               <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" data-sync-portal="${c.id}:gomruk" ${sp.gomruk ? 'checked' : ''} /> Gömrük</label>
@@ -1779,10 +1778,13 @@ function updateDocsTbodyAndTotals() {
     } else if (d.portal === 'emas' && rowInsState === 'insured') {
       statusHtml = `${esc(fmtStatus(d.status))} <span class="badge ok" style="margin-left:4px;font-size:10.5px;padding:1px 6px;">İSB: Sığortalı</span>`;
     }
+    const docNoRaw = String(d.doc_no || '');
+    const docNoMatch = docNoRaw.length > 60 ? docNoRaw.match(/seriya\s*(?:və\s*nömrə)?\s*[:№-]?\s*([A-Z0-9\-\/]{5,30})/i) : null;
+    const docNoShown = docNoMatch ? docNoMatch[1].trim() : (docNoRaw.length > 72 ? `${docNoRaw.slice(0, 68)}...` : docNoRaw);
     return `<tr${isUninsured ? ' class="row-uninsured"' : ''}>
       <td>${esc(d.portal.toUpperCase())}</td>
       <td>${esc(DOC_LABELS[d.doc_type] || d.doc_type)}</td>
-      <td style="white-space:nowrap;">${esc(d.doc_no)}</td>
+      <td class="cell-docno" title="${esc(docNoRaw)}">${esc(docNoShown)}</td>
       <td style="white-space:nowrap;">${esc(fmtAzDate(d.doc_date))}</td>
       <td class="cell-cp">${esc(d.counterparty)}</td>
       <td>${infoCol}</td>
@@ -2888,7 +2890,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     const uid = $(`[data-asan-uid="${cid}"]`)?.value ?? '';
     const portals = {
       vergi: $(`[data-sync-portal="${cid}:vergi"]`)?.checked !== false,
-      vergiEdv: $(`[data-sync-portal="${cid}:vergiEdv"]`)?.checked !== false,
       emas: $(`[data-sync-portal="${cid}:emas"]`)?.checked !== false,
       isb: Boolean($(`[data-sync-portal="${cid}:isb"]`)?.checked),
       gomruk: Boolean($(`[data-sync-portal="${cid}:gomruk"]`)?.checked),

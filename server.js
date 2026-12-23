@@ -223,11 +223,23 @@ function normalizeExtractedRows(headers, rows, extraMeta = {}) {
       cp = findVal(/ad|satıcı|alıcı|kontragent|işçi|şirkət/i) || sellerVoen || employer;
     }
     const finVal = findVal(/^f[iİı]n$/i) || findVal(/\bf[iİı]n\b/i);
-    const docNo = findVal(/^(?!.*xitam).*(qaimə.*seriy|qaimə.*nömr|elektron\s*qaimə|e-?qaimə|seriya.*nömr|sənədin nömr|sənəd nömr|ə\/m|a\/m|müq\.?\s*n[oö]|müqavilə.*nömr|serial|doc.?no|nömrəsi)/i)
-      || findVal(/^(?!.*xitam)(?=.*(nömr|nomr|seriya)).*$/i)
-      || findVal(/^(?!.*xitam).*(müqavilə|sənəd)/i)
-      || finVal
-      || String(cells[1] || cells[0] || '').trim();
+    const seriyaPart = findVal(/^qaimənin\s*seriyas[iı]$|^seriya$/i);
+    const numPart = findVal(/^qaimənin\s*nömrəs[iı]$|^nömrəs[iı]$/i);
+    let docNo = '';
+    if (seriyaPart && numPart) {
+      docNo = numPart.startsWith(seriyaPart) ? numPart : `${seriyaPart}${numPart}`;
+    } else {
+      docNo = findVal(/^(?!.*xitam).*(qaimə.*seriy|qaimə.*nömr|elektron\s*qaimə|e-?qaimə|seriya.*nömr|sənədin nömr|sənəd nömr|ə\/m|a\/m|müq\.?\s*n[oö]|müqavilə.*nömr|serial|doc.?no|nömrəsi)/i)
+        || findVal(/^(?!.*xitam)(?=.*(nömr|nomr|seriya)).*$/i)
+        || findVal(/^(?!.*xitam).*(müqavilə|sənəd)/i)
+        || finVal
+        || String(cells[1] || cells[0] || '').trim();
+    }
+    if (docNo.length > 60) {
+      const mSerial = docNo.match(/seriya\s*(?:və\s*nömrə)?\s*[:№-]?\s*([A-Z0-9\-\/]{5,30})/i);
+      docNo = mSerial ? mSerial[1].trim() : docNo.slice(0, 48).trim();
+    }
+    if (!cp && sellerVoen) cp = sellerVoen;
     const rawExtId = findVal(/^(id|kod|guid)$/i);
     let extId = rawExtId || (finVal && docNo && docNo !== finVal ? `${docNo}::${finVal}` : '');
     if (docType === 'vergi_evezlesen' || edvPeriod) {

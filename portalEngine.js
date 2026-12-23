@@ -1985,14 +1985,19 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         `Vergi ƏDV: Bəyannamələr → Əlavə dəyər vergisi açılır (${periodOpt.azTextLabel})...`
       );
 
-      // Step 0: Detect if we are already on Əlavə 1 OR on ƏDV Declarations list
+      // Step 0: Detect if we are already on Əlavə 1 OR on ƏDV Declarations list (NEVER mistake /eportal/invoice for Əlavə 1!)
       const detectEdvState = async () => {
         const frames = getAllLiveFrames(win);
         for (const item of frames) {
           const st = await item.frame.executeJavaScript(`(() => {
             const foldAz = (s) => String(s || '').replace(/İ/g, 'i').toLowerCase().replace(/\\u0307/g, '').replace(/\\s+/g, ' ').trim();
             const vis = (el) => { if (!el) return false; const s = getComputedStyle(el); const r = el.getBoundingClientRect(); return s.visibility !== 'hidden' && s.display !== 'none' && r.width > 0 && r.height > 0; };
+            const curPath = (location.pathname || '').toLowerCase();
+            if (/\\/eportal\\/invoice\\b/.test(curPath)) {
+              return { onElave1View: false, hasElave1Tab: false, hasSentDeclCue: false };
+            }
             const bodyTxt = foldAz(document.body?.innerText || '');
+            const urlIsElave1 = /appendix-1|elave-?1|əlavə-?1/i.test(location.href || '');
             const visExcelBtn = [...document.querySelectorAll('button, a, [role="button"], input[type="button"], input[type="submit"]')].find((b) => {
               if (!vis(b) || b.closest('#__pmFloatingBar')) return false;
               const m = foldAz((b.innerText || b.value || '') + ' ' + (b.title || '') + ' ' + (b.getAttribute('aria-label') || '') + ' ' + (b.className || '') + ' ' + (b.getAttribute('href') || ''));
@@ -2002,19 +2007,21 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             const hasElave1Table = [...document.querySelectorAll('table, [role="grid"], .ant-table')].some((tbl) => {
               if (!vis(tbl)) return false;
               const hTxt = foldAz([...tbl.querySelectorAll('th, [role="columnheader"]')].map((x) => x.innerText || x.textContent || '').join(' '));
-              return /qaimə|seriya|mal\\s*göndər|əvəzləş/.test(hTxt) && !/bəyannamə|kameral|dəqiqləş/.test(hTxt);
+              return (/sətir\\s*kod|qaimənin\\s*seriyas|ödənilmiş\\s*ədv|mal\\s*göndər|əvəzləş/.test(hTxt) || urlIsElave1)
+                && !/bəyannamə|kameral|dəqiqləş|imzalanma\\s*tarixi|əməliyyatlar/.test(hTxt);
             });
             const hasElave1Heading = [...document.querySelectorAll('h1, h2, h3, h4, h5, caption, .card-title, .panel-title')].some((el) => {
               if (!vis(el) || el.closest('#__pmFloatingBar, button, a, [role="tab"]')) return false;
               return /əvəzləşdirmə\\s*üçün\\s*(elektron\\s*)?qaimə/.test(foldAz(el.innerText || ''));
             });
-            const onElave1View = Boolean(visExcelBtn || hasElave1Table || (hasElave1Heading && /əvəzləşdirmə\\s*üçün/.test(bodyTxt)));
+            const onElave1View = Boolean(urlIsElave1 || hasElave1Table || (hasElave1Heading && Boolean(visExcelBtn || document.querySelector('table'))));
             const hasElave1Tab = [...document.querySelectorAll('a, button, [role="tab"], li, div, span')].some((el) => {
               if (!vis(el) || el.closest('#__pmFloatingBar')) return false;
               const t = foldAz(el.innerText || '');
               return t.length <= 120 && (/əlavə\\s*1[\\s:\\-–]*əvəzləş|əvəzləşdirmə\\s*üçün\\s*(elektron\\s*)?qaimə/.test(t) || /^əlavə\\s*№?\\s*1$/.test(t));
             });
-            const hasSentDeclCue = /göndəril(ən|miş)\\s*bəyannamə|təqdim\\s*(edilmiş|olunmuş)\\s*bəyannamə|hesabat\\s*dövrü|dəqiqləşdirilmiş|kameral/.test(bodyTxt)
+            const hasSentDeclCue = (/declaration|bəyannamə/i.test(curPath) || /göndəril(ən|miş)\\s*bəyannamə|təqdim\\s*(edilmiş|olunmuş)\\s*bəyannamə|hesabat\\s*dövrü|dəqiqləşdirilmiş|kameral/.test(bodyTxt))
+              && !/e-qaimə-faktura|imzalanma\\s*tarixi/.test(bodyTxt)
               && Boolean(document.querySelector('table, [role="grid"], .ant-table, .dx-datagrid, [data-decl-row]'));
             return { onElave1View, hasElave1Tab, hasSentDeclCue };
           })()`).catch(() => null);
@@ -2719,27 +2726,30 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           }
         }
       }
-      // Step 5 Fallback: If Excel didn't arrive / binary .xls, try extracting visible Əlavə 1 table via DOM across frames
-      for (const item of framesForExcel.length ? framesForExcel : getAllLiveFrames(win)) {
-        const tblSel = await item.frame.executeJavaScript(`(() => {
-          const tbl = [...document.querySelectorAll('table, [role="grid"], .ant-table, .dx-datagrid')].find((t) => t.querySelectorAll('tbody tr, [role="row"]').length > 0);
-          if (!tbl) return '';
-          return tbl.id ? '#' + CSS.escape(tbl.id) : 'table';
-        })()`).catch(() => '');
-        if (tblSel && !item.isChildWin) {
-          const exRes = await runExtract({
-            companyId: opts.companyId || comp.id,
-            portal: 'vergi',
-            docType: 'vergi_evezlesen',
-            frameIndex: item.frameIndex,
-            selector: tblSel,
-            maxPages: 40,
-            autoPaginate: true,
-            allowEmpty: true,
-            saveToDb: true,
-          }).catch(() => null);
-          if (exRes?.ok) {
-            return { ok: true, mode: 'edv_evezlesme', empty: exRes.empty, rowCount: exRes.rowCount, dbStats: exRes.dbStats, edvPeriod: chosenDeclInfo?.periodLabel || periodOpt.azLabel || '' };
+      // Step 5 Fallback: Only extract DOM table if we genuinely are on Əlavə 1 (NEVER scrape /eportal/invoice!)
+      if (elave1Ready || (await detectEdvState()).onElave1View) {
+        for (const item of framesForExcel.length ? framesForExcel : getAllLiveFrames(win)) {
+          const tblSel = await item.frame.executeJavaScript(`(() => {
+            if (/\\/eportal\\/invoice\\b/i.test(location.pathname || '')) return '';
+            const tbl = [...document.querySelectorAll('table, [role="grid"], .ant-table, .dx-datagrid')].find((t) => t.querySelectorAll('tbody tr, [role="row"]').length > 0);
+            if (!tbl) return '';
+            return tbl.id ? '#' + CSS.escape(tbl.id) : 'table';
+          })()`).catch(() => '');
+          if (tblSel && !item.isChildWin) {
+            const exRes = await runExtract({
+              companyId: opts.companyId || comp.id,
+              portal: 'vergi',
+              docType: 'vergi_evezlesen',
+              frameIndex: item.frameIndex,
+              selector: tblSel,
+              maxPages: 40,
+              autoPaginate: true,
+              allowEmpty: true,
+              saveToDb: true,
+            }).catch(() => null);
+            if (exRes?.ok) {
+              return { ok: true, mode: 'edv_evezlesme', empty: exRes.empty, rowCount: exRes.rowCount, dbStats: exRes.dbStats, edvPeriod: chosenDeclInfo?.periodLabel || periodOpt.azLabel || '' };
+            }
           }
         }
       }
@@ -3888,7 +3898,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           // Automated ƏDV Əvəzləşmə (Bəyannamələr -> Əlavə dəyər vergisi -> Sonuncu bəyannamə -> Əlavə 1 Excel)
           let edvMsg = '';
           let edvWarn = '';
-          const shouldRunEdv = portals.vergiEdv !== false && !cmd.skipEdv;
+          const shouldRunEdv = !cmd.skipEdv;
           if (shouldRunEdv) {
             const isLocalMockUrl = /^https?:\/\/127\.0\.0\.1[:/]/i.test(curVergiUrl);
             let hasMockEdvMenu = true;
@@ -4876,6 +4886,8 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       if (!portalWin || portalWin.isDestroyed()) return 'both';
       const u = (portalWin.webContents.getURL() || '').toLowerCase();
       if (!u.includes('e-taxes.gov.az') && detectPortal(u) !== 'vergi') return 'both';
+      if (/\/eportal\/invoice\b/.test(u)) return 'both';
+      if (/\/declaration\/type\/vat|appendix-1/i.test(u)) return 'vergi_evezlesen';
       for (const item of getAllLiveFrames(portalWin)) {
         const isEdv = await item.frame.executeJavaScript(`(() => {
           const t = String(document.body?.innerText || '').replace(/İ/g, 'i').toLowerCase().replace(/\\u0307/g, '');
