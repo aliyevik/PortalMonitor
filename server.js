@@ -219,12 +219,15 @@ function normalizeExtractedRows(headers, rows, extraMeta = {}) {
     const docDate = findVal(/^(?!.*(doğum|birth)).*(üzləşmə.*tarix|daxilolma tarix|bağlanma tarix|imza.*tarix|başlama.*tarix|tarix|date)/i)
       || String(extraMeta.syncDate || '').trim()
       || findVal(/tarix|date/i);
+    const statusVal = findVal(/sığorta.*status|sığorta.*vəziyyət|status|vəziyyət/i)
+      || Object.values(obj).map((v) => String(v ?? '').trim()).find((v) => /^(sığortasız|sigortasiz|sığortalı|sigortali|sığortalanmayıb|sığortalanıb)$/i.test(v))
+      || findVal(/sığorta/i);
     return {
       external_id: extId,
       doc_no: docNo,
       doc_date: docDate,
       counterparty: cp,
-      status: findVal(/status|vəziyyət/i),
+      status: statusVal,
       raw: extraMeta.syncDate && !obj['Son üzləşmə vaxtı'] ? { ...obj, 'Son üzləşmə vaxtı': extraMeta.syncDate } : obj,
     };
   });

@@ -1,7 +1,9 @@
 const { BrowserWindow, session, ipcMain } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const http = require('http');
+const ExcelJS = require('exceljs');
 
 const PARTITION = 'persist:portalmonitor';
 const HOOK_JS = fs.readFileSync(path.join(__dirname, 'extension', 'hook.js'), 'utf8');
@@ -1953,7 +1955,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         const hasLoginOnPublicIsb = Boolean(visSsoEl || (!/ibais|ibeis/i.test(host + location.pathname) && anySsoEl));
         const isIbeisWorkspace = !hasPlatformSelectBtn && !onPlatformSelectPage && !isAccModal && !hasLoginOnPublicIsb && (
           /ibais|ibeis/i.test(host + location.pathname)
-          || /[iı]şç[iı]lər[iı]n\\s*s[iı]yah[iı]s[iı]\\s*\\/\\s*üzləşmə|məşğulluqla\\s*iş\\s*yerlərinin|axtarmaq\\s*istədiyiniz\\s*menu\\s*adını/.test(txt)
+          || /[iı]şç[iı]lər[iı]n\\s*s[iı]yah[iı]s[iı](?:n[iı]n)?\\s*\\/\\s*(?:üzləşmə|əəsmn)|məşğulluqla\\s*iş\\s*yerlərinin|axtarmaq\\s*istədiyiniz\\s*menu\\s*adını/.test(txt)
         );
         const isbLogoutBtn = findLogoutControl();
 
@@ -3180,34 +3182,124 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           let isbTotalRows = 0;
           let isbNotes = [];
 
-          // Built-in: İşçilərin siyahısı/Üzləşmə (unless custom flow overrides isb_isciler)
+          // Built-in: İşçilərin siyahısı/Üzləşmə + "Məlumatları üzləşdir" + Export Excel import (unless custom flow overrides isb_isciler)
+          const parseDownloadedIsbExcel = async (filePath) => {
+            const buf = fs.readFileSync(filePath);
+            if (!buf || !buf.length) return { headers: [], rows: [] };
+            let grid = [];
+            const fmtCell = (v) => {
+              if (v == null) return '';
+              if (v instanceof Date) {
+                const d = String(v.getDate()).padStart(2, '0');
+                const m = String(v.getMonth() + 1).padStart(2, '0');
+                const y = v.getFullYear();
+                return `${d}.${m}.${y}`;
+              }
+              if (typeof v === 'object') {
+                if (Array.isArray(v.richText)) return v.richText.map((x) => x.text || '').join('').trim();
+                if (v.result !== undefined) return fmtCell(v.result);
+                if (v.text !== undefined) return String(v.text).trim();
+              }
+              return String(v).replace(/\s+/g, ' ').trim();
+            };
+
+            if (buf[0] === 0x50 && buf[1] === 0x4B) {
+              const wb = new ExcelJS.Workbook();
+              await wb.xlsx.readFile(filePath);
+              const ws = wb.worksheets.find((s) => s.actualRowCount > 0) || wb.worksheets[0];
+              if (ws) {
+                const maxC = Math.max(ws.columnCount || 0, 1);
+                ws.eachRow({ includeEmpty: false }, (row) => {
+                  const arr = [];
+                  const rowCols = Math.max(maxC, row.cellCount || 0);
+                  for (let ci = 1; ci <= rowCols; ci++) {
+                    arr.push(fmtCell(row.getCell(ci).value));
+                  }
+                  if (arr.some((x) => x !== '')) grid.push(arr);
+                });
+              }
+            } else {
+              const headTxt = buf.slice(0, 2048).toString('utf8');
+              if (/<table\b|<tr\b/i.test(headTxt)) {
+                const full = buf.toString('utf8');
+                const dec = (s) => String(s || '')
+                  .replace(/<[^>]+>/g, ' ')
+                  .replace(/&nbsp;/gi, ' ')
+                  .replace(/&amp;/gi, '&')
+                  .replace(/&quot;/gi, '"')
+                  .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+                  .replace(/\s+/g, ' ')
+                  .trim();
+                const trMatches = full.match(/<tr\b[\s\S]*?<\/tr>/gi) || [];
+                for (const tr of trMatches) {
+                  const cells = tr.match(/<t[hd]\b[\s\S]*?<\/t[hd]>/gi) || [];
+                  const arr = cells.map((c) => dec(c));
+                  if (arr.some((x) => x !== '')) grid.push(arr);
+                }
+              } else {
+                const lines = buf.toString('utf8').replace(/^\uFEFF/, '').split(/\r?\n/).filter((l) => l.trim());
+                const sep = lines[0]?.includes(';') ? ';' : (lines[0]?.includes('\t') ? '\t' : ',');
+                grid = lines.map((l) => l.split(sep).map((c) => c.replace(/^"|"$/g, '').trim()));
+              }
+            }
+            if (!grid.length) return { headers: [], rows: [] };
+
+            let hdrIdx = 0;
+            for (let i = 0; i < Math.min(8, grid.length); i++) {
+              const rowTxt = grid[i].join(' ').replace(/İ/g, 'i').toLowerCase().replace(/\u0307/g, '');
+              const nonEmpty = grid[i].filter((x) => x !== '').length;
+              if (nonEmpty >= 3 && /f[iı]n|tam\s*ad|müq\.?\s*n[oö]|sığorta|əmək\s*haqq|status|vəzifə/.test(rowTxt)) {
+                hdrIdx = i;
+                break;
+              }
+            }
+            const rawHdr = grid[hdrIdx] || [];
+            const keepCols = [];
+            for (let c = 0; c < rawHdr.length; c++) {
+              const hasColData = Boolean(rawHdr[c]) || grid.slice(hdrIdx + 1).some((r) => Boolean(r[c]));
+              if (hasColData) keepCols.push(c);
+            }
+            const headers = keepCols.map((c, idx) => rawHdr[c] || `Sütun_${idx + 1}`);
+            const rows = grid
+              .slice(hdrIdx + 1)
+              .map((r) => keepCols.map((c) => r[c] ?? ''))
+              .filter((r) => r.filter((x) => x !== '').length >= 2)
+              .filter((r) => !/^cəmi\b|^yekun\b/i.test(String(r[0] || r[1] || '').trim()));
+            return { headers, rows };
+          };
+
           const hasCustomIscilerFlow = isbFlows.some((f) => f.doc_type === 'isb_isciler' && (() => { try { return Boolean(JSON.parse(f.steps_json || '{}').selector); } catch (_) { return false; } })());
           if (!hasCustomIscilerFlow) {
-            await syncReport({ portal: 'isb', steps: { isb: 'İşçilər/Üzləşmə açılır...' }, logLine: 'İSB: «İşçilərin siyahısı / Üzləşmə» bölməsi açılır...' });
+            await syncReport({ portal: 'isb', steps: { isb: 'İşçilər/Üzləşmə açılır...' }, logLine: 'İSB: «İşçilərin siyahısının / ƏƏSMN ilə yoxlanması» bölməsi açılır...' });
             const tryOpenIsciler = async () => win.webContents.executeJavaScript(`(() => {
               const foldAz = (s) => String(s || '').replace(/İ/g, 'i').toLowerCase().replace(/\\u0307/g, '').replace(/\\s+/g, ' ').trim();
               const vis = (el) => { if (!el) return false; const st = getComputedStyle(el); const r = el.getBoundingClientRect(); return st.visibility !== 'hidden' && st.display !== 'none' && r.width > 0 && r.height > 0; };
               const bodyTxt = foldAz(document.body?.innerText || '');
-              if (/işçilərin\\s*siyahısı\\s*\\/\\s*üzləşmə/.test(bodyTxt) && document.querySelector('table')) {
+              const hasReconcileBtn = [...document.querySelectorAll('button, a, [role="button"]')].some((el) => vis(el) && /məlumatlar[iı]\\s*üzləşd[iı]r/.test(foldAz(el.innerText || '')));
+              if ((/işçilərin\\s*siyahısı\\s*\\/\\s*üzləşmə/.test(bodyTxt) && document.querySelector('table')) || hasReconcileBtn) {
                 const thTxt = foldAz([...document.querySelectorAll('table th')].map((x) => x.innerText || x.textContent || '').join(' '));
-                if (/f[iİı]n|tam\\s*ad|sığorta\\s*əmsal|doğum/.test(thTxt)) return { status: 'already_open' };
+                if (hasReconcileBtn || /f[iİı]n|tam\\s*ad|sığorta\\s*əmsal|doğum|xid\\.?\\s*müq/.test(thTxt)) return { status: 'already_open' };
               }
+              const targetRx = /[iı]şç[iı]lər[iı]n\\s*s[iı]yah[iı]s[iı](?:n[iı]n)?\\s*\\/\\s*(?:üzləşmə|əəsmn(?:\\s*ilə\\s*yoxlanması)?)/;
               const cands = [...document.querySelectorAll('a, button, li, [role="button"], span, div')]
                 .filter((el) => {
-                  if (!vis(el) || el.closest('#__pmFloatingBar')) return false;
+                  if (!vis(el) || el.closest('#__pmFloatingBar, [class*="star"], .fa-star')) return false;
                   const f = foldAz(el.innerText || '');
-                  if (!f || f.length > 90) return false;
+                  if (!f || f.length > 110) return false;
                   if (/əlavə\\s*siyahı/.test(f)) return false;
-                  return /işçilərin\\s*siyahısı\\s*\\/\\s*üzləşmə/.test(f);
+                  return targetRx.test(f);
                 })
                 .sort((a, b) => a.children.length - b.children.length || (a.innerText || '').length - (b.innerText || '').length);
               if (cands.length) {
-                const tgt = cands[0].closest('a, button, li, [role="button"]') || cands[0];
+                const leaf = cands[0];
+                let tgt = leaf.closest('a, button, li, [role="button"]') || leaf;
+                if (tgt.getBoundingClientRect().height > 120) tgt = leaf;
                 tgt.scrollIntoView({ block: 'center' });
+                const tr = tgt.getBoundingClientRect();
                 tgt.click();
-                return { status: 'clicked', text: (tgt.innerText || '').trim().slice(0, 80) };
+                return { status: 'clicked', text: (tgt.innerText || '').trim().slice(0, 80), point: { x: Math.round(tr.left + tr.width * 0.5), y: Math.round(tr.top + tr.height * 0.5) } };
               }
-              // Open MENYU if not currently visible on dashboard
+              // Fallback: search input "Axtarmaq istədiyiniz menu adını daxil edin" or MENYU
               const menuBtn = [...document.querySelectorAll('a, button, [role="button"], div, span')]
                 .filter((el) => vis(el) && !el.closest('#__pmFloatingBar'))
                 .find((el) => /^menyu$/.test(foldAz(el.innerText || '')));
@@ -3221,15 +3313,118 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
 
             let navRes = await tryOpenIsciler();
             if (navRes?.status === 'opened_menu') {
-              await sleepInterruptible(650, myGen);
+              await sleepInterruptible(700, myGen);
               navRes = await tryOpenIsciler();
             }
-            if (navRes?.status === 'clicked' || navRes?.status === 'already_open') {
-              if (navRes.status === 'clicked') {
+            // Wait up to 4.5s for transition; if tile click needed trusted mouse click, try hardware click once
+            if (navRes?.status === 'clicked') {
+              await waitInFlightLoad(win, 8000);
+              await sleepInterruptible(1000, myGen);
+              const stillDash = await win.webContents.executeJavaScript(`(() => {
+                const f = (s) => String(s || '').replace(/İ/g, 'i').toLowerCase().replace(/\\u0307/g, '');
+                const txt = f(document.body?.innerText || '');
+                return !/işçilərin\\s*siyahısı\\s*\\/\\s*üzləşmə/.test(txt) && !/məlumatlar[iı]\\s*üzləşd[iı]r/.test(txt);
+              })()`).catch(() => false);
+              if (stillDash && navRes.point) {
+                try {
+                  win.webContents.focus();
+                  win.webContents.sendInputEvent({ type: 'mouseMove', x: navRes.point.x, y: navRes.point.y });
+                  win.webContents.sendInputEvent({ type: 'mouseDown', x: navRes.point.x, y: navRes.point.y, button: 'left', clickCount: 1 });
+                  await sleepInterruptible(45, myGen);
+                  if (win && !win.isDestroyed()) win.webContents.sendInputEvent({ type: 'mouseUp', x: navRes.point.x, y: navRes.point.y, button: 'left', clickCount: 1 });
+                } catch (_) {}
                 await waitInFlightLoad(win, 8000);
-                await sleepInterruptible(900, myGen);
+                await sleepInterruptible(1000, myGen);
               }
-              // Wait up to 9s for table or empty-table message
+            }
+
+            if (navRes?.status === 'clicked' || navRes?.status === 'already_open') {
+              // Step 2: Click "Məlumatları üzləşdir" and wait until "Əməliyyat tamamlandı" finishes updating
+              const recProbe = await win.webContents.executeJavaScript(`(() => {
+                const foldAz = (s) => String(s || '').replace(/İ/g, 'i').toLowerCase().replace(/\\u0307/g, '').replace(/\\s+/g, ' ').trim();
+                const vis = (el) => { if (!el) return false; const st = getComputedStyle(el); const r = el.getBoundingClientRect(); return st.visibility !== 'hidden' && st.display !== 'none' && r.width > 0 && r.height > 0; };
+                const readStatus = () => {
+                  const bodyTxt = String(document.body?.innerText || '');
+                  const tm = bodyTxt.match(/Son\\s*üzləşmə\\s*vaxtı[\\s\\S]{0,60}?(\\d{2}\\.\\d{2}\\.\\d{4}\\s+\\d{2}:\\d{2}(?::\\d{2})?)/i);
+                  const stMatch = bodyTxt.match(/Status[\\s\\r\\n]+([^\\r\\n]+)/i);
+                  return { prevTime: tm ? tm[1].trim() : '', statusText: stMatch ? foldAz(stMatch[1]) : '' };
+                };
+                const btn = [...document.querySelectorAll('button, a, [role="button"], input[type="button"], input[type="submit"]')]
+                  .filter(vis)
+                  .find((el) => /məlumatlar[iı]\\s*üzləşd[iı]r/.test(foldAz(el.innerText || el.value || '')));
+                const meta = readStatus();
+                if (!btn) return { found: false, ...meta };
+                const br = btn.getBoundingClientRect();
+                btn.scrollIntoView({ block: 'center' });
+                btn.click();
+                return { found: true, ...meta, point: { x: Math.round(br.left + br.width * 0.5), y: Math.round(br.top + br.height * 0.5) } };
+              })()`).catch(() => ({ found: false }));
+
+              if (recProbe?.found) {
+                await syncReport({ portal: 'isb', steps: { isb: 'Məlumatlar üzləşdirilir...' }, logLine: 'İSB: «Məlumatları üzləşdir» klikləndi, yenilənmə gözlənilir...' });
+                let sawPendingPhase = false;
+                const prevRecTime = recProbe.prevTime || '';
+                const recT0 = Date.now();
+                let didHwRecClick = false;
+                while (Date.now() - recT0 < 36000 && !stopped && myGen === localSyncGen) {
+                  await sleepInterruptible(1600, myGen);
+                  const pollRec = await win.webContents.executeJavaScript(`(() => {
+                    const foldAz = (s) => String(s || '').replace(/İ/g, 'i').toLowerCase().replace(/\\u0307/g, '').replace(/\\s+/g, ' ').trim();
+                    const vis = (el) => { if (!el) return false; const st = getComputedStyle(el); const r = el.getBoundingClientRect(); return st.visibility !== 'hidden' && st.display !== 'none' && r.width > 0 && r.height > 0; };
+                    // Auto-confirm any "üzləşdirməyə əminsiniz" modal or dismiss completed alert
+                    const mod = [...document.querySelectorAll('.modal.show, [role="dialog"], .swal2-container, .ant-modal')].find(vis);
+                    if (mod) {
+                      const mt = foldAz(mod.innerText || '');
+                      if (!/hesab[iı]n[iı]z[iı]\\s*seç[iı]n|ç[ıi]x[ıi]ş/.test(mt)) {
+                        const okBtn = [...mod.querySelectorAll('button, a')].filter(vis).find((b) => /^(bəli|təsdiq|ok|oldu|davam|bağla|yes|confirm)$/.test(foldAz(b.innerText || '')));
+                        if (okBtn) okBtn.click();
+                      }
+                    }
+                    const bodyTxt = String(document.body?.innerText || '');
+                    const tm = bodyTxt.match(/Son\\s*üzləşmə\\s*vaxtı[\\s\\S]{0,60}?(\\d{2}\\.\\d{2}\\.\\d{4}\\s+\\d{2}:\\d{2}(?::\\d{2})?)/i);
+                    const curTime = tm ? tm[1].trim() : '';
+                    const stMatch = bodyTxt.match(/Status[\\s\\r\\n]+([^\\r\\n]+)/i);
+                    const statusText = stMatch ? foldAz(stMatch[1]) : '';
+                    const inProg = /gözlə|icra|davam|yüklən|sorğu|işlən|pend|process/.test(statusText) || Boolean(document.querySelector('.spinner-border, .ant-spin-spinning, .fa-spin'));
+                    // Find refresh icon inside green Status box
+                    if (inProg || (curTime && curTime === ${JSON.stringify(prevRecTime)})) {
+                      const stBox = [...document.querySelectorAll('div, section, article, .card')].find((el) => {
+                        if (!vis(el)) return false;
+                        const t = foldAz(el.innerText || '');
+                        return t.startsWith('status') && t.length < 140;
+                      });
+                      const refBtn = stBox ? [...stBox.querySelectorAll('button, a, [role="button"], i, svg')].find(vis) : null;
+                      if (refBtn && (!window.__pmIsbStRefAt || Date.now() - window.__pmIsbStRefAt > 2600)) {
+                        window.__pmIsbStRefAt = Date.now();
+                        (refBtn.closest('button, a, [role="button"]') || refBtn).click();
+                      }
+                    }
+                    return { curTime, statusText, inProg, done: /tamamland|uğurla|bitdi/.test(statusText) && !inProg };
+                  })()`).catch(() => null);
+
+                  if (pollRec?.inProg) sawPendingPhase = true;
+                  if (!sawPendingPhase && !didHwRecClick && Date.now() - recT0 >= 1800 && (!pollRec?.curTime || pollRec.curTime === prevRecTime) && recProbe.point) {
+                    didHwRecClick = true;
+                    try {
+                      win.webContents.focus();
+                      win.webContents.sendInputEvent({ type: 'mouseMove', x: recProbe.point.x, y: recProbe.point.y });
+                      win.webContents.sendInputEvent({ type: 'mouseDown', x: recProbe.point.x, y: recProbe.point.y, button: 'left', clickCount: 1 });
+                      await sleepInterruptible(45, myGen);
+                      if (win && !win.isDestroyed()) win.webContents.sendInputEvent({ type: 'mouseUp', x: recProbe.point.x, y: recProbe.point.y, button: 'left', clickCount: 1 });
+                    } catch (_) {}
+                  }
+                  if (pollRec?.done) {
+                    const timeChanged = Boolean(pollRec.curTime && prevRecTime && pollRec.curTime !== prevRecTime);
+                    if (timeChanged || (sawPendingPhase && Date.now() - recT0 > 2200) || Date.now() - recT0 > 5500) {
+                      break;
+                    }
+                  }
+                }
+                await waitInFlightLoad(win, 5000);
+                await sleepInterruptible(600, myGen);
+              }
+
+              // Step 3: Wait up to 9s for table/Excel export toolbar or empty-table message
               const tWait = Date.now();
               let tableReady = null;
               while (Date.now() - tWait < 9000 && !stopped && myGen === localSyncGen) {
@@ -3242,7 +3437,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
                       for (let ti = 0; ti < tbls.length; ti++) {
                         const tbl = tbls[ti];
                         const hTxt = foldAz([...tbl.querySelectorAll('th')].map((x) => x.innerText || x.textContent || '').join(' '));
-                        if (/f[iİı]n|tam\\s*ad|sığorta\\s*əmsal|əmək\\s*haqq|vəzifə/.test(hTxt)) {
+                        if (/f[iİı]n|tam\\s*ad|sığorta\\s*əmsal|əmək\\s*haqq|vəzifə|xid\\.?\\s*müq|müq\\.\\s*n[oö]/.test(hTxt)) {
                           const rCnt = tbl.querySelectorAll('tbody tr').length;
                           const sel = tbl.id ? '#' + CSS.escape(tbl.id) : 'table';
                           return { ready: true, selector: sel, thCount: tbl.querySelectorAll('th').length, rowCount: rCnt };
@@ -3261,7 +3456,144 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
               }
               await dismissPortalModals(win, myGen);
 
-              if (tableReady?.selector) {
+              // Step 3A: Prefer portal's built-in green Excel download button (gets ALL rows & ALL columns including Status in one shot!)
+              let excelImported = false;
+              const excelBtnInfo = await (async () => {
+                const frames = win.webContents.mainFrame.framesInSubtree;
+                for (let fi = 0; fi < frames.length; fi++) {
+                  const resBtn = await frames[fi].executeJavaScript(`(() => {
+                    const foldAz = (s) => String(s || '').replace(/İ/g, 'i').toLowerCase().replace(/\\u0307/g, '').trim();
+                    const vis = (el) => { if (!el) return false; const st = getComputedStyle(el); const r = el.getBoundingClientRect(); return st.visibility !== 'hidden' && st.display !== 'none' && r.width > 12 && r.height > 12; };
+                    const bodyTxt = String(document.body?.innerText || '');
+                    const tm = bodyTxt.match(/Son\\s*üzləşmə\\s*vaxtı[\\s\\S]{0,60}?(\\d{2}\\.\\d{2}\\.\\d{4}\\s+\\d{2}:\\d{2}(?::\\d{2})?)/i);
+                    const syncDate = tm ? tm[1].trim() : '';
+                    const mark = (btn, reason) => {
+                      btn.setAttribute('data-pm-isb-excel', '1');
+                      const r = btn.getBoundingClientRect();
+                      return { found: true, reason, syncDate, point: { x: Math.round(r.left + r.width * 0.5), y: Math.round(r.top + r.height * 0.5) } };
+                    };
+                    const direct = [...document.querySelectorAll('button[title*="excel" i], a[title*="excel" i], [aria-label*="excel" i], button[class*="excel" i], a[class*="excel" i], [id*="excel" i], [data-action*="excel" i], .fa-file-excel, .fa-file-excel-o, [class*="file-excel"]')]
+                      .map((el) => el.closest('button, a, [role="button"]') || el)
+                      .find((el) => vis(el) && !el.closest('#__pmFloatingBar'));
+                    if (direct) return mark(direct, 'direct_excel_attr');
+
+                    // Locate the pagination toolbar row (contains page-size <select> like 10/50/100 or "1. səh" or < > arrows)
+                    const pagerRows = [...document.querySelectorAll('div, nav, ul')].filter((box) => {
+                      if (!vis(box) || box.closest('#__pmFloatingBar')) return false;
+                      const br = box.getBoundingClientRect();
+                      if (br.height > 80 || br.height < 20) return false;
+                      const hasPagerText = /\\bsəh\\b/.test(foldAz(box.innerText || '')) || Boolean(box.querySelector('select'));
+                      const btns = [...box.querySelectorAll('button, a, [role="button"]')].filter(vis);
+                      return hasPagerText && btns.length >= 2;
+                    }).sort((a, b) => a.getBoundingClientRect().height - b.getBoundingClientRect().height);
+
+                    for (const row of pagerRows) {
+                      const btns = [...row.querySelectorAll('button, a, [role="button"]')].filter((b) => vis(b) && !b.closest('#__pmFloatingBar'));
+                      const greenBtn = btns.find((b) => {
+                        const t = foldAz(b.innerText || '');
+                        if (t.length > 10 || /^[<>\\d\\.]+$|^axtar/.test(t)) return false;
+                        const bg = getComputedStyle(b).backgroundColor || '';
+                        const m = bg.match(/rgb\\w*\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*,\\s*(\\d+)/i);
+                        return m && Number(m[2]) > Number(m[1]) + 25 && Number(m[2]) > Number(m[3]) + 20;
+                      });
+                      if (greenBtn) return mark(greenBtn, 'green_toolbar_btn');
+                    }
+                    // Also scan all visible green icon buttons right above table
+                    const allBtns = [...document.querySelectorAll('button, a[role="button"], a.btn')].filter((b) => vis(b) && !b.closest('#__pmFloatingBar'));
+                    const greenAny = allBtns.find((b) => {
+                      const t = foldAz(b.innerText || '');
+                      if (t.length > 12 || /tamamland|status/.test(t)) return false;
+                      const r = b.getBoundingClientRect();
+                      if (r.width > 70 || r.height > 55) return false;
+                      const bg = getComputedStyle(b).backgroundColor || '';
+                      const m = bg.match(/rgb\\w*\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*,\\s*(\\d+)/i);
+                      return m && Number(m[2]) > Number(m[1]) + 30 && Number(m[2]) > Number(m[3]) + 25 && Boolean(b.querySelector('svg, i, img'));
+                    });
+                    if (greenAny) return mark(greenAny, 'green_icon_btn');
+                    return null;
+                  })()`).catch(() => null);
+                  if (resBtn?.found) return { ...resBtn, frameIndex: fi };
+                }
+                return null;
+              })();
+
+              if (excelBtnInfo?.found && win && !win.isDestroyed()) {
+                await syncReport({ portal: 'isb', steps: { isb: 'Excel endirilir...' }, logLine: 'İSB: Cədvəlin Excel faylı endirilir və oxunur...' });
+                let dlTempPath = '';
+                let gotWillDownload = false;
+                try {
+                  const dlPromise = new Promise((resolve) => {
+                    const timer = setTimeout(() => {
+                      try { win.webContents.session.removeListener('will-download', onDl); } catch (_) {}
+                      resolve(null);
+                    }, 18000);
+                    const onDl = (_ev, item) => {
+                      gotWillDownload = true;
+                      const fname = String(item.getFilename() || 'isb_export.xlsx').replace(/[^\w.\-]/g, '_');
+                      dlTempPath = path.join(os.tmpdir(), `pm_isb_${Date.now()}_${fname}`);
+                      try { item.setSavePath(dlTempPath); } catch (_) {}
+                      item.once('done', (_e2, state) => {
+                        clearTimeout(timer);
+                        resolve(state === 'completed' ? dlTempPath : null);
+                      });
+                    };
+                    win.webContents.session.once('will-download', onDl);
+                  });
+
+                  const tgtFrame = win.webContents.mainFrame.framesInSubtree[excelBtnInfo.frameIndex] || win.webContents.mainFrame;
+                  await tgtFrame.executeJavaScript(`(() => {
+                    const el = document.querySelector('[data-pm-isb-excel="1"]');
+                    if (el) { el.removeAttribute('data-pm-isb-excel'); el.click(); }
+                  })()`).catch(() => {});
+
+                  await sleepInterruptible(1600, myGen);
+                  if (!gotWillDownload && excelBtnInfo.point && win && !win.isDestroyed()) {
+                    try {
+                      win.webContents.focus();
+                      win.webContents.sendInputEvent({ type: 'mouseMove', x: excelBtnInfo.point.x, y: excelBtnInfo.point.y });
+                      win.webContents.sendInputEvent({ type: 'mouseDown', x: excelBtnInfo.point.x, y: excelBtnInfo.point.y, button: 'left', clickCount: 1 });
+                      await sleepInterruptible(45, myGen);
+                      if (win && !win.isDestroyed()) win.webContents.sendInputEvent({ type: 'mouseUp', x: excelBtnInfo.point.x, y: excelBtnInfo.point.y, button: 'left', clickCount: 1 });
+                    } catch (_) {}
+                  }
+
+                  const completedPath = await dlPromise;
+                  if (completedPath && fs.existsSync(completedPath)) {
+                    const parsed = await parseDownloadedIsbExcel(completedPath);
+                    if (parsed.headers.length >= 3 && parsed.rows.length > 0) {
+                      const saveRes = await apiReq('POST', '/api/ext/extract-result', {
+                        companyId: comp.id,
+                        portal: 'isb',
+                        docType: 'isb_isciler',
+                        headers: parsed.headers,
+                        rows: parsed.rows,
+                        pagesRead: 1,
+                        saveToDb: true,
+                        meta: { syncDate: excelBtnInfo.syncDate || '', fromPortalExcel: true },
+                      });
+                      if (saveRes?.ok) {
+                        const dbStats = saveRes.data?.dbStats || {};
+                        ran++;
+                        excelImported = true;
+                        isbNew += Number(dbStats.new_count || 0);
+                        isbUpd += Number(dbStats.updated_count || 0);
+                        isbTotalRows += parsed.rows.length;
+                        const txtNote = `Üzləşmə (Excel): ${parsed.rows.length} işçi (+${dbStats.new_count || 0} yeni, ${dbStats.updated_count || 0} yenilənən)`;
+                        isbNotes.push(txtNote);
+                        await syncReport({ logLine: `İSB: ${txtNote}` });
+                      }
+                    }
+                  }
+                } catch (dlErr) {
+                  await syncReport({ logLine: `İSB Excel xətası (DOM fallback işə düşür): ${dlErr?.message || dlErr}` });
+                } finally {
+                  if (dlTempPath && fs.existsSync(dlTempPath)) {
+                    try { fs.unlinkSync(dlTempPath); } catch (_) {}
+                  }
+                }
+              }
+
+              if (!excelImported && tableReady?.selector) {
                 await syncReport({ portal: 'isb', steps: { isb: 'İşçilər oxunur...' }, logLine: 'İSB: «İşçilərin siyahısı / Üzləşmə» cədvəli oxunur...' });
                 const exRes = await runExtract({
                   companyId: comp.id,
@@ -3287,10 +3619,10 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
                 } else {
                   isbNotes.push(`Üzləşmə xətası: ${exRes?.error || 'oxunmadı'}`);
                 }
-              } else if (tableReady?.emptyText) {
+              } else if (!excelImported && tableReady?.emptyText) {
                 ran++;
                 isbNotes.push('Üzləşmə: 0 işçi');
-              } else {
+              } else if (!excelImported) {
                 isbNotes.push('Üzləşmə cədvəli tapılmadı');
               }
             } else {

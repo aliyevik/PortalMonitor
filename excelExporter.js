@@ -727,6 +727,14 @@ function isInsuredIsbText(raw) {
   return /sığortalı|sigortali|sığortalanıb|sigortalanib|icbari\s*sığorta\s*aktiv/.test(st);
 }
 
+function findFuzzyPldXlsx(pld, rx) {
+  if (!pld || typeof pld !== 'object') return '';
+  for (const [k, v] of Object.entries(pld)) {
+    if (rx.test(foldAzLowerXlsx(k)) && v != null && String(v).trim() !== '') return String(v).trim();
+  }
+  return '';
+}
+
 function buildIsbIndexForExcel(isbDocs = []) {
   const byContract = new Map();
   const byPin = new Map();
@@ -736,15 +744,20 @@ function buildIsbIndexForExcel(isbDocs = []) {
     if (!d || d.portal !== 'isb' || d.doc_type !== 'isb_isciler') continue;
     let pld = {};
     try { pld = typeof d.payload_json === 'string' ? JSON.parse(d.payload_json || '{}') : (d.payload_json || {}); } catch (_) {}
-    const rawSt = String(d.status || pld?.Status || pld?.status || pld?.['Vəziyyət'] || '').trim();
+    const rawSt = String(
+      d.status || pld?.Status || pld?.status || pld?.['Vəziyyət']
+      || findFuzzyPldXlsx(pld, /sığorta.*status|status|vəziyyət/)
+      || Object.values(pld).find((v) => isUninsuredIsbText(v) || isInsuredIsbText(v))
+      || ''
+    ).trim();
     const uninsured = isUninsuredIsbText(rawSt);
     const insured = !uninsured && isInsuredIsbText(rawSt);
     if (!uninsured && !insured) continue;
     total++;
     const entry = { uninsured, insured };
-    const cNo = normDocXlsx(pld['Ə/M müq. No'] || pld['Müqavilə №'] || pld['Müqavilə nömrəsi'] || pld.contractNo || pld.contractNumber || d.doc_no);
-    const pin = normPinXlsx(pld['FİN'] || pld['Fin'] || pld.pin || pld.fin || (d.doc_no && /^[A-Z0-9]{5,10}$/i.test(d.doc_no) ? d.doc_no : ''));
-    const nm = normNameXlsx(pld['Tam adı'] || pld['Ad soyad ata adı'] || pld.fullName || d.counterparty);
+    const cNo = normDocXlsx(pld['Ə/M müq. No'] || pld['Xid. Müq. No'] || pld['Müqavilə №'] || pld['Müqavilə nömrəsi'] || pld.contractNo || pld.contractNumber || findFuzzyPldXlsx(pld, /^(?!.*xitam).*(müq\.?\s*n[oö]|müqavilə.*nömr)/) || d.doc_no);
+    const pin = normPinXlsx(pld['FİN'] || pld['Fin'] || pld.pin || pld.fin || findFuzzyPldXlsx(pld, /\bfin\b/) || (d.doc_no && /^[A-Z0-9]{5,10}$/i.test(d.doc_no) ? d.doc_no : ''));
+    const nm = normNameXlsx(pld['Tam adı'] || pld['Ad soyad ata adı'] || pld.fullName || findFuzzyPldXlsx(pld, /tam\s*ad|işçi/) || d.counterparty);
     const merge = (m, k) => {
       if (!k) return;
       const cur = m.get(k);
