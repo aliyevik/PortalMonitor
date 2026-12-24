@@ -1821,6 +1821,17 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       return Number.isFinite(n) ? n.toFixed(2) : s;
     };
 
+    if (xmlMeta.isVatDecl && docType === 'vergi_evezlesen' && xmlMeta.kodVer && !/^(VAT|EDV)/i.test(xmlMeta.kodVer)) {
+      return {
+        isXml: true,
+        wrongDeclType: true,
+        kodVer: xmlMeta.kodVer,
+        headers: [],
+        rows: [],
+        xmlMeta,
+      };
+    }
+
     const hesabNode = findXmlNode(doc, 'HesabatDevriEnt');
     if (hesabNode || (xmlMeta.isVatDecl && docType === 'vergi_evezlesen')) {
       const headers = [
@@ -2130,6 +2141,9 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     const stepHint = opts.stepHint || {};
     const nextStep = opts.nextStep || null;
     const docType = opts.docType || '';
+    const wantVat = docType === 'vergi_evezlesen'
+      || /\/declaration\/type\/vat\b/i.test(String(nextStep?.href || ''))
+      || /appendix-1-electronic-invoice/i.test(String(nextStep?.href || ''));
     const rowMode = rules.rowMode || 'period_latest';
     const declPrio = Array.isArray(rules.declarationPriority) && rules.declarationPriority.length
       ? rules.declarationPriority
@@ -2179,7 +2193,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           }
         }
         if (!pYear) {
-          const m = text.match(/\\b(0[1-9]|1[0-2])\\.(20\\d{2})\\b/);
+          const m = text.match(/(?:^|[^.\\d])(0[1-9]|1[0-2])\\.(20\\d{2})(?![.\\d])/);
           if (m) { pMonth = Number(m[1]); pYear = Number(m[2]); }
         }
         let maxTs = 0, declDate = '';
@@ -2195,10 +2209,13 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           if (ts > maxTs) { maxTs = ts; declDate = dm[0]; }
         }
         const declKind = /kameral/.test(low) ? 'kameral' : (/deqiq/.test(low) ? 'deqiq' : 'cari');
-        const excluded = /legv|silinm|qaralama|imtina|draft|cancel|deleted/.test(low);
+        const wantVatOnly = ${JSON.stringify(wantVat)};
+        const isNonVatRow = wantVatOnly && /\\b[1-4](?:-?ci)?\\s*rub\\b|\\bomv\\b|odeme\\s*menbe|sadelesdir|menfeet|gelir\\s*verg|emlak\\s*verg|torpaq\\s*verg|meden|yol\\s*verg|sosial|mdss|issizlik|icbari/.test(low);
+        const isExplicitVat = /elave\\s*deyer|\\bedv\\b/.test(low);
+        const excluded = /legv|silinm|qaralama|imtina|draft|cancel|deleted/.test(low) || isNonVatRow;
         const mDecl = text.match(/sənəd\\s*nömrəsi\\s*[:#]?\\s*([A-Z0-9\\/_-]{6,32})/i) || text.match(/\\b(\\d{12,24})\\b/);
         const declNo = (mDecl && mDecl[1]) || cells.find((c) => /^[A-Z0-9\\/_-]{4,}$/i.test(c) && /\\d/.test(c) && !/^\\d{2}\\.\\d{2}\\./.test(c)) || '';
-        rows.push({ idx: i, text: text.slice(0, 280), pYear, pMonth, maxTs, declDate, declKind, excluded, declNo });
+        rows.push({ idx: i, text: text.slice(0, 280), pYear, pMonth, maxTs, declDate, declKind, excluded, declNo, isExplicitVat });
       }
       return { rows, hasNext: Boolean(findNextBtn()) };
     })()`;
@@ -2220,6 +2237,78 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       b.click();
       return true;
     })()`;
+
+    const tryFilterDeclarationsToVat = async () => {
+      if (!wantVat || opts._skipVatFilter) return;
+      const curU = win.webContents.getURL() || '';
+      if (!/declarations/i.test(curU)) return;
+      const tabOrSel = await win.webContents.executeJavaScript(`(() => {
+        const clean = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
+        const fold = (s) => clean(s).replace(/İ/g, 'i').toLowerCase().replace(/ə/g, 'e').replace(/ü/g, 'u').replace(/ö/g, 'o').replace(/ğ/g, 'g').replace(/ş/g, 's').replace(/ç/g, 'c').replace(/ı/g, 'i').replace(/\\u0307/g, '');
+        const vis = (el) => { const r = el?.getBoundingClientRect(); return r && r.width > 4 && r.height > 4 && getComputedStyle(el).display !== 'none'; };
+        const vatRx = /elave\\s*deyer\\s*vergisi|^edv$/i;
+        const tab = [...document.querySelectorAll('a,button,[role="tab"],[role="radio"],.ant-segmented-item,.ant-radio-button-wrapper')].filter(vis)
+          .find((el) => vatRx.test(fold(el.innerText || '')));
+        if (tab) { tab.click(); return 'tab'; }
+        for (const sel of document.querySelectorAll('select')) {
+          if (!vis(sel)) continue;
+          const opt = [...sel.options].find((o) => /elave\\s*deyer|\\bedv\\b/i.test(fold(o.text)));
+          if (opt) {
+            if (sel.value !== opt.value) {
+              sel.value = opt.value;
+              sel.dispatchEvent(new Event('change', { bubbles: true }));
+              return 'select';
+            }
+            return 'already';
+          }
+        }
+        return 'none';
+      })()`).catch(() => 'none');
+      if (tabOrSel === 'tab' || tabOrSel === 'select') {
+        await sleepInterruptible(900, expectedGen);
+        await waitInFlightLoad(win, 5000).catch(() => {});
+        return;
+      }
+      if (tabOrSel === 'already') return;
+
+      // Try Ant-Design .ant-select dropdown filters on /eportal/declarations
+      const antSels = await win.webContents.executeJavaScript(`(() => {
+        const clean = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
+        const fold = (s) => clean(s).replace(/İ/g, 'i').toLowerCase().replace(/ə/g, 'e').replace(/ü/g, 'u').replace(/ö/g, 'o').replace(/ğ/g, 'g').replace(/ş/g, 's').replace(/ç/g, 'c').replace(/ı/g, 'i').replace(/\\u0307/g, '');
+        return [...document.querySelectorAll('.ant-select')].map((el, i) => {
+          const r = el.getBoundingClientRect();
+          const t = fold(el.innerText || '');
+          const wrapT = fold((el.closest('.ant-form-item,.ant-col,.field')?.innerText || '').slice(0, 80));
+          return { i, ok: r.width > 50 && r.height > 15 && !/say\\s*\\d+/.test(t) && !/elave\\s*deyer/.test(t), hint: wrapT + ' ' + t };
+        }).filter((x) => x.ok && /vergi|nov|beyanname|butun|hami|sec/.test(x.hint)).slice(0, 3);
+      })()`).catch(() => []);
+      for (const sInfo of (antSels || [])) {
+        await win.webContents.executeJavaScript(`(() => {
+          const el = document.querySelectorAll('.ant-select')[${sInfo.i}];
+          const tgt = el?.querySelector('.ant-select-selector') || el;
+          tgt?.click();
+        })()`).catch(() => {});
+        await sleepInterruptible(300, expectedGen);
+        const picked = await win.webContents.executeJavaScript(`(() => {
+          const clean = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
+          const fold = (s) => clean(s).replace(/İ/g, 'i').toLowerCase().replace(/ə/g, 'e').replace(/ü/g, 'u').replace(/ö/g, 'o').replace(/ğ/g, 'g').replace(/ş/g, 's').replace(/ç/g, 'c').replace(/ı/g, 'i').replace(/\\u0307/g, '');
+          const dd = [...document.querySelectorAll('.ant-select-dropdown:not(.ant-select-dropdown-hidden)')].pop();
+          if (!dd) return false;
+          const opt = [...dd.querySelectorAll('.ant-select-item-option')].find((o) => /elave\\s*deyer|\\bedv\\b/i.test(fold(o.innerText || '')));
+          if (opt) { opt.click(); return true; }
+          return false;
+        })()`).catch(() => false);
+        if (picked) {
+          await sleepInterruptible(950, expectedGen);
+          await waitInFlightLoad(win, 5000).catch(() => {});
+          break;
+        }
+        try { win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' }); } catch (_) {}
+        await sleepInterruptible(150, expectedGen);
+      }
+    };
+
+    await tryFilterDeclarationsToVat();
 
     const scanTableAcrossPages = async (stopEarlyFn) => {
       let targetWin = win;
@@ -2320,6 +2409,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         }
       }
       candidates.sort((a, b) => {
+        if (wantVat && a.isExplicitVat !== b.isExplicitVat) return b.isExplicitVat ? 1 : -1;
         if (periodOpt?.year && !periodOpt?.month && a.pMonth && b.pMonth && a.pMonth !== b.pMonth) {
           return b.pMonth - a.pMonth;
         }
@@ -2343,15 +2433,49 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     const hintColMatch = (stepHint.selectors || []).join(' ').match(/td[^>\s]*:nth-of-type\((\d+)\)/i);
     const hintColIdx = hintColMatch ? Math.max(0, Number(hintColMatch[1]) - 1) : -1;
     const isTdStep = String(stepHint.tag || '').toLowerCase() === 'td';
-    const wantVat = docType === 'vergi_evezlesen'
-      || /\/declaration\/type\/vat\b/i.test(String(nextStep?.href || ''))
-      || /appendix-1-electronic-invoice/i.test(String(nextStep?.href || ''));
+
+    const verifyOpenedVatDeclaration = async (checkWin) => {
+      if (!wantVat || !checkWin || checkWin.isDestroyed()) return { state: 'vat', reason: '' };
+      const deadline = Date.now() + 2600;
+      while (Date.now() < deadline) {
+        if (expectedGen !== localSyncGen || checkWin.isDestroyed()) return { state: 'unknown', reason: 'cancelled' };
+        const winUrl = checkWin.webContents.getURL() || '';
+        const winTitle = (() => { try { return checkWin.getTitle() || ''; } catch (_) { return ''; } })();
+        let pageText = '';
+        let hasVatLink = false;
+        try {
+          for (const f of checkWin.webContents.mainFrame.framesInSubtree || []) {
+            const info = await f.executeJavaScript(`(() => ({
+              txt: String(document.body?.innerText || '').slice(0, 3500),
+              hasVatLink: Boolean(document.querySelector('a[data-testid="link-appendix1ElectronicInvoice"], a[href*="appendix-1-electronic-invoice"]')),
+            }))()`).catch(() => null);
+            if (info) {
+              pageText += ' ' + info.txt;
+              if (info.hasVatLink) hasVatLink = true;
+            }
+          }
+        } catch (_) {}
+        const lowAll = `${winTitle} ${pageText}`.replace(/İ/g, 'i').toLowerCase().replace(/ə/g, 'e').replace(/ü/g, 'u').replace(/ö/g, 'o').replace(/ğ/g, 'g').replace(/ş/g, 's').replace(/ç/g, 'c').replace(/ı/g, 'i').replace(/\u0307/g, '');
+        if (/\/declaration\/type\//i.test(winUrl) && !/\/declaration\/type\/vat\b/i.test(winUrl)) {
+          return { state: 'non_vat', reason: winTitle || winUrl };
+        }
+        if (/beyanname\s*-\s*omv|odeme\s*menbeyinde\s*tutulan|sadelesdirilmis\s*vergi|menfeet\s*verg|gelir\s*verg|emlak\s*verg|torpaq\s*verg|meden\s*verg|kend\s*teserrufati\s*mehsullarinin/.test(lowAll)) {
+          return { state: 'non_vat', reason: winTitle || 'Qeyri-ƏDV bəyannaməsi' };
+        }
+        if (hasVatLink || /elave\s*deyer\s*vergisi|evezlesdirme\s*ucun\s*elektron\s*qaimeler/.test(lowAll)) {
+          return { state: 'vat', reason: '' };
+        }
+        await sleepInterruptible(500, expectedGen);
+      }
+      return { state: 'unknown', reason: 'ƏDV başlığı təsdiqlənmədi' };
+    };
 
     const listUrlBefore = targetWin.webContents.getURL() || '';
-    const maxTries = wantVat ? Math.min(candidates.length, 6) : Math.min(candidates.length, 2);
+    const maxTries = wantVat ? Math.min(candidates.length, 12) : Math.min(candidates.length, 2);
     const preferDblFirst = Number(stepHint?.clickCount || 1) >= 2;
     let best = null;
     let lastDiag = '';
+    let rejectedNonVatCount = 0;
 
     for (let ci = 0; ci < maxTries; ci++) {
       const cand = candidates[ci];
@@ -2479,22 +2603,38 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         const newestChild = [...childWins].pop();
         if (newestChild && !newestChild.isDestroyed()) await waitInFlightLoad(newestChild, 6000).catch(() => {});
         await sleepInterruptible(500, expectedGen);
+        if (wantVat) {
+          const chk = await verifyOpenedVatDeclaration(newestChild);
+          if (chk.state !== 'vat') {
+            rejectedNonVatCount++;
+            await syncReport({ logLine: `Ötürüldü (ƏDV bəyannaməsi deyil: ${chk.reason || cand.declNo || ''}).` }).catch(() => {});
+            try { if (newestChild && !newestChild.isDestroyed()) newestChild.close(); } catch (_) {}
+            childWins.delete(newestChild);
+            continue;
+          }
+        }
         best = cand;
         break;
       }
 
       if (urlNow !== listUrlBefore) {
-        if (wantVat && /\/declaration\/type\//i.test(urlNow) && !/\/declaration\/type\/vat\b/i.test(urlNow)) {
-          await loadAndWait(targetWin, listUrlBefore, 8000).catch(() => {});
-          for (let rw = 0; rw < 10; rw++) {
-            await sleepInterruptible(400, expectedGen);
-            const rScan = await targetWin.webContents.mainFrame.executeJavaScript(scanPageJs).catch(() => null);
-            if (rScan?.rows?.length) {
-              targetFrame = targetWin.webContents.mainFrame;
-              break;
+        if (wantVat) {
+          const chk = await verifyOpenedVatDeclaration(targetWin);
+          if (chk.state !== 'vat') {
+            rejectedNonVatCount++;
+            await syncReport({ logLine: `Ötürüldü (ƏDV bəyannaməsi deyil: ${chk.reason || cand.declNo || ''}).` }).catch(() => {});
+            await loadAndWait(targetWin, listUrlBefore, 8000).catch(() => {});
+            await tryFilterDeclarationsToVat();
+            for (let rw = 0; rw < 10; rw++) {
+              await sleepInterruptible(400, expectedGen);
+              const rScan = await targetWin.webContents.mainFrame.executeJavaScript(scanPageJs).catch(() => null);
+              if (rScan?.rows?.length) {
+                targetFrame = targetWin.webContents.mainFrame;
+                break;
+              }
             }
+            continue;
           }
-          continue;
         }
         best = cand;
         break;
@@ -2502,6 +2642,13 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     }
 
     if (!best) {
+      if (wantVat && rejectedNonVatCount > 0 && rejectedNonVatCount >= maxTries) {
+        return {
+          ok: false,
+          notVatForPeriod: true,
+          error: `Seçilmiş dövr (${resolvedPeriodLabel || periodOpt.azLabel || ''}) üzrə ƏDV bəyannaməsi tapılmadı (digər vergi hesabatları ötürüldü).`,
+        };
+      }
       if (lastDiag) await syncReport({ logLine: `Cədvəl klik diaqnostikası: ${lastDiag}` }).catch(() => {});
       return { ok: false, error: 'Seçilmiş bəyannamə sətri açılmadı (səhifə dəyişmədi).' };
     }
@@ -2545,12 +2692,27 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       for (const s of sels) {
         try {
           const found = document.querySelector(s);
-          if (found && vis(found)) { el = found; break; }
+          if (found && vis(found)) {
+            if (!/#|data-testid|href\\*/i.test(s) && wantTxt.length >= 6) {
+              const gotTxt = fold(found.innerText || found.getAttribute('aria-label') || found.title || '');
+              const gotHref = String(found.getAttribute('href') || '').toLowerCase();
+              const toks = wantTxt.split(' ').filter((w) => w.length >= 4 && !/^\\d+$/.test(w));
+              const txtOverlap = toks.some((w) => gotTxt.includes(w));
+              const hrefTail = wantHref ? (wantHref.split('?')[0].split('/').pop() || '').toLowerCase() : '';
+              const hrefOverlap = Boolean(hrefTail && gotHref.includes(hrefTail));
+              if (!txtOverlap && !hrefOverlap) continue;
+            }
+            el = found;
+            break;
+          }
         } catch (_) {}
       }
       const isDlKind = wantKind === 'download_excel' || wantKind === 'download_xml';
+      if (el && isDlKind && (el.disabled || el.getAttribute('aria-disabled') === 'true' || /\\bdisabled\\b/i.test(el.className || ''))) {
+        el = null;
+      }
       if (!el && isDlKind) {
-        const btns = [...document.querySelectorAll('a,button,[role="button"]')].filter(vis);
+        const btns = [...document.querySelectorAll('a,button,[role="button"]')].filter((b) => vis(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true');
         if (wantKind === 'download_xml') {
           el = btns.find((b) => /\\bxml\\b|xml\\s*endir/i.test(clean(b.innerText + ' ' + (b.title || '') + ' ' + (b.getAttribute('aria-label') || '') + ' ' + (b.className || ''))));
         }
@@ -2767,6 +2929,9 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       if (excelPath) {
         try {
           const parsed = await parseDownloadedDataFile(excelPath, path.basename(excelPath), docType);
+          if (parsed?.wrongDeclType) {
+            return { ok: false, notVatDecl: true, error: `Endirilən XML ƏDV bəyannaməsi deyil (${parsed.kodVer || 'başqa vergi növü'}).` };
+          }
           const periodLabel = chosenRowInfo?.periodLabel || parsed.xmlMeta?.periodLabel || actPeriod.azLabel || '';
           const xmlDeclType = parsed.xmlMeta?.beyannameTipiAz || '';
           const meta = {
@@ -2901,6 +3066,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       let totalNew = 0;
       let totalUpd = 0;
       const okPeriods = [];
+      const failedPeriods = [];
       let lastErr = '';
 
       for (let mi = 0; mi < targetMonths.length; mi++) {
@@ -2933,16 +3099,26 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           targetTitle: flow.title,
         }, expectedGen);
         if (!rowRes.ok) {
+          if (rowRes.notVatForPeriod) {
+            await syncReport({ logLine: `${flow.title || docType} (${tm.azLabel}): ƏDV yoxdur (başqa hesabatlar ötürüldü)` }).catch(() => {});
+            continue;
+          }
           lastErr = rowRes.error || lastErr;
-          await syncReport({ logLine: `${flow.title || docType} (${tm.azLabel}): ötürüldü — ${rowRes.error || ''}` }).catch(() => {});
+          failedPeriods.push(`${tm.azLabel} (${lastErr})`);
+          await syncReport({ logLine: `${flow.title || docType} (${tm.azLabel}): xəta — ${lastErr}` }).catch(() => {});
           continue;
         }
         await reportMacro(`${flow.title || docType} (${mi + 1}/${targetMonths.length}: ${tm.azLabel})`, `${flow.title || docType}: sətir açıldı (${tm.azLabel} · ${rowRes.declType || ''})`);
         const subRes = await _continueMacroActions(openIdx + 1, rowRes, null, mPeriod);
         if (subRes?.aborted) return subRes;
         if (!subRes?.ok) {
+          if (subRes?.notVatDecl) {
+            await syncReport({ logLine: `${flow.title || docType} (${tm.azLabel}): ƏDV XML deyil, ötürüldü` }).catch(() => {});
+            continue;
+          }
           lastErr = subRes?.error || lastErr;
-          await syncReport({ logLine: `${flow.title || docType} (${tm.azLabel}): xəta — ${subRes?.error || ''}` }).catch(() => {});
+          failedPeriods.push(`${tm.azLabel} (${lastErr})`);
+          await syncReport({ logLine: `${flow.title || docType} (${tm.azLabel}): xəta — ${lastErr}` }).catch(() => {});
           continue;
         }
         totalRows += Number(subRes.rowCount || 0);
@@ -2952,7 +3128,17 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       }
 
       if (!okPeriods.length) {
-        return { ok: false, notFoundForPeriod: true, error: lastErr || `Seçilmiş dövr (${periodOpt.azLabel}) üzrə bəyannamə / sənəd tapılmadı.` };
+        return { ok: false, notFoundForPeriod: true, error: lastErr || `Seçilmiş dövr (${periodOpt.azLabel}) üzrə ƏDV bəyannaməsi tapılmadı.` };
+      }
+      if (failedPeriods.length) {
+        return {
+          ok: false,
+          partialOk: true,
+          rowCount: totalRows,
+          dbStats: { new_count: totalNew, updated_count: totalUpd },
+          periodLabel: okPeriods.join(', '),
+          error: `Əvəzləşmə qismən yükləndi (${okPeriods.join(', ')}: ${totalRows}), xəta olanlar: ${failedPeriods.join('; ')}`,
+        };
       }
       return {
         ok: true,
