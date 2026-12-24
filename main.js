@@ -349,6 +349,7 @@ function createTray() {
 
 async function createWindow() {
   const iconPath = fs.existsSync(ICON_ICO) ? ICON_ICO : ICON_PNG;
+  const isSilentTest = process.env.PM_TEST_SILENT === '1';
   mainWindow = new BrowserWindow({
     width: 1180,
     height: 740,
@@ -359,6 +360,7 @@ async function createWindow() {
     backgroundColor: '#f4f6f9',
     autoHideMenuBar: true,
     show: false,
+    ...(isSilentTest ? { x: -3200, y: -3200, skipTaskbar: true } : {}),
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
@@ -404,7 +406,12 @@ async function createWindow() {
 
   portalEngine.startBridgeLoop();
   await mainWindow.loadURL(APP_URL);
-  mainWindow.show();
+  if (isSilentTest) {
+    mainWindow.setPosition(-3200, -3200);
+    mainWindow.showInactive();
+  } else {
+    mainWindow.show();
+  }
 
   mainWindow.on('closed', () => {
     mainWindow = null;
@@ -421,7 +428,7 @@ app.whenReady().then(async () => {
   setupUpdater();
   portalEngine.registerHandlers();
   await startBackend();
-  createTray();
+  if (process.env.PM_TEST_SILENT !== '1') createTray();
   await createWindow();
 });
 

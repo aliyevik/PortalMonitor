@@ -16,14 +16,14 @@ const PAGE_OVERLAY_JS = `
   const bar = document.createElement('div');
   bar.id = '__pmFloatingBar';
   bar.style.cssText = [
-    'position:fixed', 'right:16px', 'bottom:16px', 'z-index:2147483647',
+    'position:fixed', 'left:16px', 'bottom:14px', 'z-index:2147483647',
     'background:rgba(15,36,62,0.95)', 'color:#fff', 'padding:7px 11px', 'border-radius:10px',
     'box-shadow:0 6px 20px rgba(15,36,62,0.38)', 'font-family:Segoe UI,sans-serif',
     'font-size:12px', 'display:flex', 'align-items:center', 'gap:7px', 'flex-wrap:wrap',
-    'border:1px solid rgba(255,255,255,0.14)', 'max-width:96vw',
+    'border:1px solid rgba(255,255,255,0.14)', 'max-width:96vw', 'user-select:none',
   ].join(';');
   bar.innerHTML =
-    '<span id="__pmBrandTxt" style="font-weight:700;">PortalMonitor</span>' +
+    '<span id="__pmBrandTxt" title="Paneli sürükləyib yerini dəyişin" style="font-weight:700;cursor:grab;padding-right:4px;">PortalMonitor</span>' +
     '<button id="__pmBtnBack" title="Portalda əvvəlki səhifəyə qayıt" style="background:rgba(255,255,255,0.18);color:#fff;border:none;border-radius:5px;padding:4px 8px;cursor:pointer;font-size:11px;font-weight:600;">← Geri</button>' +
     '<button id="__pmGoVergi" style="background:rgba(255,255,255,0.14);color:#fff;border:none;border-radius:5px;padding:4px 8px;cursor:pointer;font-size:11px;">Vergi</button>' +
     '<button id="__pmGoEmas" style="background:rgba(255,255,255,0.14);color:#fff;border:none;border-radius:5px;padding:4px 8px;cursor:pointer;font-size:11px;">ƏMAS</button>' +
@@ -87,6 +87,39 @@ const PAGE_OVERLAY_JS = `
     }
     bar.querySelector('#__pmBtnHideBar').textContent = compact ? '–' : '+';
   });
+
+  const dragHandle = bar.querySelector('#__pmBrandTxt');
+  if (dragHandle) {
+    let dragging = false;
+    let dx = 0;
+    let dy = 0;
+    dragHandle.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0) return;
+      dragging = true;
+      const r = bar.getBoundingClientRect();
+      dx = ev.clientX - r.left;
+      dy = ev.clientY - r.top;
+      bar.style.left = Math.max(8, r.left) + 'px';
+      bar.style.top = Math.max(8, r.top) + 'px';
+      bar.style.right = 'auto';
+      bar.style.bottom = 'auto';
+      dragHandle.style.cursor = 'grabbing';
+      try { dragHandle.setPointerCapture(ev.pointerId); } catch (_) {}
+      ev.preventDefault();
+    });
+    window.addEventListener('pointermove', (ev) => {
+      if (!dragging) return;
+      const maxX = Math.max(8, window.innerWidth - bar.offsetWidth - 8);
+      const maxY = Math.max(8, window.innerHeight - bar.offsetHeight - 8);
+      bar.style.left = Math.min(maxX, Math.max(8, ev.clientX - dx)) + 'px';
+      bar.style.top = Math.min(maxY, Math.max(8, ev.clientY - dy)) + 'px';
+    });
+    window.addEventListener('pointerup', () => {
+      if (!dragging) return;
+      dragging = false;
+      dragHandle.style.cursor = 'grab';
+    });
+  }
 })();
 `;
 
@@ -1259,7 +1292,8 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             resolve(state === 'completed' ? dlTempPath : null);
           });
         };
-        win.webContents.session.once('will-download', onDl);
+        const dlSes = (tgtWin && !tgtWin.isDestroyed() ? tgtWin.webContents.session : null) || win.webContents.session;
+        dlSes.once('will-download', onDl);
       });
 
       const attrSel = info?.attrSel || '[data-pm-excel-dl="1"]';
@@ -1331,9 +1365,12 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
   }
 
   function setVisible(visible) {
-    currentVisible = Boolean(visible);
+    const isSilentTest = process.env.PM_TEST_SILENT === '1';
+    currentVisible = isSilentTest ? false : Boolean(visible);
     if (portalWin && !portalWin.isDestroyed()) {
-      if (currentVisible) {
+      if (isSilentTest) {
+        try { portalWin.setPosition(-3200, -3200); portalWin.showInactive(); } catch (_) {}
+      } else if (currentVisible) {
         if (portalWin.isMinimized()) portalWin.restore();
         portalWin.show();
         portalWin.focus();
@@ -1351,7 +1388,8 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     const prevIntent = activePortalIntent;
     if (reqPortal !== 'other') activePortalIntent = reqPortal;
 
-    const wantShow = opts.show !== undefined ? Boolean(opts.show) : true;
+    const isSilentTest = process.env.PM_TEST_SILENT === '1';
+    const wantShow = isSilentTest ? true : (opts.show !== undefined ? Boolean(opts.show) : true);
     const targetPart = opts.partition ? String(opts.partition) : (currentPartition || PARTITION);
 
     if (portalWin && !portalWin.isDestroyed() && (opts.recreate || targetPart !== currentPartition)) {
@@ -1362,7 +1400,9 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
 
     if (portalWin && !portalWin.isDestroyed()) {
       currentVisible = wantShow;
-      if (wantShow) {
+      if (isSilentTest) {
+        try { portalWin.setPosition(-3200, -3200); portalWin.showInactive(); } catch (_) {}
+      } else if (wantShow) {
         if (portalWin.isMinimized()) portalWin.restore();
         portalWin.show();
         portalWin.focus();
@@ -1389,6 +1429,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       minWidth: 960,
       minHeight: 640,
       show: wantShow,
+      ...(isSilentTest ? { x: -3200, y: -3200, skipTaskbar: true } : {}),
       title: 'PortalMonitor · Daxili Portal Brauzeri',
       icon: iconPath,
       autoHideMenuBar: false,
@@ -1410,7 +1451,8 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           overrideBrowserWindowOptions: {
             width: 1000,
             height: 760,
-            show: currentVisible,
+            show: currentVisible || isSilentTest,
+            ...(isSilentTest ? { x: -3200, y: -3200, skipTaskbar: true } : {}),
             icon: iconPath,
             webPreferences: {
               partition: currentPartition,
@@ -1428,6 +1470,9 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     });
 
     portalWin.webContents.on('did-create-window', (cw) => {
+      if (process.env.PM_TEST_SILENT === '1') {
+        try { cw.setPosition(-3200, -3200); } catch (_) {}
+      }
       childWins.add(cw);
       cw.on('closed', () => childWins.delete(cw));
       const injectCw = async () => {
@@ -1541,6 +1586,272 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     return snap;
   }
 
+  function decodeXmlEntities(s) {
+    return String(s || '')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&apos;/g, "'")
+      .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+      .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+      .replace(/&amp;/g, '&');
+  }
+
+  function parseXmlSimple(xmlStr) {
+    const src = String(xmlStr || '').replace(/^\uFEFF/, '');
+    const root = { name: '__root__', rawName: '__root__', attrs: {}, children: [], text: '' };
+    const stack = [root];
+    let pos = 0;
+    const len = src.length;
+    while (pos < len) {
+      const lt = src.indexOf('<', pos);
+      if (lt === -1) {
+        if (pos < len) stack[stack.length - 1].text += decodeXmlEntities(src.slice(pos));
+        break;
+      }
+      if (lt > pos) {
+        stack[stack.length - 1].text += decodeXmlEntities(src.slice(pos, lt));
+      }
+      if (src.startsWith('<!--', lt)) {
+        const end = src.indexOf('-->', lt + 4);
+        pos = end === -1 ? len : end + 3;
+        continue;
+      }
+      if (src.startsWith('<![CDATA[', lt)) {
+        const end = src.indexOf(']]>', lt + 9);
+        const cdata = end === -1 ? src.slice(lt + 9) : src.slice(lt + 9, end);
+        stack[stack.length - 1].text += cdata;
+        pos = end === -1 ? len : end + 3;
+        continue;
+      }
+      if (src.startsWith('<?', lt)) {
+        const end = src.indexOf('?>', lt + 2);
+        pos = end === -1 ? len : end + 2;
+        continue;
+      }
+      if (src.startsWith('<!', lt)) {
+        const end = src.indexOf('>', lt + 2);
+        pos = end === -1 ? len : end + 1;
+        continue;
+      }
+      let gt = lt + 1;
+      let quote = '';
+      while (gt < len) {
+        const ch = src[gt];
+        if (quote) {
+          if (ch === quote) quote = '';
+        } else if (ch === '"' || ch === "'") {
+          quote = ch;
+        } else if (ch === '>') {
+          break;
+        }
+        gt++;
+      }
+      if (gt >= len) break;
+      const rawTag = src.slice(lt + 1, gt).trim();
+      pos = gt + 1;
+      if (!rawTag) continue;
+      if (rawTag.startsWith('/')) {
+        const closeName = rawTag.slice(1).trim().split(':').pop();
+        for (let idx = stack.length - 1; idx >= 1; idx--) {
+          if (stack[idx].name === closeName) {
+            stack.length = idx;
+            break;
+          }
+        }
+        continue;
+      }
+      const selfClose = rawTag.endsWith('/');
+      const cleanTag = selfClose ? rawTag.slice(0, -1).trim() : rawTag;
+      const spIdx = cleanTag.search(/\s/);
+      const fullName = spIdx === -1 ? cleanTag : cleanTag.slice(0, spIdx);
+      const localName = fullName.split(':').pop();
+      const attrs = {};
+      if (spIdx !== -1) {
+        const attrStr = cleanTag.slice(spIdx + 1);
+        const attrRe = /([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+        let m;
+        while ((m = attrRe.exec(attrStr)) !== null) {
+          attrs[m[1]] = decodeXmlEntities(m[2] !== undefined ? m[2] : (m[3] || ''));
+        }
+      }
+      const node = { name: localName, rawName: fullName, attrs, children: [], text: '' };
+      stack[stack.length - 1].children.push(node);
+      if (!selfClose) stack.push(node);
+    }
+    return root.children[0] || root;
+  }
+
+  function findXmlNode(node, targetName) {
+    if (!node) return null;
+    const want = String(targetName || '').toLowerCase();
+    if (String(node.name || '').toLowerCase() === want) return node;
+    for (const ch of node.children || []) {
+      const hit = findXmlNode(ch, want);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  function getXmlChildText(node, targetName) {
+    if (!node) return '';
+    const want = String(targetName || '').toLowerCase();
+    const direct = (node.children || []).find((c) => String(c.name || '').toLowerCase() === want);
+    if (direct) return String(direct.text || '').trim();
+    const nested = findXmlNode(node, want);
+    return nested ? String(nested.text || '').trim() : '';
+  }
+
+  function formatXmlDateValue(raw) {
+    const s = String(raw || '').trim();
+    const m8 = s.match(/^(\d{2})(\d{2})(\d{4})$/);
+    if (m8 && Number(m8[1]) >= 1 && Number(m8[1]) <= 31 && Number(m8[2]) >= 1 && Number(m8[2]) <= 12) {
+      return `${m8[1]}.${m8[2]}.${m8[3]}`;
+    }
+    const mIso = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (mIso) return `${mIso[3]}.${mIso[2]}.${mIso[1]}`;
+    return s;
+  }
+
+  function isDataXmlFile(filePath, origName = '') {
+    try {
+      const buf = fs.readFileSync(filePath);
+      if (!buf || !buf.length) return false;
+      if ((buf[0] === 0x50 && buf[1] === 0x4B) || (buf[0] === 0xD0 && buf[1] === 0xCF)) return false;
+      const head = buf.subarray(0, 1024).toString('utf8').replace(/^\uFEFF/, '').trimStart();
+      if (/^<!doctype\s+html\b|^<html\b|<table\b|<tr\b/i.test(head) && !/^<\?xml\b/i.test(head)) return false;
+      if (/schemas-microsoft-com:office:spreadsheet|<(?:\w+:)?Workbook[\s>]/i.test(head)) return false;
+      if (/\.xml$/i.test(String(origName || filePath || ''))) return head.startsWith('<');
+      return /^<\?xml\b|^<(?:beyanname|ozel|export|data|records|items)\b/i.test(head);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function parseXmlDeclarationFile(filePath, docType = 'vergi_evezlesen') {
+    const xmlStr = fs.readFileSync(filePath, 'utf8');
+    const doc = parseXmlSimple(xmlStr);
+    const donemNode = findXmlNode(doc, 'donem');
+    const yil = getXmlChildText(donemNode, 'yil');
+    const ay = getXmlChildText(donemNode, 'ay');
+    const periodLabel = yil && ay ? `${String(ay).padStart(2, '0')}.${yil}` : '';
+    const mukNode = findXmlNode(doc, 'mukellef');
+    const voen = getXmlChildText(mukNode, 'vergiNo').replace(/\D/g, '');
+    const fullName = [
+      getXmlChildText(mukNode, 'soyadi'),
+      getXmlChildText(mukNode, 'adi'),
+      getXmlChildText(mukNode, 'ataAdi'),
+    ].filter(Boolean).join(' ');
+    const genelBey = findXmlNode(findXmlNode(doc, 'genel'), 'beyanname');
+    const tipCode = getXmlChildText(genelBey, 'beyannameTipi');
+    const tipAz = tipCode === '1' ? 'Dəqiqləşdirilmiş' : (tipCode === '2' ? 'Ləğv edilmiş' : (tipCode === '0' ? 'Cari' : ''));
+    const vergiAsilNode = findXmlNode(doc, 'vergiAsil');
+    const declTaxDue = getXmlChildText(vergiAsilNode, 'odenilmeli');
+    const xmlMeta = {
+      isVatDecl: String(doc.name || '').toLowerCase() === 'beyanname',
+      kodVer: doc.attrs?.kodVer || '',
+      periodLabel,
+      voen,
+      fullName,
+      beyannameTipiAz: tipAz,
+      declTaxDue,
+    };
+
+    const fmtAmt = (v) => {
+      const s = String(v ?? '').trim();
+      if (!s) return '';
+      const n = Number(s.replace(',', '.'));
+      return Number.isFinite(n) ? n.toFixed(2) : s;
+    };
+
+    const hesabNode = findXmlNode(doc, 'HesabatDevriEnt');
+    if (hesabNode || (xmlMeta.isVatDecl && docType === 'vergi_evezlesen')) {
+      const headers = [
+        'Sıra №',
+        'Qaimənin seriyası',
+        'Qaimənin nömrəsi',
+        'VÖEN',
+        'Qaimənin yazılma tarixi',
+        'Ümumi məbləğ, manatla',
+        'ƏDV məbləği, manatla',
+        'Ödənilmiş ümumi məbləğ, manatla',
+        'Ödənilmiş ƏDV məbləği, manatla',
+        'Sətir kodu',
+        'Çeşid',
+      ];
+      const rowNodes = (hesabNode?.children || []).filter((c) => String(c.name || '').toLowerCase() === 'row');
+      const rows = rowNodes.map((rn, idx) => {
+        const obj = {};
+        for (const lf of rn.children || []) {
+          obj[String(lf.name || '')] = String(lf.text || '').trim();
+        }
+        return [
+          String(idx + 1),
+          obj.seri || '',
+          obj.no || '',
+          obj.sahisVoen || obj.voen || '',
+          formatXmlDateValue(obj.tarih || obj.tarix || ''),
+          fmtAmt(obj.edvsiz),
+          fmtAmt(obj.edvMeblag),
+          fmtAmt(obj.nagdsizEdvsiz),
+          fmtAmt(obj.nagdsizEdvMeblag),
+          obj.setirKodu || '',
+          obj.cesit ?? '',
+        ];
+      });
+      return { isXml: true, headers, rows, xmlMeta };
+    }
+
+    const candidates = [];
+    const walkGroups = (node) => {
+      const groups = new Map();
+      for (const ch of node.children || []) {
+        if (!ch.children || !ch.children.length) continue;
+        const k = String(ch.name || '');
+        if (!groups.has(k)) groups.set(k, []);
+        groups.get(k).push(ch);
+      }
+      for (const [tag, list] of groups.entries()) {
+        const leafCounts = list.map((it) => (it.children || []).filter((c) => !c.children?.length).length);
+        const avgLeaves = leafCounts.reduce((a, b) => a + b, 0) / Math.max(list.length, 1);
+        if (avgLeaves >= 1) {
+          const bonus = /^(row|item|record|entry|document|invoice|qaim|setir)$/i.test(tag) ? 1000 : 0;
+          candidates.push({ list, score: bonus + list.length * avgLeaves });
+        }
+        for (const it of list) walkGroups(it);
+      }
+    };
+    walkGroups(doc);
+    candidates.sort((a, b) => b.score - a.score);
+    const best = candidates[0]?.list || [];
+    const hdrSet = new Set();
+    const rowMaps = best.map((it) => {
+      const m = {};
+      for (const ch of it.children || []) {
+        if (ch.children?.length) continue;
+        const k = String(ch.name || '').trim();
+        if (!k) continue;
+        hdrSet.add(k);
+        const val = String(ch.text || '').trim();
+        m[k] = /tarix|tarih|date/i.test(k) ? formatXmlDateValue(val) : val;
+      }
+      return m;
+    });
+    const headers = [...hdrSet];
+    const rows = rowMaps.map((m) => headers.map((h) => m[h] ?? ''));
+    return { isXml: true, headers, rows, xmlMeta };
+  }
+
+  async function parseDownloadedDataFile(filePath, origName = '', docType = 'vergi_evezlesen') {
+    if (isDataXmlFile(filePath, origName)) {
+      try {
+        return parseXmlDeclarationFile(filePath, docType);
+      } catch (_) {}
+    }
+    const res = await parseExcelAnyFormat(filePath, docType);
+    return { ...res, isXml: false };
+  }
+
   async function parseExcelAnyFormat(filePath, docType = 'vergi_evezlesen') {
     const parsed = await parseDownloadedExcelFile(filePath, docType).catch(() => ({ headers: [], rows: [] }));
     if (parsed && Array.isArray(parsed.rows) && parsed.rows.length > 0) return parsed;
@@ -1593,18 +1904,21 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       const origName = item.getFilename ? item.getFilename() : 'export.xlsx';
       const safe = String(origName || 'export.xlsx').replace(/[^A-Za-z0-9._-]/g, '_');
       const tmpPath = path.join(os.tmpdir(), `pm_rec_${Date.now()}_${safe}`);
+      const isXmlHint = /\.xml$/i.test(origName);
       try { item.setSavePath(tmpPath); } catch (_) {}
-      setOverlayStatus('Excel faylı analiz edilir...').catch(() => {});
+      setOverlayStatus(isXmlHint ? 'XML faylı analiz edilir...' : 'Excel faylı analiz edilir...').catch(() => {});
       item.once('done', async (_e, state) => {
         try {
           if (state !== 'completed' || !recSession.active) return;
-          const parsed = await parseExcelAnyFormat(tmpPath, recSession.docType || 'vergi_evezlesen');
+          const parsed = await parseDownloadedDataFile(tmpPath, origName, recSession.docType || 'vergi_evezlesen');
+          const actuallyXml = Boolean(isXmlHint || parsed.isXml);
           const last = recSession.steps[recSession.steps.length - 1];
           const dlMeta = {
-            kind: 'download_excel',
+            kind: actuallyXml ? 'download_xml' : 'download_excel',
             fileName: origName,
             previewHeaders: (parsed.headers || []).slice(0, 14),
             previewRowCount: (parsed.rows || []).length,
+            ...(parsed.xmlMeta?.periodLabel ? { xmlPeriod: parsed.xmlMeta.periodLabel } : {}),
           };
           if (last && last.kind === 'click' && Date.now() - Number(last.ts || 0) < 15000) {
             Object.assign(last, dlMeta);
@@ -1613,11 +1927,14 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           }
           recSession.excelPreview = {
             fileName: origName,
+            isXml: actuallyXml,
+            xmlPeriod: parsed.xmlMeta?.periodLabel || '',
             headers: (parsed.headers || []).slice(0, 14),
             rowCount: (parsed.rows || []).length,
             sampleRows: (parsed.rows || []).slice(0, 3),
           };
-          await setOverlayStatus(`✓ Excel tutuldu (${parsed.rows.length} sətir) — Tamamla basa bilərsiniz`);
+          const kindLabel = actuallyXml ? 'XML' : 'Excel';
+          await setOverlayStatus(`✓ ${kindLabel} tutuldu (${parsed.rows.length} sətir) — Tamamla basa bilərsiniz`);
           await broadcastRecState();
         } catch (_) {
         } finally {
@@ -1719,7 +2036,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     await deactivateRecorderEverywhere();
     await setOverlayStatus('✅ Qeyd tamamlandı — proqramda qaydaları seçib saxlayın');
     const snap = await broadcastRecState();
-    if (opts.fromOverlay) {
+    if (opts.fromOverlay && process.env.PM_TEST_SILENT !== '1') {
       try {
         const mw = typeof getMainWindow === 'function' ? getMainWindow() : null;
         if (mw && !mw.isDestroyed()) {
@@ -2020,9 +2337,15 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           if (found && vis(found)) { el = found; break; }
         } catch (_) {}
       }
-      if (!el && wantKind === 'download_excel') {
+      const isDlKind = wantKind === 'download_excel' || wantKind === 'download_xml';
+      if (!el && isDlKind) {
         const btns = [...document.querySelectorAll('a,button,[role="button"]')].filter(vis);
-        el = btns.find((b) => /excel|\\.xlsx|xls|ixrac|export|yüklə|yukle/i.test(clean(b.innerText + ' ' + (b.title || '') + ' ' + (b.getAttribute('aria-label') || '') + ' ' + (b.className || ''))));
+        if (wantKind === 'download_xml') {
+          el = btns.find((b) => /\\bxml\\b|xml\\s*endir/i.test(clean(b.innerText + ' ' + (b.title || '') + ' ' + (b.getAttribute('aria-label') || '') + ' ' + (b.className || ''))));
+        }
+        if (!el) {
+          el = btns.find((b) => /xml|excel|\\.xlsx|xls|ixrac|export|yüklə|yukle|endir/i.test(clean(b.innerText + ' ' + (b.title || '') + ' ' + (b.getAttribute('aria-label') || '') + ' ' + (b.className || ''))));
+        }
       }
       if (!el && wantHref && wantHref !== '#') {
         let p = wantHref;
@@ -2045,7 +2368,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         tag: el.tagName.toLowerCase(),
         x: Math.round(r.left + r.width / 2),
         y: Math.round(r.top + r.height / 2),
-        isExcelCandidate: wantKind === 'download_excel',
+        isExcelCandidate: isDlKind,
       };
     })()`;
 
@@ -2110,14 +2433,17 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
               return { ok: true, win: w, frame: f };
             }
 
-            if (kind === 'download_excel') {
+            if (kind === 'download_excel' || kind === 'download_xml') {
               await f.executeJavaScript(`(() => {
                 document.querySelectorAll('[data-pm-rec-dl]').forEach((n) => n.removeAttribute('data-pm-rec-dl'));
                 const sels = ${JSON.stringify(step.selectors || [])};
                 let el = null;
                 for (const s of sels) { try { const x = document.querySelector(s); if (x) { el = x; break; } } catch (_) {} }
                 if (!el) {
-                  el = [...document.querySelectorAll('a,button,[role="button"]')].find((b) => /excel|\\.xlsx|xls|ixrac|export|yüklə|yukle/i.test((b.innerText || '') + ' ' + (b.title || '') + ' ' + (b.className || '')));
+                  const btns = [...document.querySelectorAll('a,button,[role="button"]')];
+                  const rx = ${kind === 'download_xml' ? '/\\bxml\\b|xml\\s*endir/i' : '/excel|\\.xlsx|xls|ixrac|export|yüklə|yukle/i'};
+                  el = btns.find((b) => rx.test((b.innerText || '') + ' ' + (b.title || '') + ' ' + (b.getAttribute('aria-label') || '') + ' ' + (b.className || '')))
+                    || btns.find((b) => /xml|excel|\\.xlsx|xls|ixrac|export|yüklə|yukle|endir/i.test((b.innerText || '') + ' ' + (b.title || '') + ' ' + (b.getAttribute('aria-label') || '') + ' ' + (b.className || '')));
                 }
                 if (el) el.setAttribute('data-pm-rec-dl', '1');
               })()`).catch(() => {});
@@ -2218,21 +2544,24 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
 
       if (excelPath) {
         try {
-          const parsed = await parseExcelAnyFormat(excelPath, docType);
-          const periodLabel = chosenRowInfo?.periodLabel || periodOpt.azLabel || '';
+          const parsed = await parseDownloadedDataFile(excelPath, path.basename(excelPath), docType);
+          const periodLabel = chosenRowInfo?.periodLabel || parsed.xmlMeta?.periodLabel || periodOpt.azLabel || '';
+          const xmlDeclType = parsed.xmlMeta?.beyannameTipiAz || '';
           const meta = {
             edvPeriod: periodLabel,
-            declType: chosenRowInfo?.declType || '',
+            declType: chosenRowInfo?.declType || xmlDeclType || '',
             declDate: chosenRowInfo?.declDate || '',
             declNo: chosenRowInfo?.declNo || '',
             replaceEdvPeriod: Boolean(docType === 'vergi_evezlesen' && periodLabel),
-            fromPortalExcel: true,
+            fromPortalExcel: !parsed.isXml,
+            fromPortalXml: Boolean(parsed.isXml),
             fromRecordedMacro: true,
           };
           const saveRes = await apiReq('POST', '/api/ext/extract-result', {
             companyId: opts.companyId || comp?.id || 0,
             portal: portalKey,
             docType,
+            ...(!opts.companyId && !comp?.id && parsed.xmlMeta?.voen ? { activeTaxpayer: { voen: parsed.xmlMeta.voen, name: parsed.xmlMeta.fullName || '' } } : {}),
             headers: parsed.headers,
             rows: parsed.rows,
             pagesRead: 1,
@@ -2241,16 +2570,24 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           });
           if (saveRes?.ok) {
             const dbStats = saveRes.data?.dbStats || saveRes.dbStats || {};
-            const msg = `${flow.title || docType}${periodLabel ? ` (${periodLabel})` : ''}: ${parsed.rows.length} sətir (+${dbStats.new_count || 0} yeni, ${dbStats.updated_count || 0} yenilənən)`;
+            const msg = `${flow.title || docType}${periodLabel ? ` (${periodLabel})` : ''}: ${parsed.rows.length} sətir${parsed.isXml ? ' (XML)' : ''} (+${dbStats.new_count || 0} yeni, ${dbStats.updated_count || 0} yenilənən)`;
             await reportMacro(msg, msg);
-            return { ok: true, mode: 'recorded_excel', rowCount: parsed.rows.length, dbStats, periodLabel, declType: chosenRowInfo?.declType || '', empty: parsed.rows.length === 0 };
+            return {
+              ok: true,
+              mode: parsed.isXml ? 'recorded_xml' : 'recorded_excel',
+              rowCount: parsed.rows.length,
+              dbStats,
+              periodLabel,
+              declType: chosenRowInfo?.declType || xmlDeclType || '',
+              empty: parsed.rows.length === 0,
+            };
           }
         } finally {
           try { fs.unlinkSync(excelPath); } catch (_) {}
         }
       }
 
-      if (rules.extractMode !== 'excel') {
+      if (rules.extractMode !== 'excel' && rules.extractMode !== 'xml') {
         const targetW = [...[...childWins].reverse(), win].find((w) => w && !w.isDestroyed()) || win;
         if (docType === 'vergi_evezlesen' && /\/eportal\/invoice\b/i.test(targetW.webContents.getURL() || '')) {
           return { ok: false, error: 'Əvəzləşmə səhifəsi açılmadı (Gələn qaimələr səhifəsində qaldı).' };
@@ -2284,7 +2621,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           declType: chosenRowInfo?.declType || '',
         };
       }
-      return { ok: false, error: `${flow.title || docType}: Excel faylı endirilə bilmədi.` };
+      return { ok: false, error: `${flow.title || docType}: ${rules.extractMode === 'xml' ? 'XML' : 'Excel'} faylı endirilə bilmədi.` };
     }
 
     const firstWorkIdx = Math.max(0, actions.findIndex((a) => !isLoginAuthStep(a)));

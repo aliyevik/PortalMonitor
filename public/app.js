@@ -207,11 +207,20 @@ async function loadModules() {
   } catch (_) {}
 }
 
+function formatExtractModeLabel(mode) {
+  if (mode === 'dom_table') return 'Cədvəl';
+  if (mode === 'xml') return 'XML';
+  if (mode === 'auto') return 'Avtomatik';
+  return 'Excel';
+}
+
 function describeRecStepAz(st) {
   if (!st) return '';
-  if (st.kind === 'download_excel') {
+  if (st.kind === 'download_xml' || st.kind === 'download_excel') {
+    const isXml = st.kind === 'download_xml' || /\.xml$/i.test(st.fileName || '');
     const hdrs = Array.isArray(st.previewHeaders) && st.previewHeaders.length ? ` (${st.previewHeaders.slice(0, 4).join(', ')}...)` : '';
-    return `📊 Excel endirildi: ${st.fileName || 'fayl'} · ${st.previewRowCount || 0} sətir${hdrs}`;
+    const per = st.xmlPeriod ? ` · Dövr: ${st.xmlPeriod}` : '';
+    return `${isXml ? '📄 XML' : '📊 Excel'} endirildi: ${st.fileName || 'fayl'} · ${st.previewRowCount || 0} sətir${per}${hdrs}`;
   }
   if (st.kind === 'open_row') {
     return `📋 Cədvəldən sətir açıldı: ${st.rowActionText || st.text || ''} — "${String(st.rowText || '').slice(0, 75)}"`;
@@ -240,7 +249,7 @@ function renderPilotFlowsList(portalFilter = null) {
     const isMacro = st.mode === 'recorded-macro';
     const actCount = Array.isArray(st.actions) ? st.actions.length : 0;
     const ruleSummary = isMacro
-      ? `Dövr: ${st.rules?.periodMode === 'latest' ? 'Həmişə sonuncu' : (st.rules?.periodMode === 'fixed' ? 'Sabit' : 'Seçilmiş dövr')} · Mənbə: ${st.rules?.extractMode === 'dom_table' ? 'Cədvəl' : 'Excel'}`
+      ? `Dövr: ${st.rules?.periodMode === 'latest' ? 'Həmişə sonuncu' : (st.rules?.periodMode === 'fixed' ? 'Sabit' : 'Seçilmiş dövr')} · Mənbə: ${formatExtractModeLabel(st.rules?.extractMode)}`
       : (st.mode || 'Quraşdırılmış');
     return `<div class="flow-mini-item">
       <div style="min-width:0;flex:1;">
@@ -281,7 +290,7 @@ function renderRecState(rec) {
     } else if (rec.readyToFinalize && steps.length) {
       statusEl.textContent = `✅ ${steps.length} addım qeyd olundu — Qaydaları seçib saxlayın`;
     } else {
-      statusEl.textContent = 'Portalda kliklədiyiniz bütün addımlar (menyu, cədvəl sətri, yeni pəncərə, Excel) avtomatik yazılır.';
+      statusEl.textContent = 'Portalda kliklədiyiniz bütün addımlar (menyu, cədvəl sətri, yeni pəncərə, Excel/XML) avtomatik yazılır.';
     }
   }
   if (listEl) {
@@ -315,12 +324,13 @@ function openRecRulesModal(sourceObj, isEditFlow = false) {
   } else {
     actions = Array.isArray(sourceObj?.steps) ? sourceObj.steps : [];
     const hasOpenRow = actions.some((a) => a.kind === 'open_row');
-    const hasExcel = Boolean(excelPreview || actions.some((a) => a.kind === 'download_excel'));
+    const hasXml = Boolean(excelPreview?.isXml || /\.xml$/i.test(excelPreview?.fileName || '') || actions.some((a) => a.kind === 'download_xml'));
+    const hasExcel = Boolean((excelPreview && !hasXml) || actions.some((a) => a.kind === 'download_excel'));
     existingRules = {
       periodMode: 'selected',
       rowMode: hasOpenRow ? 'period_latest' : 'first',
       declarationPriority: ['kameral', 'deqiq', 'cari'],
-      extractMode: hasExcel ? 'excel' : 'auto',
+      extractMode: hasXml ? 'xml' : (hasExcel ? 'excel' : 'auto'),
       useSyncPeriod: true,
     };
   }
@@ -337,8 +347,9 @@ function openRecRulesModal(sourceObj, isEditFlow = false) {
   };
 
   const hasRowStep = actions.some((a) => a.kind === 'open_row');
+  const isXmlPreview = Boolean(excelPreview?.isXml || /\.xml$/i.test(excelPreview?.fileName || ''));
   const excelInfoHtml = excelPreview
-    ? `<div class="notice ok" style="margin-bottom:10px;">📊 Excel aşkarlandı: <strong>${esc(excelPreview.fileName || 'export.xlsx')}</strong> (${excelPreview.rowCount || 0} sətir)${excelPreview.headers?.length ? ` · Sütunlar: <code>${esc(excelPreview.headers.slice(0, 6).join(', '))}</code>` : ''}</div>`
+    ? `<div class="notice ok" style="margin-bottom:10px;">${isXmlPreview ? '📄 XML' : '📊 Excel'} aşkarlandı: <strong>${esc(excelPreview.fileName || (isXmlPreview ? 'beyanname.xml' : 'export.xlsx'))}</strong> (${excelPreview.rowCount || 0} sətir)${excelPreview.xmlPeriod ? ` · Dövr: <strong>${esc(excelPreview.xmlPeriod)}</strong>` : ''}${excelPreview.headers?.length ? ` · Sütunlar: <code>${esc(excelPreview.headers.slice(0, 6).join(', '))}</code>` : ''}</div>`
     : '';
 
   openModal({
@@ -393,9 +404,10 @@ function openRecRulesModal(sourceObj, isEditFlow = false) {
         <div class="rule-box">
           <label for="ruleRecExtractMode">5. Məlumat haradan götürülsün?</label>
           <select id="ruleRecExtractMode" style="width:100%;">
+            <option value="xml" ${existingRules.extractMode === 'xml' ? 'selected' : ''}>📄 Endirilən XML faylından oxu (Bəyannamə XML)</option>
             <option value="excel" ${existingRules.extractMode === 'excel' ? 'selected' : ''}>📊 Endirilən Excel faylından oxu (Ən dəqiq)</option>
             <option value="dom_table" ${existingRules.extractMode === 'dom_table' ? 'selected' : ''}>📋 Səhifədə açılan Cədvəldən oxu</option>
-            <option value="auto" ${!existingRules.extractMode || existingRules.extractMode === 'auto' ? 'selected' : ''}>⚡ Avtomatik (Excel varsa Excel, yoxsa Cədvəl)</option>
+            <option value="auto" ${!existingRules.extractMode || existingRules.extractMode === 'auto' ? 'selected' : ''}>⚡ Avtomatik (XML / Excel varsa fayldan, yoxsa Cədvəl)</option>
           </select>
         </div>
       </div>
@@ -2372,7 +2384,7 @@ async function loadFlows() {
       if (st.mode === 'recorded-macro') {
         isMacro = true;
         const cnt = Array.isArray(st.actions) ? st.actions.length : 0;
-        stepsDesc = `İnteraktiv Yol (${cnt} addım) · ${st.rules?.extractMode === 'dom_table' ? 'Cədvəl' : 'Excel'}`;
+        stepsDesc = `İnteraktiv Yol (${cnt} addım) · ${formatExtractModeLabel(st.rules?.extractMode)}`;
       } else if (st.mode === 'api-full-invoice') {
         stepsDesc = 'Portal API · Bütün mallar və detallar';
       } else if (st.mode === 'json-capture') {
