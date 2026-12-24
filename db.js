@@ -998,6 +998,19 @@ function reconcileEdvPeriodDocuments(companyId, edvPeriod, keepUniqueKeys = []) 
   const ctx = getCompanyCtx(cid);
   const cdb = ctx.db;
   const keepSet = new Set((keepUniqueKeys || []).map(String));
+  const normPeriodKey = (raw) => {
+    const s = String(raw || '').trim();
+    const mNum = s.match(/^(0?[1-9]|1[0-2])\.(20\d{2})$/);
+    if (mNum) return `${String(Number(mNum[1])).padStart(2, '0')}.${mNum[2]}`;
+    const months = { yanvar: '01', fevral: '02', mart: '03', aprel: '04', may: '05', iyun: '06', iyul: '07', avqust: '08', sentyabr: '09', oktyabr: '10', noyabr: '11', dekabr: '12' };
+    const low = s.replace(/İ/g, 'i').toLowerCase().replace(/ə/g, 'e').replace(/ü/g, 'u').replace(/ö/g, 'o').replace(/ğ/g, 'g').replace(/ş/g, 's').replace(/ç/g, 'c').replace(/ı/g, 'i').replace(/\u0307/g, '');
+    for (const [mn, mm] of Object.entries(months)) {
+      const m = low.match(new RegExp(`\\b${mn}\\b[^0-9]{0,8}(20\\d{2})`));
+      if (m) return `${mm}.${m[1]}`;
+    }
+    return s;
+  };
+  const normTarget = normPeriodKey(period);
   const rows = cdb.prepare(
     "SELECT id, unique_key, payload_json FROM documents WHERE portal = 'vergi' AND doc_type = 'vergi_evezlesen'"
   ).all();
@@ -1006,8 +1019,8 @@ function reconcileEdvPeriodDocuments(companyId, edvPeriod, keepUniqueKeys = []) 
     if (keepSet.has(String(r.unique_key))) continue;
     let pld = {};
     try { pld = JSON.parse(r.payload_json || '{}'); } catch (_) {}
-    const rowPeriod = String(pld['ƏDV dövrü'] || pld.edvPeriod || '').trim();
-    if (rowPeriod === period) staleIds.push(r.id);
+    const rowPeriod = normPeriodKey(pld['ƏDV dövrü'] || pld.edvPeriod || '');
+    if (rowPeriod && rowPeriod === normTarget) staleIds.push(r.id);
   }
   if (!staleIds.length) return 0;
   cdb.exec('BEGIN');

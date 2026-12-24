@@ -2148,27 +2148,186 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     const declPrio = Array.isArray(rules.declarationPriority) && rules.declarationPriority.length
       ? rules.declarationPriority
       : ['kameral', 'deqiq', 'cari'];
-    const maxPages = Math.min(15, Math.max(1, Number(rules.maxPages || 10)));
+    const maxPages = Math.min(30, Math.max(1, Number(rules.maxPages || (opts.scanPeriodsOnly || periodOpt?.allMonthsInYear || periodOpt?.allMonthsInRange ? 25 : 20))));
+    const hintRowTxt = String(stepHint?.rowText || stepHint?.text || '');
+    const hintDeclNoMatch = (hintRowTxt + ' ' + String(nextStep?.href || '')).match(/\b(\d{12,24})\b/);
+    const hintDeclNo = hintDeclNoMatch ? hintDeclNoMatch[1] : '';
+
+    const compareDeclNoDesc = (aNo, bNo) => {
+      const da = String(aNo || '').replace(/\D/g, '');
+      const db = String(bNo || '').replace(/\D/g, '');
+      if (da && db && da !== db) {
+        if (da.length !== db.length) return db.length - da.length;
+        return da < db ? 1 : -1;
+      }
+      return 0;
+    };
+    const sortCandidatesList = (list, includeMonthDesc = false) => {
+      return [...list].sort((a, b) => {
+        if (wantVat && a.isExplicitVat !== b.isExplicitVat) return b.isExplicitVat ? 1 : -1;
+        if (includeMonthDesc && a.pMonth && b.pMonth && a.pMonth !== b.pMonth) {
+          return b.pMonth - a.pMonth;
+        }
+        if (b.maxTs !== a.maxTs) return b.maxTs - a.maxTs;
+        const pa = declPrio.indexOf(a.declKind);
+        const pb = declPrio.indexOf(b.declKind);
+        if (pa !== pb) return (pa === -1 ? 99 : pa) - (pb === -1 ? 99 : pb);
+        const cmpNo = compareDeclNoDesc(a.declNo, b.declNo);
+        if (cmpNo !== 0) return cmpNo;
+        if ((a.page || 0) !== (b.page || 0)) return (a.page || 0) - (b.page || 0);
+        return (a.idx || 0) - (b.idx || 0);
+      });
+    };
 
     const foldHelperJs = `
       const clean = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
       const fold = (s) => clean(s).replace(/İ/g, 'i').toLowerCase().replace(/ə/g, 'e').replace(/ü/g, 'u').replace(/ö/g, 'o').replace(/ğ/g, 'g').replace(/ş/g, 's').replace(/ç/g, 'c').replace(/ı/g, 'i').replace(/\\u0307/g, '');
-      const findNextBtn = () => [...document.querySelectorAll('a,button,[role="button"],li')].find((el) => {
+      const isElVis = (el) => {
+        if (!el) return false;
         const r = el.getBoundingClientRect();
-        if (r.width <= 0 || r.height <= 0) return false;
-        const t = fold(el.innerText || el.getAttribute('aria-label') || el.title || '');
-        const cl = String(el.className || '');
-        const dis = el.disabled || /disabled/i.test(cl) || el.getAttribute('aria-disabled') === 'true';
-        if (dis) return false;
-        return t === 'sonraki' || t === 'novbeti' || t === 'next' || t === '>' || t === '›' || t === '»' || el.getAttribute('rel') === 'next';
-      });
+        const st = getComputedStyle(el);
+        return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none';
+      };
+      const isElDis = (el) => {
+        if (!el) return true;
+        const li = el.closest('li') || el;
+        const inner = el.querySelector ? el.querySelector('button, a') : null;
+        const cls = String(el.className || '') + ' ' + String(li.className || '') + ' ' + String(inner?.className || '');
+        return Boolean(
+          el.disabled
+          || inner?.disabled
+          || el.getAttribute('aria-disabled') === 'true'
+          || li.getAttribute('aria-disabled') === 'true'
+          || /disabled|ant-pagination-disabled|vis-pagination-disabled/i.test(cls)
+        );
+      };
+      const findScopedTable = (wantVatOnly, hRowTxt, hDeclNo) => {
+        const nonVatHeadRx = /\\bmuzdlu\\b|odeme\\s*menbeyinde|\\bomv\\b|sadelesdir|menfeet\\s*verg|gelir\\s*verg|emlak\\s*verg|torpaq\\s*verg|meden\\s*verg|yol\\s*verg|\\baksiz\\b|\\bmdss\\b|sosial\\s*sigort|issizlik|icbari/;
+        const vatHeadRx = /elave\\s*deyer|\\bedv\\b/;
+        const tables = [...document.querySelectorAll('table')].filter((t) => {
+          if (t.parentElement?.closest('table')) return false;
+          const r = t.getBoundingClientRect();
+          return r.width > 50 && r.height > 18 && t.querySelectorAll('tbody tr').length > 0;
+        });
+        if (!tables.length) return { tbl: null, pagRoot: document, tableHeading: '', tableCount: 0 };
+        const getTableHeading = (tbl) => {
+          let cur = tbl;
+          const parts = [];
+          for (let up = 0; up < 6 && cur && cur !== document.body; up++) {
+            let prev = cur.previousElementSibling;
+            let stepsBack = 0;
+            while (prev && stepsBack < 3) {
+              if (prev.querySelector && prev.querySelector('table')) break;
+              const pt = clean(prev.innerText || '');
+              if (pt && pt.length >= 3 && pt.length <= 240) {
+                parts.push(pt);
+                break;
+              }
+              prev = prev.previousElementSibling;
+              stepsBack++;
+            }
+            const p = cur.parentElement;
+            if (!p || p === document.body) break;
+            if (p.querySelectorAll('table').length > 1) break;
+            const hd = [...p.querySelectorAll('h1,h2,h3,h4,h5,.ant-card-head-title,.ant-collapse-header,[class*="title"],[class*="heading"],[class*="header"]')]
+              .filter((h) => !tbl.contains(h) && !h.contains(tbl) && !h.closest('table, thead, .ant-pagination'));
+            for (const h of hd) {
+              const txt = clean(h.innerText || '');
+              if (txt.length >= 3 && txt.length <= 240) parts.push(txt);
+            }
+            cur = p;
+          }
+          return fold(parts.join(' | '));
+        };
+        const getPagRoot = (tbl) => {
+          let cur = tbl;
+          for (let up = 0; up < 6 && cur && cur !== document.body; up++) {
+            if (cur.querySelectorAll('table').length > 1) break;
+            if (cur.querySelector('.ant-pagination, ul.pagination, .pagination, [class*="pagination"], [rel="next"], button.next, [aria-label*="next" i], [title*="next" i], [title*="növbəti" i], [title*="novbeti" i]')) {
+              return cur;
+            }
+            if (cur.nextElementSibling && /pagin/i.test(String(cur.nextElementSibling.className || '')) && !cur.nextElementSibling.querySelector('table')) {
+              return (cur.parentElement && cur.parentElement.querySelectorAll('table').length === 1) ? cur.parentElement : cur.nextElementSibling;
+            }
+            cur = cur.parentElement;
+          }
+          return tables.length === 1 ? document : (tbl.closest('.ant-table-wrapper') || tbl.parentElement || document);
+        };
+        let bestTbl = null, bestScore = -999999, bestHeading = '';
+        for (let ti = 0; ti < tables.length; ti++) {
+          const tbl = tables[ti];
+          const heading = getTableHeading(tbl);
+          const bodyTxt = fold([...tbl.querySelectorAll('tbody tr')].slice(0, 8).map((tr) => tr.innerText || '').join(' '));
+          let score = 0;
+          if (wantVatOnly) {
+            if (heading && nonVatHeadRx.test(heading) && !vatHeadRx.test(heading)) score -= 10000;
+            if (heading && vatHeadRx.test(heading)) score += 1000;
+            if (vatHeadRx.test(bodyTxt)) score += 300;
+            if (/kameral|deqiqles|cari/.test(bodyTxt) && /\\b(yanvar|fevral|mart|aprel|may|iyun|iyul|avqust|sentyabr|oktyabr|noyabr|dekabr)\\s+20\\d{2}\\b/.test(bodyTxt)) score += 150;
+          }
+          if (hDeclNo && bodyTxt.includes(String(hDeclNo).toLowerCase())) score += 400;
+          if (hRowTxt && bodyTxt.includes(fold(hRowTxt).slice(0, 28))) score += 200;
+          score -= ti;
+          if (score > bestScore) { bestScore = score; bestTbl = tbl; bestHeading = heading; }
+        }
+        if (wantVatOnly && bestScore < -5000) {
+          return { tbl: null, pagRoot: document, tableHeading: bestHeading, tableCount: tables.length, allTablesNonVat: true };
+        }
+        const chosen = bestTbl || tables[0];
+        return { tbl: chosen, pagRoot: getPagRoot(chosen), tableHeading: bestHeading, tableCount: tables.length, allTablesNonVat: false };
+      };
+      const findActivePage = (root) => {
+        const act = (root || document).querySelector('.ant-pagination-item-active, li.active, .pagination .active, [aria-current="page"]');
+        if (!act) return 0;
+        const n = Number(clean(act.innerText || ''));
+        return Number.isFinite(n) && n > 0 ? n : 0;
+      };
+      const findNextBtn = (root) => {
+        const sc = root || document;
+        const cands = [...sc.querySelectorAll(
+          'li.ant-pagination-next, .ant-pagination-next, button.next, a.next, li.next, [rel="next"], '
+          + '[aria-label*="next" i], [aria-label*="novbeti" i], [aria-label*="növbəti" i], '
+          + '[title*="next" i], [title*="novbeti" i], [title*="növbəti" i], '
+          + 'a, button, [role="button"], li'
+        )];
+        return cands.find((el) => {
+          if (el.closest('#__pmFloatingBar') || !isElVis(el)) return false;
+          if (el.closest('.ant-select, .ant-pagination-options-size-changer')) return false;
+          if (el.matches('li.ant-pagination-next, .ant-pagination-next, button.next, a.next, li.next, [rel="next"]')) {
+            return !isElDis(el);
+          }
+          if (isElDis(el)) return false;
+          const lbl = fold(el.getAttribute('aria-label') || el.getAttribute('title') || '');
+          if (/\\b(next|novbeti|sonraki)\\b|next\\s*page|novbeti\\s*sehife|следующ/.test(lbl)) return true;
+          const txt = fold(el.innerText || '');
+          if (txt === 'sonraki' || txt === 'novbeti' || txt === 'next' || txt === '>' || txt === '›' || txt === '»') return true;
+          if (el.closest('ul.ant-pagination, .ant-pagination, .pagination, [class*="pagination"]') && el.matches('li, button, a')) {
+            if (el.querySelector('.anticon-right, [data-icon="right"], svg[data-icon="right"]')) return true;
+          }
+          return false;
+        }) || null;
+      };
+      const findPageNumBtn = (root, pNum) => {
+        const sc = root || document;
+        const directItem = sc.querySelector('.ant-pagination-item-' + pNum);
+        if (directItem && isElVis(directItem) && !isElDis(directItem)) return directItem;
+        const cands = [...sc.querySelectorAll('.ant-pagination-item, .pagination li, .pagination a, .pagination button, [class*="pagin"] a, [class*="pagin"] button, a, button, [role="button"]')];
+        return cands.find((x) => !x.closest('#__pmFloatingBar, .ant-select, .ant-pagination-options-size-changer') && isElVis(x) && !isElDis(x) && clean(x.innerText || '') === String(pNum)) || null;
+      };
     `;
 
     const scanPageJs = `(() => {
       ${foldHelperJs}
+      const wantVatOnly = ${JSON.stringify(wantVat)};
+      const scope = findScopedTable(wantVatOnly, ${JSON.stringify(hintRowTxt)}, ${JSON.stringify(hintDeclNo)});
+      if (scope.allTablesNonVat) {
+        return { rows: [], hasNext: false, activePage: 0, firstRow: '', isSpinning: false, allTablesNonVat: true };
+      }
       const MONTHS = { yanvar: 1, fevral: 2, mart: 3, aprel: 4, may: 5, iyun: 6, iyul: 7, avqust: 8, sentyabr: 9, oktyabr: 10, noyabr: 11, dekabr: 12 };
       const rows = [];
-      const trs = [...document.querySelectorAll('tbody tr, [role="row"]:not([aria-rowindex="1"])')];
+      const rowScope = scope.tbl || document;
+      const trs = [...rowScope.querySelectorAll('tbody tr, [role="row"]:not([aria-rowindex="1"])')];
+      const scopeHeadVat = /elave\\s*deyer|\\bedv\\b/.test(scope.tableHeading || '');
       for (let i = 0; i < trs.length; i++) {
         const tr = trs[i];
         if (tr.closest('thead')) continue;
@@ -2209,34 +2368,68 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           if (ts > maxTs) { maxTs = ts; declDate = dm[0]; }
         }
         const declKind = /kameral/.test(low) ? 'kameral' : (/deqiq/.test(low) ? 'deqiq' : 'cari');
-        const wantVatOnly = ${JSON.stringify(wantVat)};
-        const isNonVatRow = wantVatOnly && /\\b[1-4](?:-?ci)?\\s*rub\\b|\\bomv\\b|odeme\\s*menbe|sadelesdir|menfeet|gelir\\s*verg|emlak\\s*verg|torpaq\\s*verg|meden|yol\\s*verg|sosial|mdss|issizlik|icbari/.test(low);
-        const isExplicitVat = /elave\\s*deyer|\\bedv\\b/.test(low);
+        const isNonVatRow = wantVatOnly && /\\b[1-4](?:-?ci)?\\s*rub\\b|\\bmuzdlu\\b|\\bomv\\b|odeme\\s*menbe|sadelesdir|menfeet|gelir\\s*verg|emlak\\s*verg|torpaq\\s*verg|meden|yol\\s*verg|sosial|mdss|issizlik|icbari/.test(low);
+        const isExplicitVat = /elave\\s*deyer|\\bedv\\b/.test(low) || (scopeHeadVat && !isNonVatRow);
         const excluded = /legv|silinm|qaralama|imtina|draft|cancel|deleted/.test(low) || isNonVatRow;
         const mDecl = text.match(/sənəd\\s*nömrəsi\\s*[:#]?\\s*([A-Z0-9\\/_-]{6,32})/i) || text.match(/\\b(\\d{12,24})\\b/);
         const declNo = (mDecl && mDecl[1]) || cells.find((c) => /^[A-Z0-9\\/_-]{4,}$/i.test(c) && /\\d/.test(c) && !/^\\d{2}\\.\\d{2}\\./.test(c)) || '';
         rows.push({ idx: i, text: text.slice(0, 280), pYear, pMonth, maxTs, declDate, declKind, excluded, declNo, isExplicitVat });
       }
-      return { rows, hasNext: Boolean(findNextBtn()) };
+      const pagRoot = scope.pagRoot || document;
+      const isSpinning = Boolean(pagRoot.querySelector('.ant-spin-spinning'));
+      return {
+        rows,
+        hasNext: Boolean(findNextBtn(pagRoot)),
+        activePage: findActivePage(pagRoot),
+        firstRow: rows[0]?.text || '',
+        isSpinning,
+        scopeHeadVat,
+      };
     })()`;
 
-    const clickNextJs = `(() => {
+    const clickNextJs = (nextPageHint = 0) => `(() => {
       ${foldHelperJs}
-      const el = findNextBtn();
+      const nHint = ${Number(nextPageHint || 0)};
+      const scope = findScopedTable(${JSON.stringify(wantVat)}, ${JSON.stringify(hintRowTxt)}, ${JSON.stringify(hintDeclNo)});
+      const pagRoot = scope.pagRoot || document;
+      const el = (nHint > 0 && findPageNumBtn(pagRoot, nHint)) || findNextBtn(pagRoot);
       if (!el) return false;
-      el.scrollIntoView({ block: 'center' });
-      const target = el.querySelector('a,button') || el;
+      el.scrollIntoView({ block: 'center', inline: 'nearest' });
+      const target = el.matches('a,button') ? el : (el.querySelector('a,button') || el);
       target.click();
       return true;
     })()`;
 
     const clickPageNumJs = (pNum) => `(() => {
-      const btns = [...document.querySelectorAll('a,button,[role="button"]')];
-      const b = btns.find((x) => String(x.innerText || '').trim() === '${pNum}');
+      ${foldHelperJs}
+      const scope = findScopedTable(${JSON.stringify(wantVat)}, ${JSON.stringify(hintRowTxt)}, ${JSON.stringify(hintDeclNo)});
+      const pagRoot = scope.pagRoot || document;
+      const b = findPageNumBtn(pagRoot, ${Number(pNum)});
       if (!b) return false;
-      b.click();
+      b.scrollIntoView({ block: 'center', inline: 'nearest' });
+      const target = b.matches('a,button') ? b : (b.querySelector('a,button') || b);
+      target.click();
       return true;
     })()`;
+
+    const waitTablePageTransition = async (tWin, tFrame, prevActivePage, prevFirstRow, maxWaitMs = 6000) => {
+      const dl = Date.now() + maxWaitMs;
+      while (Date.now() < dl) {
+        if (expectedGen !== localSyncGen) return null;
+        await sleepInterruptible(200, expectedGen);
+        const snap = await tFrame.executeJavaScript(scanPageJs).catch(() => null);
+        if (!snap) continue;
+        const pageChanged = prevActivePage > 0 && snap.activePage > 0 && snap.activePage !== prevActivePage;
+        const rowChanged = Boolean(snap.firstRow && snap.firstRow !== prevFirstRow);
+        if (!snap.isSpinning && (pageChanged || rowChanged)) {
+          await sleepInterruptible(240, expectedGen);
+          const settled = await tFrame.executeJavaScript(scanPageJs).catch(() => null);
+          return settled || snap;
+        }
+      }
+      await waitInFlightLoad(tWin, 2500).catch(() => {});
+      return await tFrame.executeJavaScript(scanPageJs).catch(() => null);
+    };
 
     const tryFilterDeclarationsToVat = async () => {
       if (!wantVat || opts._skipVatFilter) return;
@@ -2248,10 +2441,10 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         const vis = (el) => { const r = el?.getBoundingClientRect(); return r && r.width > 4 && r.height > 4 && getComputedStyle(el).display !== 'none'; };
         const vatRx = /elave\\s*deyer\\s*vergisi|^edv$/i;
         const tab = [...document.querySelectorAll('a,button,[role="tab"],[role="radio"],.ant-segmented-item,.ant-radio-button-wrapper')].filter(vis)
-          .find((el) => vatRx.test(fold(el.innerText || '')));
+          .find((el) => !el.closest('tbody, .ant-table-wrapper') && vatRx.test(fold(el.innerText || '')));
         if (tab) { tab.click(); return 'tab'; }
         for (const sel of document.querySelectorAll('select')) {
-          if (!vis(sel)) continue;
+          if (!vis(sel) || sel.closest('.ant-pagination, .pagination, [class*="pagination"]')) continue;
           const opt = [...sel.options].find((o) => /elave\\s*deyer|\\bedv\\b/i.test(fold(o.text)));
           if (opt) {
             if (sel.value !== opt.value) {
@@ -2271,15 +2464,16 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       }
       if (tabOrSel === 'already') return;
 
-      // Try Ant-Design .ant-select dropdown filters on /eportal/declarations
+      // Try Ant-Design .ant-select dropdown filters on /eportal/declarations (never pagination size-changer)
       const antSels = await win.webContents.executeJavaScript(`(() => {
         const clean = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
         const fold = (s) => clean(s).replace(/İ/g, 'i').toLowerCase().replace(/ə/g, 'e').replace(/ü/g, 'u').replace(/ö/g, 'o').replace(/ğ/g, 'g').replace(/ş/g, 's').replace(/ç/g, 'c').replace(/ı/g, 'i').replace(/\\u0307/g, '');
         return [...document.querySelectorAll('.ant-select')].map((el, i) => {
+          if (el.closest('.ant-pagination, .pagination, [class*="pagination"], .ant-pagination-options-size-changer')) return { i, ok: false, hint: '' };
           const r = el.getBoundingClientRect();
           const t = fold(el.innerText || '');
           const wrapT = fold((el.closest('.ant-form-item,.ant-col,.field')?.innerText || '').slice(0, 80));
-          return { i, ok: r.width > 50 && r.height > 15 && !/say\\s*\\d+/.test(t) && !/elave\\s*deyer/.test(t), hint: wrapT + ' ' + t };
+          return { i, ok: r.width > 50 && r.height > 15 && !/say\\s*\\d+|\\/\\s*sehife|per\\s*page/.test(t) && !/elave\\s*deyer/.test(t), hint: wrapT + ' ' + t };
         }).filter((x) => x.ok && /vergi|nov|beyanname|butun|hami|sec/.test(x.hint)).slice(0, 3);
       })()`).catch(() => []);
       for (const sInfo of (antSels || [])) {
@@ -2310,10 +2504,11 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
 
     await tryFilterDeclarationsToVat();
 
-    const scanTableAcrossPages = async (stopEarlyFn) => {
+    const scanTableAcrossPages = async (stopEarlyFn, jumpPage = 0) => {
       let targetWin = win;
       let targetFrame = win.webContents.mainFrame;
       let bestRowsCount = -1;
+      let firstRes = null;
       const scanWaitDeadline = Date.now() + 9500;
       while (Date.now() < scanWaitDeadline) {
         if (expectedGen !== localSyncGen) return { ok: false, aborted: true };
@@ -2328,6 +2523,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
               bestRowsCount = res.rows.length;
               targetWin = w;
               targetFrame = f;
+              firstRes = res;
             }
           }
         }
@@ -2337,23 +2533,68 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       if (!targetFrame || bestRowsCount <= 0) return { ok: false, error: 'Sənəd / bəyannamə cədvəli tapılmadı.' };
 
       const allScanned = [];
-      for (let page = 1; page <= maxPages; page++) {
+      const seenPageKeys = new Set();
+      let curRes = firstRes;
+      let curPageNum = firstRes?.activePage || 1;
+
+      const targetStartPage = jumpPage >= 1 ? jumpPage : (curPageNum > 1 ? 1 : 0);
+      if (targetStartPage >= 1 && curPageNum !== targetStartPage) {
+        const directJumped = await targetFrame.executeJavaScript(clickPageNumJs(targetStartPage)).catch(() => false);
+        if (directJumped) {
+          const afterJump = await waitTablePageTransition(targetWin, targetFrame, curPageNum, curRes?.firstRow || '');
+          if (afterJump?.rows?.length) {
+            curRes = afterJump;
+            curPageNum = afterJump.activePage || targetStartPage;
+          }
+        }
+      }
+
+      for (let stepIdx = 1; stepIdx <= maxPages; stepIdx++) {
         if (expectedGen !== localSyncGen) return { ok: false, aborted: true };
-        const res = await targetFrame.executeJavaScript(scanPageJs).catch(() => null);
+        const res = stepIdx === 1 ? (curRes || await targetFrame.executeJavaScript(scanPageJs).catch(() => null)) : await targetFrame.executeJavaScript(scanPageJs).catch(() => null);
         const rows = res?.rows || [];
-        rows.forEach((r) => allScanned.push({ ...r, page }));
-        if (stopEarlyFn && stopEarlyFn(rows, page, allScanned)) break;
-        if (!res?.hasNext || page === maxPages) break;
-        const moved = await targetFrame.executeJavaScript(clickNextJs).catch(() => false);
+        const effPage = (res?.activePage && res.activePage > 0) ? res.activePage : curPageNum;
+        const pageSig = `${effPage}|${rows.map((r) => r.declNo || r.text.slice(0, 60)).join(';')}`;
+        if (!seenPageKeys.has(pageSig)) {
+          seenPageKeys.add(pageSig);
+          rows.forEach((r) => allScanned.push({ ...r, page: effPage }));
+        }
+        if (stopEarlyFn && stopEarlyFn(rows, effPage, allScanned)) break;
+        if (!res?.hasNext || stepIdx === maxPages) break;
+        const nextHint = effPage > 0 ? effPage + 1 : 0;
+        const moved = await targetFrame.executeJavaScript(clickNextJs(nextHint)).catch(() => false);
         if (!moved) break;
-        await sleepInterruptible(850, expectedGen);
-        await waitInFlightLoad(targetWin, 5000).catch(() => {});
+        const afterNext = await waitTablePageTransition(targetWin, targetFrame, effPage, res?.firstRow || '');
+        if (!afterNext || !afterNext.rows?.length) break;
+        const curRowSig = rows.map((r) => r.declNo || r.text.slice(0, 60)).join(';');
+        const nextRowSig = afterNext.rows.map((r) => r.declNo || r.text.slice(0, 60)).join(';');
+        if (nextRowSig === curRowSig && (!afterNext.activePage || afterNext.activePage === effPage)) break;
+        curPageNum = afterNext.activePage || (effPage + 1);
       }
       return { ok: true, targetWin, targetFrame, allScanned };
     };
 
     if (opts.scanPeriodsOnly) {
-      const scanRes = await scanTableAcrossPages(() => false);
+      let seenTargetYearRows = false;
+      let olderFullPages = 0;
+      const minYear = periodOpt?.customRange && Array.isArray(periodOpt.monthsInRange) && periodOpt.monthsInRange.length
+        ? Math.min(...periodOpt.monthsInRange.map((m) => Number(m.year || 9999)))
+        : (Number(periodOpt?.year) || 0);
+      const scanRes = await scanTableAcrossPages((rows, _page, allScanned) => {
+        if (!minYear) return false;
+        const dated = rows.filter((r) => !r.excluded && r.pYear > 0);
+        if (!dated.length) return false;
+        if (dated.some((r) => r.pYear >= minYear)) {
+          seenTargetYearRows = true;
+          olderFullPages = 0;
+          return false;
+        }
+        if (seenTargetYearRows || allScanned.some((r) => !r.excluded && r.pYear >= minYear)) {
+          olderFullPages++;
+          return olderFullPages >= 2;
+        }
+        return false;
+      });
       if (!scanRes.ok) return scanRes;
       return {
         ok: true,
@@ -2362,14 +2603,39 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       };
     }
 
-    const scanRes = await scanTableAcrossPages((rows, page, allScanned) => {
+    const prefPage = Number(opts.preferredPage || 0);
+    let seenMonthRows = false;
+    let extraMonthPagesAfter = 0;
+    const targetMonthScore = (periodOpt?.year && periodOpt?.month) ? (periodOpt.year * 100 + periodOpt.month) : 0;
+    const scanStopFn = (rows, page, allScanned) => {
       const nonEx = rows.filter((r) => !r.excluded);
-      if (periodOpt?.year && periodOpt?.month) {
-        return nonEx.some((r) => r.pYear === periodOpt.year && r.pMonth === periodOpt.month);
+      if (targetMonthScore) {
+        if (opts.preferredDeclNo && nonEx.some((r) => r.declNo && r.declNo === opts.preferredDeclNo)) return true;
+        const hasTargetOnPage = nonEx.some((r) => (r.pYear * 100 + r.pMonth) === targetMonthScore);
+        if (hasTargetOnPage) seenMonthRows = true;
+        if (seenMonthRows) {
+          const hasStrictlyOlder = nonEx.some((r) => r.pYear > 0 && r.pMonth > 0 && (r.pYear * 100 + r.pMonth) < targetMonthScore);
+          if (!hasTargetOnPage || hasStrictlyOlder) return true;
+          extraMonthPagesAfter++;
+          if (extraMonthPagesAfter >= 2) return true;
+        }
+        return false;
       }
       if (rowMode === 'first' && nonEx.length > 0) return true;
       return !periodOpt?.year && page >= 2 && allScanned.some((r) => !r.excluded);
-    });
+    };
+    let scanRes = await scanTableAcrossPages(scanStopFn, prefPage > 1 ? prefPage : 0);
+    if (scanRes.ok && prefPage > 1 && periodOpt?.year && periodOpt?.month) {
+      const hasMatchAfterJump = (scanRes.allScanned || []).some((r) => !r.excluded && r.pYear === periodOpt.year && r.pMonth === periodOpt.month);
+      if (!hasMatchAfterJump) {
+        // Preferred page shifted; reload or navigate back to page 1 and scan all pages cleanly
+        await scanRes.targetFrame?.executeJavaScript(clickPageNumJs(1)).catch(() => false);
+        await sleepInterruptible(600, expectedGen);
+        seenMonthRows = false;
+        extraMonthPagesAfter = 0;
+        scanRes = await scanTableAcrossPages(scanStopFn, 0);
+      }
+    }
     if (!scanRes.ok) return scanRes;
     let { targetWin, targetFrame } = scanRes;
     const allScanned = scanRes.allScanned;
@@ -2408,16 +2674,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           resolvedPeriodLabel = `${pm}.${py}`;
         }
       }
-      candidates.sort((a, b) => {
-        if (wantVat && a.isExplicitVat !== b.isExplicitVat) return b.isExplicitVat ? 1 : -1;
-        if (periodOpt?.year && !periodOpt?.month && a.pMonth && b.pMonth && a.pMonth !== b.pMonth) {
-          return b.pMonth - a.pMonth;
-        }
-        if (b.maxTs !== a.maxTs) return b.maxTs - a.maxTs;
-        const pa = declPrio.indexOf(a.declKind);
-        const pb = declPrio.indexOf(b.declKind);
-        return (pa === -1 ? 99 : pa) - (pb === -1 ? 99 : pb);
-      });
+      candidates = sortCandidatesList(candidates, Boolean(periodOpt?.year && !periodOpt?.month));
     } else if (rowMode === 'exact' && stepHint?.rowText) {
       const hintTokens = new Set(String(stepHint.rowText).toLowerCase().split(/\s+/).filter((w) => w.length >= 3));
       candidates = [...activeRows].sort((a, b) => {
@@ -2436,36 +2693,51 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
 
     const verifyOpenedVatDeclaration = async (checkWin) => {
       if (!wantVat || !checkWin || checkWin.isDestroyed()) return { state: 'vat', reason: '' };
-      const deadline = Date.now() + 2600;
+      const foldLocal = (s) => String(s || '').replace(/İ/g, 'i').toLowerCase()
+        .replace(/ə/g, 'e').replace(/ü/g, 'u').replace(/ö/g, 'o')
+        .replace(/ğ/g, 'g').replace(/ş/g, 's').replace(/ç/g, 'c')
+        .replace(/ı/g, 'i').replace(/\u0307/g, '').replace(/\s+/g, ' ').trim();
+      const deadline = Date.now() + 2800;
       while (Date.now() < deadline) {
         if (expectedGen !== localSyncGen || checkWin.isDestroyed()) return { state: 'unknown', reason: 'cancelled' };
         const winUrl = checkWin.webContents.getURL() || '';
         const winTitle = (() => { try { return checkWin.getTitle() || ''; } catch (_) { return ''; } })();
         let pageText = '';
+        let headerText = '';
         let hasVatLink = false;
         try {
           for (const f of checkWin.webContents.mainFrame.framesInSubtree || []) {
-            const info = await f.executeJavaScript(`(() => ({
-              txt: String(document.body?.innerText || '').slice(0, 3500),
-              hasVatLink: Boolean(document.querySelector('a[data-testid="link-appendix1ElectronicInvoice"], a[href*="appendix-1-electronic-invoice"]')),
-            }))()`).catch(() => null);
+            const info = await f.executeJavaScript(`(() => {
+              const clean = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
+              const hdrs = [...document.querySelectorAll('h1,h2,h3,[class*="sidebar"] [class*="title"],[class*="side"] h2,[class*="decl"] h1,[class*="decl"] h2,.vis-menu-title-content')]
+                .slice(0, 12).map((x) => clean(x.innerText || '')).filter(Boolean).join(' | ');
+              return {
+                txt: String(document.body?.innerText || '').slice(0, 3500),
+                hdrs: hdrs.slice(0, 600),
+                hasVatLink: Boolean(document.querySelector('a[data-testid="link-appendix1ElectronicInvoice"], a[href*="appendix-1-electronic-invoice"]')),
+              };
+            })()`).catch(() => null);
             if (info) {
               pageText += ' ' + info.txt;
+              headerText += ' ' + info.hdrs;
               if (info.hasVatLink) hasVatLink = true;
             }
           }
         } catch (_) {}
-        const lowAll = `${winTitle} ${pageText}`.replace(/İ/g, 'i').toLowerCase().replace(/ə/g, 'e').replace(/ü/g, 'u').replace(/ö/g, 'o').replace(/ğ/g, 'g').replace(/ş/g, 's').replace(/ç/g, 'c').replace(/ı/g, 'i').replace(/\u0307/g, '');
+        const lowTitle = foldLocal(winTitle);
+        const lowHeaders = foldLocal(headerText);
+        const lowAll = foldLocal(`${winTitle} ${pageText}`);
         if (/\/declaration\/type\//i.test(winUrl) && !/\/declaration\/type\/vat\b/i.test(winUrl)) {
           return { state: 'non_vat', reason: winTitle || winUrl };
         }
-        if (/beyanname\s*-\s*omv|odeme\s*menbeyinde\s*tutulan|sadelesdirilmis\s*vergi|menfeet\s*verg|gelir\s*verg|emlak\s*verg|torpaq\s*verg|meden\s*verg|kend\s*teserrufati\s*mehsullarinin/.test(lowAll)) {
+        if (/beyanname\s*-\s*(omv|sadelesdir|menfeet|gelir|emlak|torpaq|meden|yol|aksiz|muzdlu)\b/.test(lowTitle)
+          || /odeme\s*menbeyinde\s*tutulan\s*vergi|muzdlu\s*isle\s*elaqedar\s*odeme|sadelesdirilmis\s*vergi|menfeet\s*vergisi|gelir\s*vergisi|emlak\s*vergisi|torpaq\s*vergisi|meden\s*vergisi/.test(`${lowTitle} ${lowHeaders} ${lowAll.slice(0, 600)}`)) {
           return { state: 'non_vat', reason: winTitle || 'Qeyri-ƏDV bəyannaməsi' };
         }
-        if (hasVatLink || /elave\s*deyer\s*vergisi|evezlesdirme\s*ucun\s*elektron\s*qaimeler/.test(lowAll)) {
+        if (hasVatLink || /beyanname\s*-\s*edv\b/.test(lowTitle) || /elave\s*deyer\s*vergisi|evezlesdirme\s*ucun\s*elektron\s*qaimeler/.test(lowAll)) {
           return { state: 'vat', reason: '' };
         }
-        await sleepInterruptible(500, expectedGen);
+        await sleepInterruptible(450, expectedGen);
       }
       return { state: 'unknown', reason: 'ƏDV başlığı təsdiqlənmədi' };
     };
@@ -2482,25 +2754,42 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       const curCheck = await targetFrame.executeJavaScript(scanPageJs).catch(() => ({ rows: [] }));
       const onPageAlready = (curCheck.rows || []).some((r) => r.text === cand.text);
       if (!onPageAlready && cand.page) {
-        await targetFrame.executeJavaScript(clickPageNumJs(cand.page)).catch(() => false);
-        await sleepInterruptible(850, expectedGen);
-        await waitInFlightLoad(targetWin, 5000).catch(() => {});
+        const curP = curCheck.activePage || 1;
+        const movedDirect = await targetFrame.executeJavaScript(clickPageNumJs(cand.page)).catch(() => false);
+        if (movedDirect) {
+          await waitTablePageTransition(targetWin, targetFrame, curP, curCheck.firstRow || '');
+        } else if (cand.page > curP) {
+          for (let stepP = curP; stepP < cand.page; stepP++) {
+            const snapBefore = await targetFrame.executeJavaScript(scanPageJs).catch(() => ({ rows: [], firstRow: '', activePage: stepP }));
+            if ((snapBefore.rows || []).some((r) => r.text === cand.text)) break;
+            const okN = await targetFrame.executeJavaScript(clickNextJs(stepP + 1)).catch(() => false);
+            if (!okN) break;
+            await waitTablePageTransition(targetWin, targetFrame, snapBefore.activePage || stepP, snapBefore.firstRow || '');
+          }
+        }
       }
 
       const locateRowTargetJs = `(() => {
-        const clean = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
+        ${foldHelperJs}
+        const scope = findScopedTable(${JSON.stringify(wantVat)}, ${JSON.stringify(hintRowTxt)}, ${JSON.stringify(hintDeclNo)});
+        const rowScope = scope.tbl || document;
         const targetTxt = ${JSON.stringify(cand.text)};
         const hintTxt = ${JSON.stringify(actionHint.toLowerCase())};
         const isTdPref = ${JSON.stringify(isTdStep)};
         const colIdx = ${JSON.stringify(hintColIdx)};
-        const trs = [...document.querySelectorAll('tbody tr, [role="row"]')].filter((t) => !t.closest('thead') && t.getBoundingClientRect().height >= 6);
-        let row = trs.find((t) => clean(t.innerText).slice(0, 280) === targetTxt) || trs[${cand.idx}] || null;
+        const trs = [...rowScope.querySelectorAll('tbody tr, [role="row"]')].filter((t) => !t.closest('thead') && t.getBoundingClientRect().height >= 6);
+        let row = trs.find((t) => clean(t.innerText).slice(0, 280) === targetTxt) || (${cand.declNo ? `trs.find((t) => clean(t.innerText).includes(${JSON.stringify(cand.declNo)}))` : 'null'}) || trs[${cand.idx}] || null;
         if (!row) return null;
         row.scrollIntoView({ block: 'center', inline: 'nearest' });
         const tds = [...row.querySelectorAll('td,[role="cell"]')];
-        const allClickables = [...row.querySelectorAll('a[href],button,[role="button"],[onclick]')].filter((el) => {
+        const allClickables = [...row.querySelectorAll('a,button,[role="button"],[role="link"],[onclick],span,div')].filter((el) => {
           const r = el.getBoundingClientRect();
-          return r.width > 4 && r.height > 4;
+          if (r.width <= 4 || r.height <= 4) return false;
+          if (el.matches('a,button,[role="button"],[role="link"],[onclick]')) return true;
+          try {
+            const st = getComputedStyle(el);
+            return st.cursor === 'pointer' && clean(el.innerText || '').length >= 4 && clean(el.innerText || '').length <= 80 && !el.querySelector('td,tr');
+          } catch (_) { return false; }
         });
         const goodClickables = allClickables.filter((el) => {
           const meta = clean((el.innerText || '') + ' ' + (el.title || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.className || '')).toLowerCase();
@@ -2513,7 +2802,11 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         const declLink = goodClickables.find((c) => /declaration|beyanname|əvəz|evez/i.test(c.getAttribute('href') || ''));
         if (declLink) {
           target = declLink;
-        } else if (!isTdPref && hintTxt) {
+        } else {
+          const titleClickable = goodClickables.find((c) => /\\b(yanvar|fevral|mart|aprel|may|iyun|iyul|avqust|sentyabr|oktyabr|noyabr|dekabr)\\s+20\\d{2}\\b/i.test(fold(c.innerText || '')));
+          if (titleClickable) target = titleClickable;
+        }
+        if (!target && !isTdPref && hintTxt) {
           target = goodClickables.find((c) => clean(c.innerText || c.title || c.getAttribute('aria-label') || '').toLowerCase().includes(hintTxt.slice(0, 24)));
         }
         if (!target && !isTdPref) {
@@ -2532,8 +2825,8 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         target.scrollIntoView({ block: 'center', inline: 'nearest' });
         const rc = target.getBoundingClientRect();
         const isAvoidBtn = (x, y) => Boolean(target.tagName === 'TD' && document.elementFromPoint(x, y)?.closest('button,[role="button"],input,.anticon-copy'));
-        let px = Math.round(rc.left + rc.width * 0.28);
-        const py = Math.round(rc.top + rc.height / 2);
+        let px = target.tagName === 'TD' ? Math.round(rc.left + rc.width * 0.22) : Math.round(rc.left + Math.min(rc.width / 2, 120));
+        const py = target.tagName === 'TD' ? Math.round(rc.top + Math.min(18, rc.height / 2)) : Math.round(rc.top + rc.height / 2);
         if (isAvoidBtn(px, py)) px = Math.round(rc.left + rc.width * 0.72);
         if (isAvoidBtn(px, py)) px = Math.round(rc.left + Math.min(12, rc.width * 0.1));
         const topEl = document.elementFromPoint(px, py);
@@ -2563,7 +2856,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           if (!el) return null;
           el.scrollIntoView({ block: 'center', inline: 'nearest' });
           const rc = el.getBoundingClientRect();
-          return { x: ${pt.x}, y: Math.round(rc.top + rc.height / 2) };
+          return { x: ${pt.x}, y: Math.round(rc.top + Math.min(18, rc.height / 2)) };
         })()`).catch(() => pt);
         await hwDoubleClickPoint(targetWin, pt2 || pt, expectedGen);
         await targetFrame.executeJavaScript(`(() => {
@@ -2637,6 +2930,11 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           }
         }
         best = cand;
+        break;
+      }
+
+      // If this confirmed newer VAT declaration (Kameral/Deqiq) failed to navigate, do not fall back to older Cari for the same period
+      if (wantVat && candidates.length > 1 && cand.isExplicitVat && cand.declKind !== 'cari') {
         break;
       }
     }
@@ -3032,22 +3330,49 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       }
 
       const openSt = actions[openIdx];
-      const disc = await selectAndOpenSmartTableRow(win, { scanPeriodsOnly: true, rules, stepHint: openSt, docType }, expectedGen);
+      const disc = await selectAndOpenSmartTableRow(win, { scanPeriodsOnly: true, periodOpt, rules, stepHint: openSt, nextStep: actions[openIdx + 1] || null, docType }, expectedGen);
       if (!disc.ok) return disc;
       const listUrl = disc.listUrl || win.webContents.getURL() || '';
 
       const allowedSet = periodOpt.customRange
         ? new Set((periodOpt.monthsInRange || []).map((m) => `${m.year}-${String(m.month).padStart(2, '0')}`))
         : null;
+      const cmpDeclNoDesc = (aNo, bNo) => {
+        const da = String(aNo || '').replace(/\D/g, '');
+        const db = String(bNo || '').replace(/\D/g, '');
+        if (da && db && da !== db) {
+          if (da.length !== db.length) return db.length - da.length;
+          return da < db ? 1 : -1;
+        }
+        return 0;
+      };
+      const declPrioArr = Array.isArray(rules.declarationPriority) && rules.declarationPriority.length
+        ? rules.declarationPriority
+        : ['kameral', 'deqiq', 'cari'];
       const perMap = new Map();
       for (const r of disc.activeRows || []) {
         if (!r.pYear || !r.pMonth) continue;
         if (periodOpt.allMonthsInYear && r.pYear !== periodOpt.year) continue;
         const k = `${r.pYear}-${String(r.pMonth).padStart(2, '0')}`;
         if (allowedSet && !allowedSet.has(k)) continue;
-        if (!perMap.has(k)) {
+        const existing = perMap.get(k);
+        if (!existing) {
           const mm = String(r.pMonth).padStart(2, '0');
-          perMap.set(k, { year: r.pYear, month: r.pMonth, mm, azLabel: `${mm}.${r.pYear}`, score: r.pYear * 100 + r.pMonth });
+          perMap.set(k, { year: r.pYear, month: r.pMonth, mm, azLabel: `${mm}.${r.pYear}`, score: r.pYear * 100 + r.pMonth, bestRow: r });
+        } else {
+          const a = existing.bestRow;
+          const b = r;
+          const bWins = (() => {
+            if (Boolean(a.isExplicitVat) !== Boolean(b.isExplicitVat)) return Boolean(b.isExplicitVat);
+            if (b.maxTs !== a.maxTs) return b.maxTs > a.maxTs;
+            const pa = declPrioArr.indexOf(a.declKind);
+            const pb = declPrioArr.indexOf(b.declKind);
+            if (pa !== pb) return (pb === -1 ? 99 : pb) < (pa === -1 ? 99 : pa);
+            const cmp = cmpDeclNoDesc(a.declNo, b.declNo);
+            if (cmp !== 0) return cmp > 0;
+            return false;
+          })();
+          if (bWins) existing.bestRow = b;
         }
       }
       const targetMonths = [...perMap.values()].sort((a, b) => b.score - a.score);
@@ -3097,6 +3422,8 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           nextStep: actions[openIdx + 1] || null,
           docType,
           targetTitle: flow.title,
+          preferredPage: Number(tm.bestRow?.page || 1),
+          preferredDeclNo: String(tm.bestRow?.declNo || ''),
         }, expectedGen);
         if (!rowRes.ok) {
           if (rowRes.notVatForPeriod) {
@@ -3194,6 +3521,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
   }
 
   async function runRecordedFlowByCmd(cmd = {}) {
+    closeChildPopups();
     const fRes = await apiReq('GET', '/api/flows').catch(() => null);
     const flows = fRes?.flows || fRes?.data?.flows || [];
     const fl = flows.find((f) => cmd.flowId && Number(f.id) === Number(cmd.flowId))
