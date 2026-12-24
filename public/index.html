@@ -24,7 +24,7 @@
             </span>
             <span class="brand-meta">
               <span class="brand-title">PortalMonitor</span>
-              <span class="brand-sub">v3.3.3 · Desktop App</span>
+              <span class="brand-sub">v3.3.4 · Desktop App</span>
             </span>
           </button>
 
@@ -118,10 +118,15 @@
             </div>
 
             <div class="hub-dash-actions">
-              <div class="period-picker-pill" title="Yeniləmə zamanı gətiriləcək hesabat dövrü (ƏDV Əvəzləşmə və Qaimələr)">
+              <div id="periodPickerPill" class="period-picker-pill" title="Məcburi seçim: Tarix yazılıbsa həmin tarix aralığı, yazılmayıbsa seçilmiş İl üzrə bütün dövr götürülür">
                 <span>📅 Dövr:</span>
                 <select id="syncPeriodYear" aria-label="Hesabat ili"></select>
                 <select id="syncPeriodMonth" aria-label="Hesabat ayı"></select>
+                <span class="period-or-sep">və ya</span>
+                <input id="syncDateFrom" type="date" aria-label="Başlanğıc tarix" title="Müstəqil başlanğıc tarix" />
+                <span class="period-dash">–</span>
+                <input id="syncDateTo" type="date" aria-label="Son tarix" title="Müstəqil son tarix" />
+                <button id="btnClearSyncDates" class="period-clear-btn hidden" type="button" title="Tarix aralığını təmizlə (İl seçiminə qayıt)">✕</button>
               </div>
               <label class="bg-mode-pill" title="Yeniləmə zamanı portal pəncərəsi gizli işləsin">
                 <input id="chkBgSyncMode" type="checkbox" checked />

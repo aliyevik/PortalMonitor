@@ -261,6 +261,13 @@ const RECORDER_JS = `
     });
   }, true);
 
+  document.addEventListener('dblclick', (e) => {
+    if (!window.__pmRecActive) return;
+    const t = e.target;
+    if (!t || t.nodeType !== 1 || t.closest('#__pmFloatingBar')) return;
+    sendStep({ kind: 'dblclick', pageUrl: location.href, ts: Date.now() });
+  }, true);
+
   document.addEventListener('change', (e) => {
     if (!window.__pmRecActive) return;
     const el = e.target;
@@ -1095,11 +1102,15 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
 
   function parsePeriodChoice(opts = {}) {
     const sp = opts.syncPeriod && typeof opts.syncPeriod === 'object' ? opts.syncPeriod : null;
+    const rawFrom = String(opts.dateFrom || sp?.dateFrom || '').trim().slice(0, 10);
+    const rawTo = String(opts.dateTo || sp?.dateTo || '').trim().slice(0, 10);
+    const isCustomDates = Boolean(
+      (sp?.customRange || sp?.mode === 'custom_dates')
+      || (rawFrom && rawTo && /^\d{4}-\d{2}-\d{2}$/.test(rawFrom) && /^\d{4}-\d{2}-\d{2}$/.test(rawTo) && !sp?.year && !opts.periodYear)
+    );
     let year = Number(sp?.year || opts.periodYear || 0);
     let month = Number(sp?.month || opts.periodMonth || 0);
-    const rawFrom = opts.dateFrom ? String(opts.dateFrom).slice(0, 10) : '';
-    const rawTo = opts.dateTo ? String(opts.dateTo).slice(0, 10) : '';
-    if (!year && rawFrom && /^\d{4}-\d{2}-\d{2}$/.test(rawFrom)) {
+    if (!isCustomDates && !year && rawFrom && /^\d{4}-\d{2}-\d{2}$/.test(rawFrom)) {
       const mFrom = rawFrom.match(/^(\d{4})-(\d{2})-(\d{2})$/);
       const mTo = rawTo.match(/^(\d{4})-(\d{2})-(\d{2})$/);
       if (mFrom && mTo && mFrom[1] === mTo[1] && mFrom[2] === mTo[2]) {
@@ -1112,6 +1123,42 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     }
     if (year < 2000 || year > 2100) year = 0;
     if (month < 1 || month > 12) month = 0;
+
+    if (isCustomDates && rawFrom && rawTo && rawFrom <= rawTo) {
+      const yFrom = Number(rawFrom.slice(0, 4));
+      const mFrom = Number(rawFrom.slice(5, 7));
+      const yTo = Number(rawTo.slice(0, 4));
+      const mTo = Number(rawTo.slice(5, 7));
+      const fmtAz = (iso) => `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)}`;
+      const azLabel = `${fmtAz(rawFrom)} – ${fmtAz(rawTo)}`;
+      const monthsInRange = [];
+      let cy = yFrom;
+      let cm = mFrom;
+      for (let guard = 0; guard < 36 && (cy < yTo || (cy === yTo && cm <= mTo)); guard++) {
+        const mm = String(cm).padStart(2, '0');
+        monthsInRange.push({ year: cy, month: cm, mm, azLabel: `${mm}.${cy}`, key: `${mm}.${cy}` });
+        cm++;
+        if (cm > 12) { cm = 1; cy++; }
+      }
+      const singleM = monthsInRange.length === 1;
+      return {
+        customRange: true,
+        allMonthsInYear: false,
+        allMonthsInRange: true,
+        monthsInRange,
+        year: yFrom,
+        month: singleM ? mFrom : 0,
+        mm: singleM ? String(mFrom).padStart(2, '0') : '',
+        isoYm: `${rawFrom}..${rawTo}`,
+        mmYyyy: singleM ? `${String(mFrom).padStart(2, '0')}.${yFrom}` : '',
+        azLabel,
+        azTextLabel: azLabel,
+        dateFrom: rawFrom,
+        dateTo: rawTo,
+        isAutoLatest: false,
+      };
+    }
+
     const mm = month ? String(month).padStart(2, '0') : '';
     const lastDay = (year && month) ? new Date(year, month, 0).getDate() : 31;
     const dateFrom = rawFrom || (year ? (month ? `${year}-${mm}-01` : `${year}-01-01`) : '');
@@ -1119,6 +1166,10 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     const azLabel = year ? (month ? `${mm}.${year}` : `${year}`) : '';
     const azTextLabel = year ? (month ? `${AZ_MONTHS[month]} ${year}` : `${year}`) : 'Avtomatik (Sonuncu)';
     return {
+      customRange: false,
+      allMonthsInYear: Boolean(year && !month),
+      allMonthsInRange: Boolean(year && !month),
+      monthsInRange: [],
       year,
       month,
       mm,
@@ -1153,20 +1204,26 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     return out;
   }
 
-  async function hwClickPoint(targetWin, pt, expectedGen = localSyncGen) {
+  async function hwClickPoint(targetWin, pt, expectedGen = localSyncGen, clickCount = 1) {
     if (!targetWin || targetWin.isDestroyed() || !pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return false;
     try {
       targetWin.webContents.focus();
       targetWin.webContents.sendInputEvent({ type: 'mouseMove', x: pt.x, y: pt.y });
-      targetWin.webContents.sendInputEvent({ type: 'mouseDown', x: pt.x, y: pt.y, button: 'left', clickCount: 1 });
+      targetWin.webContents.sendInputEvent({ type: 'mouseDown', x: pt.x, y: pt.y, button: 'left', clickCount });
       await sleepInterruptible(45, expectedGen);
       if (targetWin && !targetWin.isDestroyed()) {
-        targetWin.webContents.sendInputEvent({ type: 'mouseUp', x: pt.x, y: pt.y, button: 'left', clickCount: 1 });
+        targetWin.webContents.sendInputEvent({ type: 'mouseUp', x: pt.x, y: pt.y, button: 'left', clickCount });
       }
       return true;
     } catch (_) {
       return false;
     }
+  }
+
+  async function hwDoubleClickPoint(targetWin, pt, expectedGen = localSyncGen) {
+    if (!await hwClickPoint(targetWin, pt, expectedGen, 1)) return false;
+    await sleepInterruptible(55, expectedGen);
+    return await hwClickPoint(targetWin, pt, expectedGen, 2);
   }
 
   async function parseDownloadedExcelFile(filePath, mode = 'isb_isciler') {
@@ -1972,6 +2029,14 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
 
   function recordRecStep(step) {
     if (!recSession.active || !step || typeof step !== 'object') return;
+    if (step.kind === 'dblclick') {
+      const last = recSession.steps[recSession.steps.length - 1];
+      if (last && (last.kind === 'click' || last.kind === 'open_row') && Date.now() - Number(last.ts || 0) < 900) {
+        last.clickCount = 2;
+        broadcastRecState().catch(() => {});
+      }
+      return;
+    }
     const sig = [step.kind, step.selectors?.[0] || '', step.text || '', step.value || '', String(step.rowText || '').slice(0, 48)].join('|');
     const now = Date.now();
     if (sig === recSession.lastStepSig && now - recSession.lastStepAt < 350) return;
@@ -2131,7 +2196,8 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         }
         const declKind = /kameral/.test(low) ? 'kameral' : (/deqiq/.test(low) ? 'deqiq' : 'cari');
         const excluded = /legv|silinm|qaralama|imtina|draft|cancel|deleted/.test(low);
-        const declNo = cells.find((c) => /^[A-Z0-9\\/_-]{4,}$/i.test(c) && /\\d/.test(c) && !/^\\d{2}\\.\\d{2}\\./.test(c)) || '';
+        const mDecl = text.match(/sənəd\\s*nömrəsi\\s*[:#]?\\s*([A-Z0-9\\/_-]{6,32})/i) || text.match(/\\b(\\d{12,24})\\b/);
+        const declNo = (mDecl && mDecl[1]) || cells.find((c) => /^[A-Z0-9\\/_-]{4,}$/i.test(c) && /\\d/.test(c) && !/^\\d{2}\\.\\d{2}\\./.test(c)) || '';
         rows.push({ idx: i, text: text.slice(0, 280), pYear, pMonth, maxTs, declDate, declKind, excluded, declNo });
       }
       return { rows, hasNext: Boolean(findNextBtn()) };
@@ -2155,54 +2221,69 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       return true;
     })()`;
 
-    let targetWin = win;
-    let targetFrame = win.webContents.mainFrame;
-    let bestRowsCount = -1;
-    const scanWaitDeadline = Date.now() + 9500;
-    while (Date.now() < scanWaitDeadline) {
-      if (expectedGen !== localSyncGen) return { ok: false, aborted: true };
-      const wins = [win, ...childWins].filter((w) => w && !w.isDestroyed());
-      bestRowsCount = -1;
-      for (const w of wins) {
-        let frames = [];
-        try { frames = w.webContents.mainFrame.framesInSubtree || []; } catch (_) {}
-        for (const f of frames) {
-          const res = await f.executeJavaScript(scanPageJs).catch(() => null);
-          if (res && res.rows && res.rows.length > bestRowsCount) {
-            bestRowsCount = res.rows.length;
-            targetWin = w;
-            targetFrame = f;
+    const scanTableAcrossPages = async (stopEarlyFn) => {
+      let targetWin = win;
+      let targetFrame = win.webContents.mainFrame;
+      let bestRowsCount = -1;
+      const scanWaitDeadline = Date.now() + 9500;
+      while (Date.now() < scanWaitDeadline) {
+        if (expectedGen !== localSyncGen) return { ok: false, aborted: true };
+        const wins = [win, ...childWins].filter((w) => w && !w.isDestroyed());
+        bestRowsCount = -1;
+        for (const w of wins) {
+          let frames = [];
+          try { frames = w.webContents.mainFrame.framesInSubtree || []; } catch (_) {}
+          for (const f of frames) {
+            const res = await f.executeJavaScript(scanPageJs).catch(() => null);
+            if (res && res.rows && res.rows.length > bestRowsCount) {
+              bestRowsCount = res.rows.length;
+              targetWin = w;
+              targetFrame = f;
+            }
           }
         }
+        if (bestRowsCount > 0) break;
+        await sleepInterruptible(450, expectedGen);
       }
-      if (bestRowsCount > 0) break;
-      await sleepInterruptible(450, expectedGen);
-    }
-    if (!targetFrame || bestRowsCount <= 0) {
-      return { ok: false, error: 'Sənəd / bəyannamə cədvəli tapılmadı.' };
+      if (!targetFrame || bestRowsCount <= 0) return { ok: false, error: 'Sənəd / bəyannamə cədvəli tapılmadı.' };
+
+      const allScanned = [];
+      for (let page = 1; page <= maxPages; page++) {
+        if (expectedGen !== localSyncGen) return { ok: false, aborted: true };
+        const res = await targetFrame.executeJavaScript(scanPageJs).catch(() => null);
+        const rows = res?.rows || [];
+        rows.forEach((r) => allScanned.push({ ...r, page }));
+        if (stopEarlyFn && stopEarlyFn(rows, page, allScanned)) break;
+        if (!res?.hasNext || page === maxPages) break;
+        const moved = await targetFrame.executeJavaScript(clickNextJs).catch(() => false);
+        if (!moved) break;
+        await sleepInterruptible(850, expectedGen);
+        await waitInFlightLoad(targetWin, 5000).catch(() => {});
+      }
+      return { ok: true, targetWin, targetFrame, allScanned };
+    };
+
+    if (opts.scanPeriodsOnly) {
+      const scanRes = await scanTableAcrossPages(() => false);
+      if (!scanRes.ok) return scanRes;
+      return {
+        ok: true,
+        listUrl: scanRes.targetWin.webContents.getURL() || '',
+        activeRows: scanRes.allScanned.filter((r) => !r.excluded),
+      };
     }
 
-    const allScanned = [];
-    for (let page = 1; page <= maxPages; page++) {
-      if (expectedGen !== localSyncGen) return { ok: false, aborted: true };
-      const res = await targetFrame.executeJavaScript(scanPageJs).catch(() => null);
-      const rows = res?.rows || [];
-      rows.forEach((r) => allScanned.push({ ...r, page }));
+    const scanRes = await scanTableAcrossPages((rows, page, allScanned) => {
       const nonEx = rows.filter((r) => !r.excluded);
       if (periodOpt?.year && periodOpt?.month) {
-        const matchHere = nonEx.filter((r) => r.pYear === periodOpt.year && r.pMonth === periodOpt.month);
-        if (matchHere.length > 0) break;
-      } else if (rowMode === 'first' && nonEx.length > 0) {
-        break;
-      } else if (!periodOpt?.year && page >= 2 && allScanned.some((r) => !r.excluded)) {
-        break;
+        return nonEx.some((r) => r.pYear === periodOpt.year && r.pMonth === periodOpt.month);
       }
-      if (!res?.hasNext || page === maxPages) break;
-      const moved = await targetFrame.executeJavaScript(clickNextJs).catch(() => false);
-      if (!moved) break;
-      await sleepInterruptible(850, expectedGen);
-      await waitInFlightLoad(targetWin, 5000).catch(() => {});
-    }
+      if (rowMode === 'first' && nonEx.length > 0) return true;
+      return !periodOpt?.year && page >= 2 && allScanned.some((r) => !r.excluded);
+    });
+    if (!scanRes.ok) return scanRes;
+    let { targetWin, targetFrame } = scanRes;
+    const allScanned = scanRes.allScanned;
 
     const activeRows = allScanned.filter((r) => !r.excluded);
     if (!activeRows.length) return { ok: false, error: 'Cədvəldə aktiv sənəd sətri tapılmadı.' };
@@ -2268,7 +2349,9 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
 
     const listUrlBefore = targetWin.webContents.getURL() || '';
     const maxTries = wantVat ? Math.min(candidates.length, 6) : Math.min(candidates.length, 2);
+    const preferDblFirst = Number(stepHint?.clickCount || 1) >= 2;
     let best = null;
+    let lastDiag = '';
 
     for (let ci = 0; ci < maxTries; ci++) {
       const cand = candidates[ci];
@@ -2329,26 +2412,67 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         const py = Math.round(rc.top + rc.height / 2);
         if (isAvoidBtn(px, py)) px = Math.round(rc.left + rc.width * 0.72);
         if (isAvoidBtn(px, py)) px = Math.round(rc.left + Math.min(12, rc.width * 0.1));
-        return { x: px, y: py, href: target.getAttribute?.('href') || '' };
+        const topEl = document.elementFromPoint(px, py);
+        const topDesc = topEl ? (topEl.tagName + '.' + String(topEl.className || '').slice(0, 35)) : 'none';
+        return { x: px, y: py, topDesc, href: target.getAttribute?.('href') || '' };
       })()`;
 
       const pt = await targetFrame.executeJavaScript(locateRowTargetJs).catch(() => null);
       if (!pt) continue;
+      lastDiag = `point=(${pt.x},${pt.y}) top=${pt.topDesc} declNo=${cand.declNo || '-'}`;
 
       const childCountBefore = childWins.size;
-      await hwClickPoint(targetWin, pt, expectedGen);
-      await sleepInterruptible(800, expectedGen);
-      await waitInFlightLoad(targetWin, 6000).catch(() => {});
+      // 1) Try single click (or double click first if recorded with clickCount=2)
+      if (preferDblFirst) {
+        await hwDoubleClickPoint(targetWin, pt, expectedGen);
+      } else {
+        await hwClickPoint(targetWin, pt, expectedGen, 1);
+      }
+      await sleepInterruptible(750, expectedGen);
+      await waitInFlightLoad(targetWin, 4500).catch(() => {});
 
       let urlNow = targetWin.webContents.getURL() || '';
-      if (childWins.size === childCountBefore && urlNow === listUrlBefore) {
+      // 2) If 1 click did not open the row, perform 2 clicks (real double click + DOM dblclick + click)
+      if (!preferDblFirst && childWins.size === childCountBefore && urlNow === listUrlBefore) {
+        const pt2 = await targetFrame.executeJavaScript(`(() => {
+          const el = document.querySelector('[data-pm-row-tgt="1"]');
+          if (!el) return null;
+          el.scrollIntoView({ block: 'center', inline: 'nearest' });
+          const rc = el.getBoundingClientRect();
+          return { x: ${pt.x}, y: Math.round(rc.top + rc.height / 2) };
+        })()`).catch(() => pt);
+        await hwDoubleClickPoint(targetWin, pt2 || pt, expectedGen);
         await targetFrame.executeJavaScript(`(() => {
           const el = document.querySelector('[data-pm-row-tgt="1"]');
-          if (el) { el.click(); el.closest('tr')?.click(); }
+          if (!el) return;
+          const tr = el.closest('tr');
+          const fireDbl = (n) => {
+            if (!n) return;
+            n.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, view: window }));
+          };
+          el.click();
+          tr?.click();
+          fireDbl(el);
+          fireDbl(tr);
         })()`).catch(() => {});
-        await sleepInterruptible(1100, expectedGen);
+        await sleepInterruptible(950, expectedGen);
         await waitInFlightLoad(targetWin, 5000).catch(() => {});
         urlNow = targetWin.webContents.getURL() || '';
+      }
+
+      // 3) If neither 1-click nor 2-click opened the row, try direct VAT declaration URL fallback by real row declNo
+      if (childWins.size === childCountBefore && urlNow === listUrlBefore && wantVat && cand.declNo && /^\d{8,24}$/.test(cand.declNo)) {
+        const tplHref = String(nextStep?.href || '');
+        const origin = (() => { try { return new URL(urlNow).origin; } catch (_) { return ''; } })();
+        const vatBaseMatch = tplHref.match(/(\/eportal\/declaration\/type\/vat\/[^/?#]+)\//i);
+        const vatBase = vatBaseMatch ? vatBaseMatch[1] : '/eportal/declaration/type/vat/2026.1';
+        if (origin) {
+          const directConfirmUrl = `${origin}${vatBase}/confirmation?reg-number=${encodeURIComponent(cand.declNo)}`;
+          await syncReport({ logLine: `Sətir kliklə açılmadı (${lastDiag}) — birbaşa sənəd № (${cand.declNo}) ilə açılır...` });
+          await loadAndWait(targetWin, directConfirmUrl, 9000).catch(() => {});
+          await sleepInterruptible(800, expectedGen);
+          urlNow = targetWin.webContents.getURL() || '';
+        }
       }
 
       if (childWins.size > childCountBefore) {
@@ -2378,6 +2502,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     }
 
     if (!best) {
+      if (lastDiag) await syncReport({ logLine: `Cədvəl klik diaqnostikası: ${lastDiag}` }).catch(() => {});
       return { ok: false, error: 'Seçilmiş bəyannamə sətri açılmadı (səhifə dəyişmədi).' };
     }
     if ((!resolvedPeriodLabel || !/^\d{2}\.\d{4}$/.test(resolvedPeriodLabel)) && best.pYear && best.pMonth) {
@@ -2569,7 +2694,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     const rules = stepsCfg.rules || {};
     const periodOpt = parsePeriodChoice({
       ...opts,
-      ...(rules.periodMode === 'latest' ? { syncPeriod: { mode: 'auto' }, year: null, month: null } : {}),
+      ...(rules.periodMode === 'latest' && !opts.syncPeriod?.customRange ? { syncPeriod: { mode: 'auto' }, year: null, month: null, dateFrom: null, dateTo: null } : {}),
     });
     const docType = flow.doc_type || opts.docType || 'custom_macro';
     const portalKey = flow.portal || detectPortal(win.webContents.getURL()) || 'vergi';
@@ -2603,7 +2728,8 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       return false;
     };
 
-    async function _continueMacroActions(startIdx, initChosenRow, prevStepResult) {
+    async function _continueMacroActions(startIdx, initChosenRow, prevStepResult, overridePeriod = null) {
+      const actPeriod = overridePeriod || periodOpt;
       let chosenRowInfo = initChosenRow;
       let excelPath = prevStepResult?.downloadedPath || null;
 
@@ -2617,7 +2743,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         }
         if (st.kind === 'open_row') {
           const rowRes = await selectAndOpenSmartTableRow(win, {
-            periodOpt,
+            periodOpt: actPeriod,
             rules,
             stepHint: st,
             nextStep: actions[i + 1] || null,
@@ -2630,7 +2756,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           continue;
         }
         const optional = isOptionalUiStep(st);
-        const res = await findAndExecuteMacroStep(win, st, { periodOpt, rules, docType, timeoutMs: optional ? 1800 : 10000 }, expectedGen);
+        const res = await findAndExecuteMacroStep(win, st, { periodOpt: actPeriod, rules, docType, timeoutMs: optional ? 1800 : 10000 }, expectedGen);
         if (!res.ok) {
           if (optional) continue;
           return res;
@@ -2641,7 +2767,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       if (excelPath) {
         try {
           const parsed = await parseDownloadedDataFile(excelPath, path.basename(excelPath), docType);
-          const periodLabel = parsed.xmlMeta?.periodLabel || chosenRowInfo?.periodLabel || periodOpt.azLabel || '';
+          const periodLabel = chosenRowInfo?.periodLabel || parsed.xmlMeta?.periodLabel || actPeriod.azLabel || '';
           const xmlDeclType = parsed.xmlMeta?.beyannameTipiAz || '';
           const meta = {
             edvPeriod: periodLabel,
@@ -2688,7 +2814,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         if (docType === 'vergi_evezlesen' && /\/eportal\/invoice\b/i.test(targetW.webContents.getURL() || '')) {
           return { ok: false, error: 'Əvəzləşmə səhifəsi açılmadı (Gələn qaimələr səhifəsində qaldı).' };
         }
-        const periodLabel = chosenRowInfo?.periodLabel || periodOpt.azLabel || '';
+        const periodLabel = chosenRowInfo?.periodLabel || actPeriod.azLabel || '';
         const exRes = await runExtract({
           companyId: opts.companyId || comp?.id || 0,
           portal: portalKey,
@@ -2720,6 +2846,125 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       return { ok: false, error: `${flow.title || docType}: ${rules.extractMode === 'xml' ? 'XML' : 'Excel'} faylı endirilə bilmədi.` };
     }
 
+    async function _runFromIdx(startIdx, initChosenRow, prevStepResult) {
+      const openRelIdx = actions.slice(startIdx).findIndex((a) => a.kind === 'open_row');
+      const openIdx = openRelIdx === -1 ? -1 : startIdx + openRelIdx;
+      const wantMultiPeriod = openIdx !== -1 && rules.periodMode !== 'latest' && (periodOpt.allMonthsInYear || periodOpt.allMonthsInRange);
+      if (!wantMultiPeriod) {
+        return await _continueMacroActions(startIdx, initChosenRow, prevStepResult);
+      }
+
+      // Run prerequisite actions up to open_row so we stand on the list table
+      for (let i = startIdx; i < openIdx; i++) {
+        if (expectedGen !== localSyncGen) return { ok: false, aborted: true };
+        const st = actions[i];
+        const nowUrl = win.webContents.getURL() || '';
+        const currentlyLoggedIn = !isAuthPortalUrl(nowUrl) && !/\/login\b/i.test(nowUrl);
+        if (currentlyLoggedIn && isLoginAuthStep(st)) continue;
+        const optional = isOptionalUiStep(st);
+        const res = await findAndExecuteMacroStep(win, st, { periodOpt, rules, docType, timeoutMs: optional ? 1800 : 10000 }, expectedGen);
+        if (!res.ok && !optional) return res;
+      }
+
+      const openSt = actions[openIdx];
+      const disc = await selectAndOpenSmartTableRow(win, { scanPeriodsOnly: true, rules, stepHint: openSt, docType }, expectedGen);
+      if (!disc.ok) return disc;
+      const listUrl = disc.listUrl || win.webContents.getURL() || '';
+
+      const allowedSet = periodOpt.customRange
+        ? new Set((periodOpt.monthsInRange || []).map((m) => `${m.year}-${String(m.month).padStart(2, '0')}`))
+        : null;
+      const perMap = new Map();
+      for (const r of disc.activeRows || []) {
+        if (!r.pYear || !r.pMonth) continue;
+        if (periodOpt.allMonthsInYear && r.pYear !== periodOpt.year) continue;
+        const k = `${r.pYear}-${String(r.pMonth).padStart(2, '0')}`;
+        if (allowedSet && !allowedSet.has(k)) continue;
+        if (!perMap.has(k)) {
+          const mm = String(r.pMonth).padStart(2, '0');
+          perMap.set(k, { year: r.pYear, month: r.pMonth, mm, azLabel: `${mm}.${r.pYear}`, score: r.pYear * 100 + r.pMonth });
+        }
+      }
+      const targetMonths = [...perMap.values()].sort((a, b) => b.score - a.score);
+      if (!targetMonths.length) {
+        if (disc.activeRows?.some((r) => !r.pMonth)) {
+          return await _continueMacroActions(openIdx, null, null);
+        }
+        return { ok: false, notFoundForPeriod: true, error: `Seçilmiş dövr (${periodOpt.azLabel}) üzrə bəyannamə / sənəd tapılmadı.` };
+      }
+
+      if (targetMonths.length > 1) {
+        await reportMacro(`${flow.title || docType}: ${targetMonths.length} ay tapıldı`, `${flow.title || docType}: ${periodOpt.azLabel} üzrə ${targetMonths.length} ay növbə ilə oxunur (${targetMonths.map((m) => m.azLabel).join(', ')})...`);
+      }
+
+      let totalRows = 0;
+      let totalNew = 0;
+      let totalUpd = 0;
+      const okPeriods = [];
+      let lastErr = '';
+
+      for (let mi = 0; mi < targetMonths.length; mi++) {
+        if (expectedGen !== localSyncGen) return { ok: false, aborted: true };
+        const tm = targetMonths[mi];
+        if (mi > 0) {
+          closeChildPopups();
+          if (listUrl) {
+            await loadAndWait(win, listUrl, 9000).catch(() => {});
+            await sleepInterruptible(600, expectedGen);
+            if (portalKey === 'vergi') await dismissPortalModals(win, expectedGen).catch(() => {});
+          }
+        }
+        const mPeriod = {
+          ...periodOpt,
+          year: tm.year,
+          month: tm.month,
+          mm: tm.mm,
+          mmYyyy: tm.azLabel,
+          azLabel: tm.azLabel,
+          allMonthsInYear: false,
+          allMonthsInRange: false,
+        };
+        const rowRes = await selectAndOpenSmartTableRow(win, {
+          periodOpt: mPeriod,
+          rules,
+          stepHint: openSt,
+          nextStep: actions[openIdx + 1] || null,
+          docType,
+          targetTitle: flow.title,
+        }, expectedGen);
+        if (!rowRes.ok) {
+          lastErr = rowRes.error || lastErr;
+          await syncReport({ logLine: `${flow.title || docType} (${tm.azLabel}): ötürüldü — ${rowRes.error || ''}` }).catch(() => {});
+          continue;
+        }
+        await reportMacro(`${flow.title || docType} (${mi + 1}/${targetMonths.length}: ${tm.azLabel})`, `${flow.title || docType}: sətir açıldı (${tm.azLabel} · ${rowRes.declType || ''})`);
+        const subRes = await _continueMacroActions(openIdx + 1, rowRes, null, mPeriod);
+        if (subRes?.aborted) return subRes;
+        if (!subRes?.ok) {
+          lastErr = subRes?.error || lastErr;
+          await syncReport({ logLine: `${flow.title || docType} (${tm.azLabel}): xəta — ${subRes?.error || ''}` }).catch(() => {});
+          continue;
+        }
+        totalRows += Number(subRes.rowCount || 0);
+        totalNew += Number(subRes.dbStats?.new_count || 0);
+        totalUpd += Number(subRes.dbStats?.updated_count || 0);
+        okPeriods.push(rowRes.periodLabel || tm.azLabel);
+      }
+
+      if (!okPeriods.length) {
+        return { ok: false, notFoundForPeriod: true, error: lastErr || `Seçilmiş dövr (${periodOpt.azLabel}) üzrə bəyannamə / sənəd tapılmadı.` };
+      }
+      return {
+        ok: true,
+        mode: 'recorded_multi_period',
+        rowCount: totalRows,
+        dbStats: { new_count: totalNew, updated_count: totalUpd },
+        periodLabel: okPeriods.join(', '),
+        declType: okPeriods.length > 1 ? 'çoxdövrlü' : '',
+        empty: totalRows === 0,
+      };
+    }
+
     const firstWorkIdx = Math.max(0, actions.findIndex((a) => !isLoginAuthStep(a)));
     const firstNonModalIdx = Math.max(0, actions.findIndex((a) => !isLoginAuthStep(a) && !isOptionalUiStep(a)));
     const effectiveStartIdx = (() => {
@@ -2747,7 +2992,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             ? await findAndExecuteMacroStep(win, probeStep, { periodOpt, rules, docType, timeoutMs: 1200 }, expectedGen)
             : { ok: false };
           if (firstProbe.ok) {
-            return await _continueMacroActions(firstNonModalIdx + 1, null, firstProbe);
+            return await _runFromIdx(firstNonModalIdx + 1, null, firstProbe);
           }
           await loadAndWait(win, effectiveStartUrl, 9000).catch(() => {});
           await sleepInterruptible(600, expectedGen);
@@ -2759,7 +3004,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       } catch (_) {}
     }
 
-    return await _continueMacroActions(effectiveStartIdx, null, null);
+    return await _runFromIdx(effectiveStartIdx, null, null);
   }
 
   async function runRecordedFlowByCmd(cmd = {}) {

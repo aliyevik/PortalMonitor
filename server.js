@@ -634,6 +634,10 @@ const server = http.createServer(async (req, res) => {
       if (!targets.length) throw new Error('Yeniləmək üçün şirkət bazası tapılmadı.');
       const showWindow = Boolean(b.showWindow);
       const syncPeriod = b.syncPeriod && typeof b.syncPeriod === 'object' ? b.syncPeriod : null;
+      const hasRange = Boolean((syncPeriod?.year && !syncPeriod?.invalid) || (b.dateFrom && b.dateTo && b.dateFrom <= b.dateTo) || (syncPeriod?.dateFrom && syncPeriod?.dateTo && !syncPeriod?.invalid));
+      if (b.requirePeriod && !hasRange) {
+        return sendJson(res, 400, { ok: false, error: 'Zəhmət olmasa əvvəlcə İl və ya Tarix aralığı seçin.' });
+      }
       const periodNote = syncPeriod?.azLabel ? ` · Dövr: ${syncPeriod.azLabel}` : '';
       extState.abortRequested = false;
       extState.lastError = null;

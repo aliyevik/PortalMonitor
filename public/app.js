@@ -101,24 +101,87 @@ let latestRecState = null;
 let lastOpenedRecModalAt = '';
 let lastDocCountsMap = {};
 
-function buildPeriodObject(yearVal, monthVal) {
+function fmtIsoToAzDate(iso) {
+  const m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m ? `${m[3]}.${m[2]}.${m[1]}` : String(iso || '');
+}
+
+function buildPeriodObject(yearVal, monthVal, dateFromVal = '', dateToVal = '') {
+  const dFrom = String(dateFromVal || '').trim().slice(0, 10);
+  const dTo = String(dateToVal || '').trim().slice(0, 10);
+  if (dFrom || dTo) {
+    if (!dFrom || !dTo) {
+      return { customRange: true, mode: 'custom_dates', invalid: 'partial', dateFrom: dFrom, dateTo: dTo };
+    }
+    if (dFrom > dTo) {
+      return { customRange: true, mode: 'custom_dates', invalid: 'order', dateFrom: dFrom, dateTo: dTo };
+    }
+    const yFrom = Number(dFrom.slice(0, 4));
+    const mFrom = Number(dFrom.slice(5, 7));
+    const yTo = Number(dTo.slice(0, 4));
+    const mTo = Number(dTo.slice(5, 7));
+    const sameSingleMonth = yFrom === yTo && mFrom === mTo && dFrom.slice(8, 10) === '01';
+    return {
+      customRange: true,
+      mode: 'custom_dates',
+      year: yFrom,
+      month: sameSingleMonth ? mFrom : 0,
+      allMonthsInRange: true,
+      key: `${dFrom}..${dTo}`,
+      azLabel: `${fmtIsoToAzDate(dFrom)} – ${fmtIsoToAzDate(dTo)}`,
+      dateFrom: dFrom,
+      dateTo: dTo,
+    };
+  }
   const year = Number(yearVal || 0);
   const month = Number(monthVal || 0);
   if (!year) return null;
   const mm = month ? String(month).padStart(2, '0') : '';
   const lastDay = month ? new Date(year, month, 0).getDate() : 31;
   return {
+    customRange: false,
+    mode: month ? 'month' : 'year_all',
+    allMonthsInYear: !month,
     year,
     month: month || 0,
     key: month ? `${year}-${mm}` : `${year}`,
-    azLabel: month ? `${mm}.${year}` : `${year}`,
+    azLabel: month ? `${mm}.${year}` : `${year} (Bütün il)`,
     dateFrom: month ? `${year}-${mm}-01` : `${year}-01-01`,
     dateTo: month ? `${year}-${mm}-${String(lastDay).padStart(2, '0')}` : `${year}-12-31`,
   };
 }
 
 function getSelectedSyncPeriod() {
-  return buildPeriodObject($('#syncPeriodYear')?.value, $('#syncPeriodMonth')?.value);
+  return buildPeriodObject(
+    $('#syncPeriodYear')?.value,
+    $('#syncPeriodMonth')?.value,
+    $('#syncDateFrom')?.value,
+    $('#syncDateTo')?.value
+  );
+}
+
+function requireSyncPeriodSelection() {
+  const pill = $('#periodPickerPill');
+  const markInvalid = (msg, focusSel) => {
+    if (pill) {
+      pill.classList.add('is-invalid-period');
+      setTimeout(() => pill.classList.remove('is-invalid-period'), 3200);
+    }
+    notice(msg, 'err');
+    try { $(focusSel)?.focus(); } catch (_) {}
+    return null;
+  };
+  const per = getSelectedSyncPeriod();
+  if (!per) {
+    return markInvalid('Zəhmət olmasa başlamazdan əvvəl İl (məs. 2026) və ya Tarix aralığı seçin!', '#syncPeriodYear');
+  }
+  if (per.invalid === 'partial') {
+    return markInvalid('Müstəqil tarix aralığı üçün həm başlanğıc, həm son tarixi daxil edin (yaxud təmizləyin).', !per.dateFrom ? '#syncDateFrom' : '#syncDateTo');
+  }
+  if (per.invalid === 'order') {
+    return markInvalid('Başlanğıc tarix son tarixdən böyük ola bilməz.', '#syncDateFrom');
+  }
+  return per;
 }
 
 function renderCustomModuleSlots(docMap = lastDocCountsMap) {
@@ -457,19 +520,23 @@ function openRecRulesModal(sourceObj, isEditFlow = false) {
     renderRecState({ active: false, readyToFinalize: false, steps: [] });
     notice(`«${title}» üçün yol qaydalarla yadda saxlanıldı!`, 'ok');
     if (runNow && saved?.flow?.id) {
+      const syncPeriod = requireSyncPeriodSelection();
+      if (!syncPeriod) return;
       const cmd = {
         action: 'run_recorded_flow',
         flowId: Number(saved.flow.id),
         companyId: activeCompanyId,
         portal: pVal,
         docType: dtVal,
-        syncPeriod: getSelectedSyncPeriod(),
+        syncPeriod,
+        dateFrom: syncPeriod.dateFrom || null,
+        dateTo: syncPeriod.dateTo || null,
       };
       const ipcRes = window.pmDesktop?.triggerCommand
         ? await window.pmDesktop.triggerCommand(cmd).catch(() => null)
         : null;
       if (!ipcRes) await api('/api/ext/command', { method: 'POST', body: JSON.stringify(cmd) });
-      notice(`«${title}» öyrədilmiş yol indi yoxlanılır...`, 'info');
+      notice(`«${title}» öyrədilmiş yol indi yoxlanılır (${syncPeriod.azLabel})...`, 'info');
     }
   };
 
@@ -3043,48 +3110,70 @@ document.addEventListener('DOMContentLoaded', async () => {
     const curY = new Date().getFullYear();
     const years = [''];
     for (let y = curY + 1; y >= 2022; y--) years.push(String(y));
-    const yHtml = years.map((y) => `<option value="${y}">${y || 'Sonuncu (Avto)'}</option>`).join('');
-    const mHtml = ['<option value="">Bütün / Son ay</option>', ...AZ_PERIOD_MONTHS.map((m, idx) => `<option value="${idx + 1}">${String(idx + 1).padStart(2, '0')} · ${m}</option>`)].join('');
+    const yHtml = years.map((y) => `<option value="${y}">${y || '— İl seçin —'}</option>`).join('');
+    const mHtml = ['<option value="">Bütün il</option>', ...AZ_PERIOD_MONTHS.map((m, idx) => `<option value="${idx + 1}">${String(idx + 1).padStart(2, '0')} · ${m}</option>`)].join('');
     ['#syncPeriodYear', '#pilotPeriodYear'].forEach((s) => { if ($(s)) $(s).innerHTML = yHtml; });
     ['#syncPeriodMonth', '#pilotPeriodMonth'].forEach((s) => { if ($(s)) $(s).innerHTML = mHtml; });
   };
   populatePeriodSelects();
 
-  const applyPeriodSelection = (yearVal, monthVal, fromPilot = false) => {
+  const applyPeriodSelection = (yearVal, monthVal, dateFromVal = '', dateToVal = '') => {
     const yStr = String(yearVal || '');
     const mStr = yStr ? String(monthVal || '') : '';
+    const dFrom = String(dateFromVal || '').trim().slice(0, 10);
+    const dTo = String(dateToVal || '').trim().slice(0, 10);
     ['#syncPeriodYear', '#pilotPeriodYear'].forEach((s) => { if ($(s)) $(s).value = yStr; });
     ['#syncPeriodMonth', '#pilotPeriodMonth'].forEach((s) => {
       if (!$(s)) return;
       $(s).value = mStr;
       $(s).disabled = !yStr;
     });
-    const per = buildPeriodObject(yStr, mStr);
-    try { localStorage.setItem('pm_sync_period_v1', JSON.stringify(per ? { year: per.year, month: per.month } : { year: 0, month: 0 })); } catch (_) {}
-    if ($('#invDateFrom') && $('#invDateTo')) {
-      if (per) {
-        $('#invDateFrom').value = per.dateFrom;
-        $('#invDateTo').value = per.dateTo;
-      } else if (fromPilot) {
-        $('#invDateFrom').value = '';
-        $('#invDateTo').value = '';
-      }
+    if ($('#syncDateFrom')) $('#syncDateFrom').value = dFrom;
+    if ($('#syncDateTo')) $('#syncDateTo').value = dTo;
+    const hasDates = Boolean(dFrom || dTo);
+    $('#periodPickerPill')?.classList.toggle('has-custom-dates', hasDates);
+    $('#btnClearSyncDates')?.classList.toggle('hidden', !hasDates);
+
+    const per = buildPeriodObject(yStr, mStr, dFrom, dTo);
+    try {
+      localStorage.setItem('pm_sync_period_v1', JSON.stringify({ year: Number(yStr || 0), month: Number(mStr || 0), dateFrom: dFrom, dateTo: dTo }));
+    } catch (_) {}
+    if ($('#invDateFrom') && $('#invDateTo') && per && !per.invalid) {
+      $('#invDateFrom').value = per.dateFrom || '';
+      $('#invDateTo').value = per.dateTo || '';
     }
     const btnAll = $('#btnSyncAllCompanies');
     if (btnAll) {
-      btnAll.textContent = per ? `⚡ Hamısını Yenilə (${per.azLabel})` : '⚡ Hamısını Yenilə';
+      btnAll.textContent = (per && !per.invalid) ? `⚡ Hamısını Yenilə (${per.azLabel})` : '⚡ Hamısını Yenilə';
     }
   };
   try {
     const savedPer = JSON.parse(localStorage.getItem('pm_sync_period_v1') || '{}');
-    applyPeriodSelection(savedPer.year || '', savedPer.month || '');
+    applyPeriodSelection(savedPer.year || '', savedPer.month || '', savedPer.dateFrom || '', savedPer.dateTo || '');
   } catch (_) {
-    applyPeriodSelection('', '');
+    applyPeriodSelection('', '', '', '');
   }
-  $('#syncPeriodYear')?.addEventListener('change', () => applyPeriodSelection($('#syncPeriodYear').value, $('#syncPeriodMonth')?.value, true));
-  $('#syncPeriodMonth')?.addEventListener('change', () => applyPeriodSelection($('#syncPeriodYear')?.value, $('#syncPeriodMonth').value, true));
-  $('#pilotPeriodYear')?.addEventListener('change', () => { applyPeriodSelection($('#pilotPeriodYear').value, $('#pilotPeriodMonth')?.value, true); resetAnalysis(); });
-  $('#pilotPeriodMonth')?.addEventListener('change', () => { applyPeriodSelection($('#pilotPeriodYear')?.value, $('#pilotPeriodMonth').value, true); resetAnalysis(); });
+  const syncUiPeriodFromInputs = () => applyPeriodSelection(
+    $('#syncPeriodYear')?.value,
+    $('#syncPeriodMonth')?.value,
+    $('#syncDateFrom')?.value,
+    $('#syncDateTo')?.value
+  );
+  $('#syncPeriodYear')?.addEventListener('change', syncUiPeriodFromInputs);
+  $('#syncPeriodMonth')?.addEventListener('change', syncUiPeriodFromInputs);
+  $('#syncDateFrom')?.addEventListener('change', syncUiPeriodFromInputs);
+  $('#syncDateTo')?.addEventListener('change', syncUiPeriodFromInputs);
+  $('#btnClearSyncDates')?.addEventListener('click', () => {
+    applyPeriodSelection($('#syncPeriodYear')?.value, $('#syncPeriodMonth')?.value, '', '');
+  });
+  $('#pilotPeriodYear')?.addEventListener('change', () => {
+    applyPeriodSelection($('#pilotPeriodYear').value, $('#pilotPeriodMonth')?.value, $('#syncDateFrom')?.value, $('#syncDateTo')?.value);
+    resetAnalysis();
+  });
+  $('#pilotPeriodMonth')?.addEventListener('change', () => {
+    applyPeriodSelection($('#pilotPeriodYear')?.value, $('#pilotPeriodMonth').value, $('#syncDateFrom')?.value, $('#syncDateTo')?.value);
+    resetAnalysis();
+  });
 
   const resetAnalysis = () => {
     currentPlan = null;
@@ -3241,7 +3330,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (companyIds.length === 1) await persistActiveCompany(companyIds[0]);
       const showWindow = !($('#chkBgSyncMode')?.checked !== false);
       const freshLogin = Boolean(opts.freshLogin);
-      const syncPeriod = getSelectedSyncPeriod();
+      const syncPeriod = requireSyncPeriodSelection();
+      if (!syncPeriod) return;
       const hasIpcTrigger = Boolean(window.pmDesktop?.triggerCommand);
       const res = await api('/api/sync/start', {
         method: 'POST',
@@ -3250,8 +3340,9 @@ document.addEventListener('DOMContentLoaded', async () => {
           showWindow,
           freshLogin,
           syncPeriod,
-          dateFrom: syncPeriod?.dateFrom || null,
-          dateTo: syncPeriod?.dateTo || null,
+          dateFrom: syncPeriod.dateFrom || null,
+          dateTo: syncPeriod.dateTo || null,
+          requirePeriod: true,
           viaIpc: hasIpcTrigger,
         }),
       });
@@ -3934,13 +4025,17 @@ document.addEventListener('DOMContentLoaded', async () => {
       try { st = JSON.parse(flow?.steps_json || '{}'); } catch (_) {}
       if (st.mode === 'recorded-macro') {
         try {
+          const syncPeriod = requireSyncPeriodSelection();
+          if (!syncPeriod) return;
           const cmd = {
             action: 'run_recorded_flow',
             flowId: Number(flowId),
             companyId: activeCompanyId,
             portal,
             docType,
-            syncPeriod: getSelectedSyncPeriod(),
+            syncPeriod,
+            dateFrom: syncPeriod.dateFrom || null,
+            dateTo: syncPeriod.dateTo || null,
           };
           const ipcRes = window.pmDesktop?.triggerCommand
             ? await window.pmDesktop.triggerCommand(cmd).catch(() => null)
