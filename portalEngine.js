@@ -2063,6 +2063,8 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     const periodOpt = opts.periodOpt || parsePeriodChoice(opts);
     const rules = opts.rules || {};
     const stepHint = opts.stepHint || {};
+    const nextStep = opts.nextStep || null;
+    const docType = opts.docType || '';
     const rowMode = rules.rowMode || 'period_latest';
     const declPrio = Array.isArray(rules.declarationPriority) && rules.declarationPriority.length
       ? rules.declarationPriority
@@ -2153,21 +2155,28 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       return true;
     })()`;
 
-    const wins = [win, ...childWins].filter((w) => w && !w.isDestroyed());
     let targetWin = win;
     let targetFrame = win.webContents.mainFrame;
     let bestRowsCount = -1;
-    for (const w of wins) {
-      let frames = [];
-      try { frames = w.webContents.mainFrame.framesInSubtree || []; } catch (_) {}
-      for (const f of frames) {
-        const res = await f.executeJavaScript(scanPageJs).catch(() => null);
-        if (res && res.rows && res.rows.length > bestRowsCount) {
-          bestRowsCount = res.rows.length;
-          targetWin = w;
-          targetFrame = f;
+    const scanWaitDeadline = Date.now() + 9500;
+    while (Date.now() < scanWaitDeadline) {
+      if (expectedGen !== localSyncGen) return { ok: false, aborted: true };
+      const wins = [win, ...childWins].filter((w) => w && !w.isDestroyed());
+      bestRowsCount = -1;
+      for (const w of wins) {
+        let frames = [];
+        try { frames = w.webContents.mainFrame.framesInSubtree || []; } catch (_) {}
+        for (const f of frames) {
+          const res = await f.executeJavaScript(scanPageJs).catch(() => null);
+          if (res && res.rows && res.rows.length > bestRowsCount) {
+            bestRowsCount = res.rows.length;
+            targetWin = w;
+            targetFrame = f;
+          }
         }
       }
+      if (bestRowsCount > 0) break;
+      await sleepInterruptible(450, expectedGen);
     }
     if (!targetFrame || bestRowsCount <= 0) {
       return { ok: false, error: 'Sənəd / bəyannamə cədvəli tapılmadı.' };
@@ -2230,6 +2239,9 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         }
       }
       candidates.sort((a, b) => {
+        if (periodOpt?.year && !periodOpt?.month && a.pMonth && b.pMonth && a.pMonth !== b.pMonth) {
+          return b.pMonth - a.pMonth;
+        }
         if (b.maxTs !== a.maxTs) return b.maxTs - a.maxTs;
         const pa = declPrio.indexOf(a.declKind);
         const pb = declPrio.indexOf(b.declKind);
@@ -2244,58 +2256,132 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       });
     }
 
-    const best = candidates[0];
-    if (!best) return { ok: false, error: 'Uyğun sətir seçilə bilmədi.' };
-    if (!resolvedPeriodLabel && best.pYear && best.pMonth) {
-      resolvedPeriodLabel = `${String(best.pMonth).padStart(2, '0')}.${best.pYear}`;
-    }
-
-    const curCheck = await targetFrame.executeJavaScript(scanPageJs).catch(() => ({ rows: [] }));
-    const onPageAlready = (curCheck.rows || []).some((r) => r.text === best.text);
-    if (!onPageAlready && best.page) {
-      await targetFrame.executeJavaScript(clickPageNumJs(best.page)).catch(() => false);
-      await sleepInterruptible(850, expectedGen);
-      await waitInFlightLoad(targetWin, 5000).catch(() => {});
-    }
+    if (!candidates.length) return { ok: false, error: 'Uyğun sətir seçilə bilmədi.' };
 
     const actionHint = String(stepHint.rowActionText || stepHint.text || '').trim();
-    const locateRowTargetJs = `(() => {
-      const clean = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
-      const targetTxt = ${JSON.stringify(best.text)};
-      const hintTxt = ${JSON.stringify(actionHint.toLowerCase())};
-      const trs = [...document.querySelectorAll('tbody tr, [role="row"]')].filter((t) => !t.closest('thead'));
-      let row = trs.find((t) => clean(t.innerText).slice(0, 280) === targetTxt) || trs[${best.idx}] || null;
-      if (!row) return null;
-      row.scrollIntoView({ block: 'center', inline: 'nearest' });
-      const clickables = [...row.querySelectorAll('a[href],button,[role="button"],[onclick]')].filter((el) => {
-        const r = el.getBoundingClientRect();
-        return r.width > 4 && r.height > 4;
-      });
-      let target = null;
-      if (hintTxt) {
-        target = clickables.find((c) => clean(c.innerText || c.title || c.getAttribute('aria-label') || '').toLowerCase().includes(hintTxt));
-      }
-      if (!target) {
-        target = clickables[0]
-          || [...row.querySelectorAll('td,[role="cell"]')].find((td) => clean(td.innerText).length > 3)
-          || row;
-      }
-      target.scrollIntoView({ block: 'center', inline: 'nearest' });
-      const rc = target.getBoundingClientRect();
-      return { x: Math.round(rc.left + rc.width / 2), y: Math.round(rc.top + rc.height / 2), href: target.getAttribute('href') || '' };
-    })()`;
+    const hintColMatch = (stepHint.selectors || []).join(' ').match(/td[^>\s]*:nth-of-type\((\d+)\)/i);
+    const hintColIdx = hintColMatch ? Math.max(0, Number(hintColMatch[1]) - 1) : -1;
+    const isTdStep = String(stepHint.tag || '').toLowerCase() === 'td';
+    const wantVat = docType === 'vergi_evezlesen'
+      || /\/declaration\/type\/vat\b/i.test(String(nextStep?.href || ''))
+      || /appendix-1-electronic-invoice/i.test(String(nextStep?.href || ''));
 
-    const pt = await targetFrame.executeJavaScript(locateRowTargetJs).catch(() => null);
-    if (!pt) return { ok: false, error: 'Seçilmiş sətrin açma düyməsi tapılmadı.' };
+    const listUrlBefore = targetWin.webContents.getURL() || '';
+    const maxTries = wantVat ? Math.min(candidates.length, 6) : Math.min(candidates.length, 2);
+    let best = null;
 
-    const childCountBefore = childWins.size;
-    await hwClickPoint(targetWin, pt, expectedGen);
-    await sleepInterruptible(650, expectedGen);
-    await waitInFlightLoad(targetWin, 6000).catch(() => {});
-    if (childWins.size > childCountBefore) {
-      const newestChild = [...childWins].pop();
-      if (newestChild && !newestChild.isDestroyed()) await waitInFlightLoad(newestChild, 6000).catch(() => {});
-      await sleepInterruptible(500, expectedGen);
+    for (let ci = 0; ci < maxTries; ci++) {
+      const cand = candidates[ci];
+      const curCheck = await targetFrame.executeJavaScript(scanPageJs).catch(() => ({ rows: [] }));
+      const onPageAlready = (curCheck.rows || []).some((r) => r.text === cand.text);
+      if (!onPageAlready && cand.page) {
+        await targetFrame.executeJavaScript(clickPageNumJs(cand.page)).catch(() => false);
+        await sleepInterruptible(850, expectedGen);
+        await waitInFlightLoad(targetWin, 5000).catch(() => {});
+      }
+
+      const locateRowTargetJs = `(() => {
+        const clean = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
+        const targetTxt = ${JSON.stringify(cand.text)};
+        const hintTxt = ${JSON.stringify(actionHint.toLowerCase())};
+        const isTdPref = ${JSON.stringify(isTdStep)};
+        const colIdx = ${JSON.stringify(hintColIdx)};
+        const trs = [...document.querySelectorAll('tbody tr, [role="row"]')].filter((t) => !t.closest('thead') && t.getBoundingClientRect().height >= 6);
+        let row = trs.find((t) => clean(t.innerText).slice(0, 280) === targetTxt) || trs[${cand.idx}] || null;
+        if (!row) return null;
+        row.scrollIntoView({ block: 'center', inline: 'nearest' });
+        const tds = [...row.querySelectorAll('td,[role="cell"]')];
+        const allClickables = [...row.querySelectorAll('a[href],button,[role="button"],[onclick]')].filter((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 4 && r.height > 4;
+        });
+        const goodClickables = allClickables.filter((el) => {
+          const meta = clean((el.innerText || '') + ' ' + (el.title || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.className || '')).toLowerCase();
+          if (/copy|kopya|checkbox|ant-checkbox|switch|more|ellipsis/.test(meta)) return false;
+          const r = el.getBoundingClientRect();
+          if (!clean(el.innerText) && r.width < 36 && el.tagName !== 'A') return false;
+          return true;
+        });
+        let target = null;
+        const declLink = goodClickables.find((c) => /declaration|beyanname|əvəz|evez/i.test(c.getAttribute('href') || ''));
+        if (declLink) {
+          target = declLink;
+        } else if (!isTdPref && hintTxt) {
+          target = goodClickables.find((c) => clean(c.innerText || c.title || c.getAttribute('aria-label') || '').toLowerCase().includes(hintTxt.slice(0, 24)));
+        }
+        if (!target && !isTdPref) {
+          target = goodClickables.find((c) => /^(aç|ac|bax|open|view|ətraflı|daxil)/i.test(clean(c.innerText || c.title || '')));
+        }
+        if (!target && tds.length) {
+          const byCol = colIdx >= 0 && tds[colIdx] && tds[colIdx].getBoundingClientRect().width > 10 ? tds[colIdx] : null;
+          const byHint = hintTxt ? tds.find((td) => clean(td.innerText).toLowerCase().includes(hintTxt.slice(0, 22))) : null;
+          const byMain = tds.find((td) => /\\b20\\d{2}\\b/.test(td.innerText || '') && clean(td.innerText).length > 8)
+            || tds.find((td) => clean(td.innerText).length > 8);
+          target = byCol || byHint || byMain || tds[0];
+        }
+        if (!target) target = goodClickables[0] || row;
+        document.querySelectorAll('[data-pm-row-tgt]').forEach((n) => n.removeAttribute('data-pm-row-tgt'));
+        target.setAttribute('data-pm-row-tgt', '1');
+        target.scrollIntoView({ block: 'center', inline: 'nearest' });
+        const rc = target.getBoundingClientRect();
+        const isAvoidBtn = (x, y) => Boolean(target.tagName === 'TD' && document.elementFromPoint(x, y)?.closest('button,[role="button"],input,.anticon-copy'));
+        let px = Math.round(rc.left + rc.width * 0.28);
+        const py = Math.round(rc.top + rc.height / 2);
+        if (isAvoidBtn(px, py)) px = Math.round(rc.left + rc.width * 0.72);
+        if (isAvoidBtn(px, py)) px = Math.round(rc.left + Math.min(12, rc.width * 0.1));
+        return { x: px, y: py, href: target.getAttribute?.('href') || '' };
+      })()`;
+
+      const pt = await targetFrame.executeJavaScript(locateRowTargetJs).catch(() => null);
+      if (!pt) continue;
+
+      const childCountBefore = childWins.size;
+      await hwClickPoint(targetWin, pt, expectedGen);
+      await sleepInterruptible(800, expectedGen);
+      await waitInFlightLoad(targetWin, 6000).catch(() => {});
+
+      let urlNow = targetWin.webContents.getURL() || '';
+      if (childWins.size === childCountBefore && urlNow === listUrlBefore) {
+        await targetFrame.executeJavaScript(`(() => {
+          const el = document.querySelector('[data-pm-row-tgt="1"]');
+          if (el) { el.click(); el.closest('tr')?.click(); }
+        })()`).catch(() => {});
+        await sleepInterruptible(1100, expectedGen);
+        await waitInFlightLoad(targetWin, 5000).catch(() => {});
+        urlNow = targetWin.webContents.getURL() || '';
+      }
+
+      if (childWins.size > childCountBefore) {
+        const newestChild = [...childWins].pop();
+        if (newestChild && !newestChild.isDestroyed()) await waitInFlightLoad(newestChild, 6000).catch(() => {});
+        await sleepInterruptible(500, expectedGen);
+        best = cand;
+        break;
+      }
+
+      if (urlNow !== listUrlBefore) {
+        if (wantVat && /\/declaration\/type\//i.test(urlNow) && !/\/declaration\/type\/vat\b/i.test(urlNow)) {
+          await loadAndWait(targetWin, listUrlBefore, 8000).catch(() => {});
+          for (let rw = 0; rw < 10; rw++) {
+            await sleepInterruptible(400, expectedGen);
+            const rScan = await targetWin.webContents.mainFrame.executeJavaScript(scanPageJs).catch(() => null);
+            if (rScan?.rows?.length) {
+              targetFrame = targetWin.webContents.mainFrame;
+              break;
+            }
+          }
+          continue;
+        }
+        best = cand;
+        break;
+      }
+    }
+
+    if (!best) {
+      return { ok: false, error: 'Seçilmiş bəyannamə sətri açılmadı (səhifə dəyişmədi).' };
+    }
+    if ((!resolvedPeriodLabel || !/^\d{2}\.\d{4}$/.test(resolvedPeriodLabel)) && best.pYear && best.pMonth) {
+      resolvedPeriodLabel = `${String(best.pMonth).padStart(2, '0')}.${best.pYear}`;
     }
 
     return {
@@ -2352,6 +2438,9 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         try { p = new URL(wantHref, location.href).pathname; } catch (_) {}
         const allA = [...document.querySelectorAll('a[href]')].filter(vis);
         el = allA.find((a) => (a.getAttribute('href') || '').includes(p));
+        if (!el && /appendix-1-electronic-invoice/i.test(p)) {
+          el = allA.find((a) => /appendix-1-electronic-invoice/i.test(a.getAttribute('href') || ''));
+        }
       }
       if (!el && (wantTxt || wantAria || wantTitle)) {
         const cands = [...document.querySelectorAll('a,button,input,select,textarea,[role="button"],[role="tab"],[role="menuitem"],li,span,div')].filter(vis);
@@ -2527,7 +2616,14 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           continue;
         }
         if (st.kind === 'open_row') {
-          const rowRes = await selectAndOpenSmartTableRow(win, { periodOpt, rules, stepHint: st, targetTitle: flow.title }, expectedGen);
+          const rowRes = await selectAndOpenSmartTableRow(win, {
+            periodOpt,
+            rules,
+            stepHint: st,
+            nextStep: actions[i + 1] || null,
+            docType,
+            targetTitle: flow.title,
+          }, expectedGen);
           if (!rowRes.ok) return rowRes;
           chosenRowInfo = rowRes;
           await reportMacro(`${flow.title || docType} (${rowRes.periodLabel || 'seçildi'})`, `${flow.title || docType}: sətir açıldı (${rowRes.periodLabel || ''} · ${rowRes.declType || ''})`);
@@ -2545,7 +2641,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       if (excelPath) {
         try {
           const parsed = await parseDownloadedDataFile(excelPath, path.basename(excelPath), docType);
-          const periodLabel = chosenRowInfo?.periodLabel || parsed.xmlMeta?.periodLabel || periodOpt.azLabel || '';
+          const periodLabel = parsed.xmlMeta?.periodLabel || chosenRowInfo?.periodLabel || periodOpt.azLabel || '';
           const xmlDeclType = parsed.xmlMeta?.beyannameTipiAz || '';
           const meta = {
             edvPeriod: periodLabel,
@@ -2645,7 +2741,9 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         const startU = new URL(effectiveStartUrl);
         if (curU.origin === startU.origin && curU.pathname !== startU.pathname) {
           const probeStep = actions[firstNonModalIdx] || actions[effectiveStartIdx];
-          const firstProbe = probeStep
+          const safeToProbe = probeStep && probeStep.kind !== 'open_row'
+            && (Boolean(probeStep.href) || (probeStep.selectors || []).some((s) => /#|data-testid/.test(s)));
+          const firstProbe = safeToProbe
             ? await findAndExecuteMacroStep(win, probeStep, { periodOpt, rules, docType, timeoutMs: 1200 }, expectedGen)
             : { ok: false };
           if (firstProbe.ok) {
@@ -2683,9 +2781,13 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     const comps = cRes?.companies || cRes?.data?.companies || [];
     const comp = comps.find((c) => Number(c.id) === Number(cmd.companyId)) || comps[0] || { id: Number(cmd.companyId || 0) };
     const res = await runRecordedMacro(win, comp, fl, cmd, localSyncGen);
+    const doneMsg = res.ok
+      ? `${fl.title || fl.doc_type}${res.periodLabel ? ` (${res.periodLabel})` : ''}: ${res.rowCount || 0} sətir yükləndi`
+      : (res.error || 'Xəta');
     await syncReport({
       status: res.ok ? 'completed' : 'error',
-      stage: res.ok ? `${fl.title || fl.doc_type}: tamamlandı (${res.rowCount || 0} sətir)` : (res.error || 'Xəta'),
+      stage: doneMsg,
+      message: doneMsg,
     }).catch(() => {});
     return res;
   }
