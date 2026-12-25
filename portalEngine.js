@@ -2198,8 +2198,12 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           || inner?.disabled
           || el.getAttribute('aria-disabled') === 'true'
           || li.getAttribute('aria-disabled') === 'true'
-          || /disabled|ant-pagination-disabled|vis-pagination-disabled/i.test(cls)
+          || /\\bdisabled\\b|ant-pagination-disabled|vis-pagination-disabled/i.test(cls)
         );
+      };
+      const countDataTables = (root) => {
+        if (!root || !root.querySelectorAll) return 0;
+        return [...root.querySelectorAll('table')].filter((t) => !t.parentElement?.closest('table') && t.querySelectorAll('tbody tr').length > 0).length;
       };
       const findScopedTable = (wantVatOnly, hRowTxt, hDeclNo) => {
         const nonVatHeadRx = /\\bmuzdlu\\b|odeme\\s*menbeyinde|\\bomv\\b|sadelesdir|menfeet\\s*verg|gelir\\s*verg|emlak\\s*verg|torpaq\\s*verg|meden\\s*verg|yol\\s*verg|\\baksiz\\b|\\bmdss\\b|sosial\\s*sigort|issizlik|icbari/;
@@ -2213,11 +2217,11 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         const getTableHeading = (tbl) => {
           let cur = tbl;
           const parts = [];
-          for (let up = 0; up < 6 && cur && cur !== document.body; up++) {
+          for (let up = 0; up < 10 && cur && cur !== document.body; up++) {
             let prev = cur.previousElementSibling;
             let stepsBack = 0;
             while (prev && stepsBack < 3) {
-              if (prev.querySelector && prev.querySelector('table')) break;
+              if (countDataTables(prev) > 0) break;
               const pt = clean(prev.innerText || '');
               if (pt && pt.length >= 3 && pt.length <= 240) {
                 parts.push(pt);
@@ -2228,9 +2232,9 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             }
             const p = cur.parentElement;
             if (!p || p === document.body) break;
-            if (p.querySelectorAll('table').length > 1) break;
-            const hd = [...p.querySelectorAll('h1,h2,h3,h4,h5,.ant-card-head-title,.ant-collapse-header,[class*="title"],[class*="heading"],[class*="header"]')]
-              .filter((h) => !tbl.contains(h) && !h.contains(tbl) && !h.closest('table, thead, .ant-pagination'));
+            if (countDataTables(p) > 1) break;
+            const hd = [...p.querySelectorAll('h1,h2,h3,h4,h5,.ant-card-head-title,.vis-card-head-title,.ant-collapse-header,.vis-collapse-header,[class*="title"],[class*="heading"],[class*="header"]')]
+              .filter((h) => !tbl.contains(h) && !h.contains(tbl) && !h.closest('table, thead, .ant-pagination, .vis-pagination'));
             for (const h of hd) {
               const txt = clean(h.innerText || '');
               if (txt.length >= 3 && txt.length <= 240) parts.push(txt);
@@ -2239,19 +2243,74 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           }
           return fold(parts.join(' | '));
         };
-        const getPagRoot = (tbl) => {
-          let cur = tbl;
-          for (let up = 0; up < 6 && cur && cur !== document.body; up++) {
-            if (cur.querySelectorAll('table').length > 1) break;
-            if (cur.querySelector('.ant-pagination, ul.pagination, .pagination, [class*="pagination"], [rel="next"], button.next, [aria-label*="next" i], [title*="next" i], [title*="növbəti" i], [title*="novbeti" i]')) {
-              return cur;
+        const pagSelStr = '.ant-pagination, .vis-pagination, ul.pagination, .pagination, [class*="pagination"], [rel="next"], button.next, [aria-label*="next" i], [title*="next" i], [title*="növbəti" i], [title*="novbeti" i], [title*="sonrak" i]';
+        const getNextTblTop = (tbl) => {
+          const r = tbl.getBoundingClientRect();
+          let nextTop = Infinity;
+          for (const ot of tables) {
+            if (ot === tbl) continue;
+            const or = ot.getBoundingClientRect();
+            if (or.top >= r.bottom - 10 && or.top < nextTop) nextTop = or.top;
+          }
+          return nextTop;
+        };
+        const hasVisiblePagInside = (el, maxTop) => {
+          if (!el || !el.querySelectorAll) return false;
+          const cands = [...el.querySelectorAll(pagSelStr)];
+          return cands.some((p) => {
+            if (p.closest('#__pmFloatingBar, table')) return false;
+            const pr = p.getBoundingClientRect();
+            return pr.width > 10 && pr.height > 8 && pr.top <= maxTop;
+          });
+        };
+        const findPageStripBelow = (tbl, maxTop) => {
+          const tr = tbl.getBoundingClientRect();
+          const minTop = tr.bottom - 12;
+          const limitTop = Math.min(tr.bottom + 280, maxTop - 4);
+          if (limitTop <= minTop) return null;
+          const btns = [...document.querySelectorAll('a,button,li,[role="button"]')].filter((b) => {
+            if (b.closest('#__pmFloatingBar, .ant-select, .vis-select, .ant-pagination-options, .vis-pagination-options, table')) return false;
+            if (!isElVis(b)) return false;
+            const br = b.getBoundingClientRect();
+            if (br.top < minTop || br.top > limitTop || br.width > 90 || br.height > 60) return false;
+            const t = clean(b.innerText || '');
+            return t === '1' || t === '2';
+          });
+          const b1 = btns.find((b) => clean(b.innerText || '') === '1');
+          const b2 = btns.find((b) => clean(b.innerText || '') === '2');
+          if (b1 && b2 && Math.abs(b1.getBoundingClientRect().top - b2.getBoundingClientRect().top) < 30) {
+            let anc = b1.parentElement;
+            for (let i = 0; i < 4 && anc && anc !== document.body; i++) {
+              if (anc.contains(b2) && countDataTables(anc) === 0 && anc.getBoundingClientRect().height <= 140) return anc;
+              anc = anc.parentElement;
             }
-            if (cur.nextElementSibling && /pagin/i.test(String(cur.nextElementSibling.className || '')) && !cur.nextElementSibling.querySelector('table')) {
-              return (cur.parentElement && cur.parentElement.querySelectorAll('table').length === 1) ? cur.parentElement : cur.nextElementSibling;
+            return b1.parentElement;
+          }
+          return null;
+        };
+        const getPagRoot = (tbl) => {
+          const nextTop = getNextTblTop(tbl);
+          let cur = tbl;
+          for (let up = 0; up < 12 && cur && cur !== document.body; up++) {
+            if (countDataTables(cur) > 1) break;
+            if (hasVisiblePagInside(cur, nextTop)) return cur;
+            let sib = cur.nextElementSibling;
+            let sibSteps = 0;
+            while (sib && sibSteps < 2) {
+              if (countDataTables(sib) > 0) break;
+              const sr = sib.getBoundingClientRect();
+              if (sr.top > nextTop) break;
+              if (hasVisiblePagInside(sib, nextTop) || (/pagin/i.test(String(sib.className || '')) && sr.height > 8)) {
+                return sib;
+              }
+              sib = sib.nextElementSibling;
+              sibSteps++;
             }
             cur = cur.parentElement;
           }
-          return tables.length === 1 ? document : (tbl.closest('.ant-table-wrapper') || tbl.parentElement || document);
+          const strip = findPageStripBelow(tbl, nextTop);
+          if (strip) return strip;
+          return tables.length === 1 ? document : (tbl.closest('.ant-table-wrapper, .vis-table-wrapper') || tbl.parentElement || document);
         };
         let bestTbl = null, bestScore = -999999, bestHeading = '';
         for (let ti = 0; ti < tables.length; ti++) {
@@ -2277,7 +2336,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         return { tbl: chosen, pagRoot: getPagRoot(chosen), tableHeading: bestHeading, tableCount: tables.length, allTablesNonVat: false };
       };
       const findActivePage = (root) => {
-        const act = (root || document).querySelector('.ant-pagination-item-active, li.active, .pagination .active, [aria-current="page"]');
+        const act = (root || document).querySelector('.ant-pagination-item-active, .vis-pagination-item-active, li.active, .pagination .active, [aria-current="page"]');
         if (!act) return 0;
         const n = Number(clean(act.innerText || ''));
         return Number.isFinite(n) && n > 0 ? n : 0;
@@ -2285,34 +2344,64 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       const findNextBtn = (root) => {
         const sc = root || document;
         const cands = [...sc.querySelectorAll(
-          'li.ant-pagination-next, .ant-pagination-next, button.next, a.next, li.next, [rel="next"], '
+          'li.ant-pagination-next, .ant-pagination-next, li.vis-pagination-next, .vis-pagination-next, '
+          + 'button.next, a.next, li.next, [rel="next"], '
           + '[aria-label*="next" i], [aria-label*="novbeti" i], [aria-label*="növbəti" i], '
-          + '[title*="next" i], [title*="novbeti" i], [title*="növbəti" i], '
+          + '[title*="next" i], [title*="novbeti" i], [title*="növbəti" i], [title*="sonrak" i], '
           + 'a, button, [role="button"], li'
         )];
-        return cands.find((el) => {
+        const explicit = cands.find((el) => {
           if (el.closest('#__pmFloatingBar') || !isElVis(el)) return false;
-          if (el.closest('.ant-select, .ant-pagination-options-size-changer')) return false;
-          if (el.matches('li.ant-pagination-next, .ant-pagination-next, button.next, a.next, li.next, [rel="next"]')) {
+          if (el.closest('.ant-select, .vis-select, .ant-pagination-options-size-changer, .vis-pagination-options-size-changer')) return false;
+          if (el.matches('li.ant-pagination-next, .ant-pagination-next, li.vis-pagination-next, .vis-pagination-next, button.next, a.next, li.next, [rel="next"]')) {
             return !isElDis(el);
           }
           if (isElDis(el)) return false;
           const lbl = fold(el.getAttribute('aria-label') || el.getAttribute('title') || '');
-          if (/\\b(next|novbeti|sonraki)\\b|next\\s*page|novbeti\\s*sehife|следующ/.test(lbl)) return true;
+          if (/\\b(next|novbeti|sonraki)\\b|next\\s*page|novbeti\\s*sehife|sonraki\\s*sehife|следующ/.test(lbl)) return true;
           const txt = fold(el.innerText || '');
           if (txt === 'sonraki' || txt === 'novbeti' || txt === 'next' || txt === '>' || txt === '›' || txt === '»') return true;
-          if (el.closest('ul.ant-pagination, .ant-pagination, .pagination, [class*="pagination"]') && el.matches('li, button, a')) {
-            if (el.querySelector('.anticon-right, [data-icon="right"], svg[data-icon="right"]')) return true;
+          if (el.closest('ul.ant-pagination, .ant-pagination, ul.vis-pagination, .vis-pagination, .pagination, [class*="pagination"]') && el.matches('li, button, a')) {
+            if (el.querySelector('.anticon-right, .visicon-right, [data-icon="right"], svg[data-icon="right"], [aria-label="right"]')) return true;
           }
           return false;
-        }) || null;
+        });
+        if (explicit) return explicit;
+        // Geometric fallback: button/icon immediately to the right of numbered page items inside pagRoot
+        const numBtns = [...sc.querySelectorAll('li, a, button, [role="button"]')].filter((x) => {
+          if (x.closest('#__pmFloatingBar, .ant-select, .vis-select, table') || !isElVis(x)) return false;
+          return /^(?:[1-9]|1\\d|20)$/.test(clean(x.innerText || ''));
+        });
+        if (numBtns.length) {
+          let rightmost = numBtns[0];
+          for (const nb of numBtns) {
+            if (nb.getBoundingClientRect().right > rightmost.getBoundingClientRect().right) rightmost = nb;
+          }
+          const rr = rightmost.getBoundingClientRect();
+          const rowY = rr.top + rr.height / 2;
+          const arrowCand = [...sc.querySelectorAll('li, button, a, [role="button"]')].find((x) => {
+            if (x === rightmost || x.contains(rightmost) || rightmost.contains(x)) return false;
+            if (x.closest('#__pmFloatingBar, .ant-select, .vis-select, table, [class*="options-size-changer"]') || !isElVis(x) || isElDis(x)) return false;
+            const xr = x.getBoundingClientRect();
+            const xy = xr.top + xr.height / 2;
+            const txt = clean(x.innerText || '');
+            return Math.abs(xy - rowY) < 22
+              && xr.left >= rr.right - 2
+              && xr.left <= rr.right + 120
+              && xr.width >= 14 && xr.width <= 54
+              && (txt === '' || txt === '>' || txt === '›' || txt === '»')
+              && Boolean(x.querySelector('svg, img, i, span') || txt);
+          });
+          if (arrowCand) return arrowCand;
+        }
+        return null;
       };
       const findPageNumBtn = (root, pNum) => {
         const sc = root || document;
-        const directItem = sc.querySelector('.ant-pagination-item-' + pNum);
+        const directItem = sc.querySelector('.ant-pagination-item-' + pNum + ', .vis-pagination-item-' + pNum);
         if (directItem && isElVis(directItem) && !isElDis(directItem)) return directItem;
-        const cands = [...sc.querySelectorAll('.ant-pagination-item, .pagination li, .pagination a, .pagination button, [class*="pagin"] a, [class*="pagin"] button, a, button, [role="button"]')];
-        return cands.find((x) => !x.closest('#__pmFloatingBar, .ant-select, .ant-pagination-options-size-changer') && isElVis(x) && !isElDis(x) && clean(x.innerText || '') === String(pNum)) || null;
+        const cands = [...sc.querySelectorAll('.ant-pagination-item, .vis-pagination-item, .pagination li, .pagination a, .pagination button, [class*="pagin"] a, [class*="pagin"] button, a, button, [role="button"]')];
+        return cands.find((x) => !x.closest('#__pmFloatingBar, .ant-select, .vis-select, .ant-pagination-options-size-changer, .vis-pagination-options-size-changer, table') && isElVis(x) && !isElDis(x) && clean(x.innerText || '') === String(pNum)) || null;
       };
     `;
 
@@ -2376,14 +2465,19 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         rows.push({ idx: i, text: text.slice(0, 280), pYear, pMonth, maxTs, declDate, declKind, excluded, declNo, isExplicitVat });
       }
       const pagRoot = scope.pagRoot || document;
-      const isSpinning = Boolean(pagRoot.querySelector('.ant-spin-spinning'));
+      const isSpinning = Boolean(pagRoot.querySelector('.ant-spin-spinning, .vis-spin-spinning'));
+      const activePageVal = findActivePage(pagRoot);
+      const nextBtnEl = findNextBtn(pagRoot);
+      const nextNumEl = findPageNumBtn(pagRoot, (activePageVal || 1) + 1);
       return {
         rows,
-        hasNext: Boolean(findNextBtn(pagRoot)),
-        activePage: findActivePage(pagRoot),
+        hasNext: Boolean(nextBtnEl || nextNumEl),
+        activePage: activePageVal,
         firstRow: rows[0]?.text || '',
         isSpinning,
         scopeHeadVat,
+        tableCount: scope.tableCount || 0,
+        pagCls: String(pagRoot?.className || '').slice(0, 60),
       };
     })()`;
 
@@ -2539,25 +2633,41 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
 
       const targetStartPage = jumpPage >= 1 ? jumpPage : (curPageNum > 1 ? 1 : 0);
       if (targetStartPage >= 1 && curPageNum !== targetStartPage) {
-        const directJumped = await targetFrame.executeJavaScript(clickPageNumJs(targetStartPage)).catch(() => false);
+        let directJumped = await targetFrame.executeJavaScript(clickPageNumJs(targetStartPage)).catch(() => false);
         if (directJumped) {
           const afterJump = await waitTablePageTransition(targetWin, targetFrame, curPageNum, curRes?.firstRow || '');
           if (afterJump?.rows?.length) {
             curRes = afterJump;
             curPageNum = afterJump.activePage || targetStartPage;
           }
+        } else if (targetStartPage < curPageNum) {
+          const curHref = targetWin.webContents.getURL() || '';
+          if (curHref) {
+            await loadAndWait(targetWin, curHref, 8000).catch(() => {});
+            await sleepInterruptible(600, expectedGen);
+            const afterReload = await targetWin.webContents.mainFrame.executeJavaScript(scanPageJs).catch(() => null);
+            if (afterReload?.rows?.length) {
+              targetFrame = targetWin.webContents.mainFrame;
+              curRes = afterReload;
+              curPageNum = afterReload.activePage || 1;
+            }
+          }
         }
       }
 
+      let pagesScannedCount = 0;
+      let lastResMeta = curRes;
       for (let stepIdx = 1; stepIdx <= maxPages; stepIdx++) {
         if (expectedGen !== localSyncGen) return { ok: false, aborted: true };
         const res = stepIdx === 1 ? (curRes || await targetFrame.executeJavaScript(scanPageJs).catch(() => null)) : await targetFrame.executeJavaScript(scanPageJs).catch(() => null);
+        if (res) lastResMeta = res;
         const rows = res?.rows || [];
         const effPage = (res?.activePage && res.activePage > 0) ? res.activePage : curPageNum;
         const pageSig = `${effPage}|${rows.map((r) => r.declNo || r.text.slice(0, 60)).join(';')}`;
         if (!seenPageKeys.has(pageSig)) {
           seenPageKeys.add(pageSig);
           rows.forEach((r) => allScanned.push({ ...r, page: effPage }));
+          pagesScannedCount++;
         }
         if (stopEarlyFn && stopEarlyFn(rows, effPage, allScanned)) break;
         if (!res?.hasNext || stepIdx === maxPages) break;
@@ -2571,7 +2681,16 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         if (nextRowSig === curRowSig && (!afterNext.activePage || afterNext.activePage === effPage)) break;
         curPageNum = afterNext.activePage || (effPage + 1);
       }
-      return { ok: true, targetWin, targetFrame, allScanned };
+      return {
+        ok: true,
+        targetWin,
+        targetFrame,
+        allScanned,
+        pagesScannedCount,
+        lastHasNext: Boolean(lastResMeta?.hasNext),
+        tableCount: Number(lastResMeta?.tableCount || 0),
+        pagCls: lastResMeta?.pagCls || '',
+      };
     };
 
     if (opts.scanPeriodsOnly) {
@@ -2596,6 +2715,9 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         return false;
       });
       if (!scanRes.ok) return scanRes;
+      await syncReport({
+        logLine: `ƏDV cədvəli oxundu: ${scanRes.pagesScannedCount || 1} səhifə, ${(scanRes.allScanned || []).length} sətir (cədvəl: ${scanRes.tableCount || 1}, pag: ${scanRes.pagCls || 'root'})`,
+      }).catch(() => {});
       return {
         ok: true,
         listUrl: scanRes.targetWin.webContents.getURL() || '',
@@ -3035,11 +3157,14 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           || cands.find((c) => wantTxt && wantTxt.length >= 4 && fold(c.innerText || '').includes(wantTxt) && (c.innerText || '').length < 180);
       }
       if (!el) return null;
+      document.querySelectorAll('[data-pm-rec-click]').forEach((n) => n.removeAttribute('data-pm-rec-click'));
+      el.setAttribute('data-pm-rec-click', '1');
       el.scrollIntoView({ block: 'center', inline: 'nearest' });
       const r = el.getBoundingClientRect();
       return {
         found: true,
         tag: el.tagName.toLowerCase(),
+        href: el.getAttribute?.('href') || '',
         x: Math.round(r.left + r.width / 2),
         y: Math.round(r.top + r.height / 2),
         isExcelCandidate: isDlKind,
@@ -3125,10 +3250,17 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
               return { ok: Boolean(dlRes?.completedPath), downloadedPath: dlRes?.completedPath || null, error: dlRes?.error || '', win: w, frame: f };
             }
 
+            const urlBeforeClick = !w.isDestroyed() ? (w.webContents.getURL() || '') : '';
             const cwBefore = childWins.size;
             await hwClickPoint(w, { x: hit.x, y: hit.y }, expectedGen);
             await sleepInterruptible(550, expectedGen);
             await waitInFlightLoad(w, 5000).catch(() => {});
+            const urlAfterClick = !w.isDestroyed() ? (w.webContents.getURL() || '') : urlBeforeClick;
+            if (childWins.size === cwBefore && urlAfterClick === urlBeforeClick && hit.tag === 'a' && hit.href && !hit.href.startsWith('#')) {
+              await f.executeJavaScript(`document.querySelector('[data-pm-rec-click="1"]')?.click()`).catch(() => {});
+              await sleepInterruptible(500, expectedGen);
+              await waitInFlightLoad(w, 5000).catch(() => {});
+            }
             if (childWins.size > cwBefore) {
               const newestChild = [...childWins].pop();
               if (newestChild && !newestChild.isDestroyed()) await waitInFlightLoad(newestChild, 6000).catch(() => {});
