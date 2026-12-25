@@ -297,6 +297,10 @@ function saveAppConfig(patch = {}) {
   return storagePaths.writeConfig(patch, DATA_ROOT);
 }
 
+function isPendingVoen(voen) {
+  return /^PENDING_/i.test(String(voen || '').trim());
+}
+
 function getCompanyRow(companyId) {
   const row = regDb.prepare('SELECT * FROM companies WHERE id = ?').get(Number(companyId));
   if (!row) return null;
@@ -320,6 +324,7 @@ function getCompanyRow(companyId) {
     ...cleanRow,
     folder_name: paths.folderName,
     db_dir: paths.companyDir,
+    isPendingVoen: isPendingVoen(row.voen),
     asanPhone,
     asanUserId,
     hasAsanCreds: Boolean(normDigits && cleanUid),
@@ -660,15 +665,28 @@ function normalizeEntityId(rawId) {
 }
 
 function addCompany(name, voen, opts = {}) {
-  const cleanName = String(name || '').trim();
-  if (!cleanName) throw new Error('Şirkət adı boş ola bilməz.');
-  const cleanVoen = normalizeEntityId(voen);
+  const rawName = String(name || '').trim();
+  const rawVoen = String(voen || '').trim();
+  const cleanPhone = String(opts.asanPhone || '').trim();
+
+  let cleanVoen = '';
+  if (rawVoen) {
+    cleanVoen = normalizeEntityId(rawVoen);
+  } else if (cleanPhone) {
+    const phoneDigits = cleanPhone.replace(/\D/g, '') || 'ASAN';
+    const salt = Date.now().toString(36).slice(-4) + Math.random().toString(36).slice(2, 5);
+    cleanVoen = `PENDING_${phoneDigits}_${salt}`;
+  } else {
+    throw new Error('Şirkət VÖEN-i (10 rəqəm) və ya ASAN İmza mobil nömrəsi daxil edilməlidir.');
+  }
+
+  const cleanName = rawName || (cleanVoen.startsWith('PENDING_') ? cleanPhone : `Şirkət ${cleanVoen}`);
 
   const existing = regDb.prepare('SELECT * FROM companies WHERE voen = ?').get(cleanVoen);
   if (existing) throw new Error(`Bu VÖEN (${cleanVoen}) artıq bazada mövcuddur.`);
 
   const paths = storagePaths.ensureCompanyFolders(cleanVoen, cleanName);
-  const phoneEnc = encryptSecret(opts.asanPhone || '');
+  const phoneEnc = encryptSecret(cleanPhone);
   const uidEnc = encryptSecret(opts.asanUserId || '');
   const portalsJson = JSON.stringify(normalizeSyncPortals(opts.syncPortals));
   const info = regDb.prepare(
@@ -679,6 +697,70 @@ function addCompany(name, voen, opts = {}) {
   const ctx = getCompanyCtx(id);
   saveAppConfig({ activeCompanyId: id });
   return ctx.company;
+}
+
+function isTempCompanyName(name, asanPhone = '') {
+  const s = String(name || '').trim();
+  if (!s) return true;
+  const phone = String(asanPhone || '').trim();
+  if (phone && (s === phone || (s.replace(/\D/g, '') && s.replace(/\D/g, '') === phone.replace(/\D/g, '')))) return true;
+  return /^(?:Şirkət|Baza|ASAN)\s+/i.test(s);
+}
+
+function finalizeCompanyIdentity(companyId, { voen, name } = {}) {
+  const id = Number(companyId || 0);
+  const cur = getCompanyRow(id);
+  if (!cur) return null;
+
+  const cleanVoen = String(voen || '').replace(/\D/g, '').trim();
+  const cleanName = String(name || '').trim();
+  if (cleanVoen.length !== 10 && !cleanName) return { company: cur, mergedIntoExisting: false, replacedId: null };
+
+  if (cleanVoen.length === 10) {
+    const other = regDb.prepare('SELECT * FROM companies WHERE voen = ? AND id != ?').get(cleanVoen, id);
+    if (other) {
+      const ctxCur = getCompanyCtx(id);
+      const curDocCount = ctxCur.db.prepare('SELECT COUNT(*) AS c FROM documents').get().c;
+      if (curDocCount === 0 && isPendingVoen(cur.voen)) {
+        const otherRow = getCompanyRow(other.id);
+        const patch = {};
+        if (cleanName && isTempCompanyName(otherRow.name, otherRow.asanPhone)) patch.name = cleanName;
+        if (cur.asanPhone && !otherRow.asanPhone) patch.asanPhone = cur.asanPhone;
+        if (cur.asanUserId && !otherRow.asanUserId) patch.asanUserId = cur.asanUserId;
+        if (Object.keys(patch).length) updateCompanyCredentials(other.id, patch);
+        deleteCompany(id, { mode: 'delete_all', keepBackup: false });
+        saveAppConfig({ activeCompanyId: other.id });
+        return { company: getCompanyRow(other.id), mergedIntoExisting: true, replacedId: id };
+      }
+      throw new Error(`Bu VÖEN (${cleanVoen}) artıq «${other.name}» bazasında mövcuddur.`);
+    }
+  }
+
+  const nextVoen = cleanVoen.length === 10 ? cleanVoen : cur.voen;
+  const nextName = cleanName && (isPendingVoen(cur.voen) || isTempCompanyName(cur.name, cur.asanPhone))
+    ? cleanName
+    : (cur.name || (nextVoen.length === 10 ? `Şirkət ${nextVoen}` : cur.asanPhone));
+
+  let nextFolder = cur.folder_name;
+  let nextDir = cur.db_dir;
+  if (nextVoen.length === 10 && isPendingVoen(cur.voen)) {
+    const candFolder = companyFolderName(nextVoen, nextName);
+    const candDir = path.join(COMPANIES_DIR, candFolder);
+    closeCompanyDb(id);
+    if (cur.db_dir !== candDir && fs.existsSync(cur.db_dir) && !fs.existsSync(candDir)) {
+      try {
+        fs.renameSync(cur.db_dir, candDir);
+        nextFolder = candFolder;
+        nextDir = candDir;
+      } catch (_) {}
+    }
+  }
+
+  regDb.prepare('UPDATE companies SET name = ?, voen = ?, folder_name = ?, db_dir = ? WHERE id = ?')
+    .run(nextName, nextVoen, nextFolder, nextDir, id);
+  openCompanyDbs.delete(id);
+  const updated = getCompanyCtx(id).company;
+  return { company: updated, mergedIntoExisting: false, replacedId: null };
 }
 
 function updateCompany(id, name, voen) {
@@ -1283,6 +1365,8 @@ module.exports = {
   closeCompanyDb,
   closeAllDbs,
   getCompanyRow,
+  isPendingVoen,
+  finalizeCompanyIdentity,
   listFlows,
   saveFlow,
   deleteFlow,

@@ -166,17 +166,29 @@ function resolveOrCreateCompany(rawCompanyId, activeTaxpayer) {
   const all = db.listCompanies();
 
   if (tpVoen.length === 10) {
-    const existing = all.find((c) => c.voen === tpVoen);
-    if (existing) {
-      companyId = existing.id;
+    const selPending = companyId ? all.find((c) => c.id === companyId && db.isPendingVoen(c.voen)) : null;
+    if (selPending) {
+      const finRes = db.finalizeCompanyIdentity(selPending.id, { voen: tpVoen, name: tpName });
+      if (finRes?.company) {
+        companyId = finRes.company.id;
+        rpa.log(`Şirkət portaldan tanındı və baza yeniləndi: ${finRes.company.name} (${finRes.company.voen})`);
+      }
     } else {
-      const created = db.addCompany(tpName || `Şirkət ${tpVoen}`, tpVoen);
-      companyId = created.id;
-      rpa.log(`Yeni şirkət bazası yaradıldı: ${created.name} (${created.voen}) → ${created.db_dir}`);
+      const existing = all.find((c) => c.voen === tpVoen);
+      if (existing) {
+        companyId = existing.id;
+        if (tpName && /^(?:Şirkət|Baza)\s+/i.test(existing.name || '')) {
+          db.updateCompanyCredentials(existing.id, { name: tpName });
+        }
+      } else {
+        const created = db.addCompany(tpName || `Şirkət ${tpVoen}`, tpVoen);
+        companyId = created.id;
+        rpa.log(`Yeni şirkət bazası yaradıldı: ${created.name} (${created.voen}) → ${created.db_dir}`);
+      }
     }
   } else if (tpFin || tpName) {
     const matched = (tpFin ? all.find((c) => c.voen === tpFin) : null)
-      || (tpName ? all.find((c) => azNamesMatch(c.name, tpName)) : null);
+      || (tpName ? all.find((c) => !db.isPendingVoen(c.voen) && azNamesMatch(c.name, tpName)) : null);
     if (matched) {
       companyId = matched.id;
     } else if (tpFin) {
@@ -185,7 +197,7 @@ function resolveOrCreateCompany(rawCompanyId, activeTaxpayer) {
       rpa.log(`Yeni şəxs/şirkət bazası yaradıldı: ${created.name} (${created.voen}) → ${created.db_dir}`);
     } else {
       const selComp = all.find((c) => c.id === companyId);
-      if (selComp && !azNamesMatch(selComp.name, tpName)) {
+      if (selComp && !db.isPendingVoen(selComp.voen) && !azNamesMatch(selComp.name, tpName)) {
         throw new Error(`Diqqət! Portalda «${tpName}» hesabı açıqdır, seçilmiş baza isə «${selComp.name}»-dır. Məlumatın qarışmaması üçün əməliyyat dayandırıldı.`);
       }
     }
@@ -428,6 +440,16 @@ const server = http.createServer(async (req, res) => {
       });
       rpa.log(`Şirkət ayarları yeniləndi: ${updated.name} (${updated.voen})`);
       return sendJson(res, 200, { ok: true, company: updated });
+    }
+    if (req.method === 'POST' && p === '/api/companies/resolve-identity') {
+      const b = await readJsonBody(req);
+      const resolved = resolveOrCreateCompany(b.companyId, b.activeTaxpayer);
+      return sendJson(res, 200, {
+        ok: true,
+        company: resolved.company,
+        companyId: resolved.companyId,
+        voen: resolved.voen,
+      });
     }
     if (req.method === 'DELETE' && p === '/api/companies') {
       const id = Number(u.searchParams.get('id'));
@@ -1579,6 +1601,8 @@ const server = http.createServer(async (req, res) => {
       const docIds = Array.isArray(b.docIds) ? b.docIds.map(Number).filter((n) => n > 0) : [];
       const portal = (req.method === 'POST' ? b.portal : u.searchParams.get('portal')) || null;
       const docType = (req.method === 'POST' ? b.docType : u.searchParams.get('docType')) || null;
+      const viewMode = (req.method === 'POST' ? b.viewMode : u.searchParams.get('viewMode')) || 'full';
+      const company = companyId ? db.getCompanyRow(companyId) : null;
 
       let docs;
       if (docId) {
@@ -1598,6 +1622,9 @@ const server = http.createServer(async (req, res) => {
         docs,
         isbRefDocs,
         portal,
+        docType,
+        company,
+        viewMode,
         singleDoc: Boolean(docId && docs.length === 1),
       });
       const safeName = docId && docs[0]?.doc_no

@@ -1439,6 +1439,37 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     return { ok: true, visible: currentVisible };
   }
 
+  function isPendingVoenStr(v) {
+    return /^PENDING_/i.test(String(v || '').trim());
+  }
+
+  let autoResolvePendingTimer = null;
+  async function tryAutoResolvePendingCompanyFromWin(win) {
+    if (!win || win.isDestroyed() || cmdBusy) return;
+    const curUrl = win.webContents.getURL() || '';
+    if (!curUrl || curUrl === 'about:blank' || isAuthPortalUrl(curUrl)) return;
+    try {
+      const [infoRes, compRes] = await Promise.all([
+        apiReq('GET', '/api/app/info').catch(() => null),
+        apiReq('GET', '/api/companies').catch(() => null),
+      ]);
+      const activeId = Number(infoRes?.config?.activeCompanyId || 0);
+      const pendingComp = (compRes?.companies || []).find((c) => c.id === activeId && c.isPendingVoen);
+      if (!pendingComp) return;
+      for (const f of win.webContents.mainFrame.framesInSubtree) {
+        const tp = await f.executeJavaScript(DETECT_TAXPAYER_EXPR).catch(() => null);
+        const voen10 = String(tp?.voen || '').replace(/\D/g, '');
+        if (voen10.length === 10) {
+          await apiReq('POST', '/api/companies/resolve-identity', {
+            companyId: pendingComp.id,
+            activeTaxpayer: tp,
+          }).catch(() => null);
+          break;
+        }
+      }
+    } catch (_) {}
+  }
+
   function openPortal(targetUrl = 'https://new.e-taxes.gov.az/eportal/login', opts = {}) {
     const url = String(targetUrl || PORTAL_URLS[activePortalIntent] || 'https://new.e-taxes.gov.az/eportal/login').trim();
     const reqPortal = detectPortal(url);
@@ -1556,6 +1587,8 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         }
         await portalWin.webContents.executeJavaScript(PAGE_OVERLAY_JS).catch(() => {});
         portalWin.webContents.send('pm-portal:rec-state', getRecStateSnapshot());
+        clearTimeout(autoResolvePendingTimer);
+        autoResolvePendingTimer = setTimeout(() => { tryAutoResolvePendingCompanyFromWin(portalWin); }, 450);
       } catch (_) {}
     };
     portalWin.webContents.on('did-finish-load', injectMain);
@@ -1570,6 +1603,8 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     portalWin.webContents.on('did-navigate-in-page', async () => {
       if (!portalWin || portalWin.isDestroyed()) return;
       await portalWin.webContents.executeJavaScript(PAGE_OVERLAY_JS).catch(() => {});
+      clearTimeout(autoResolvePendingTimer);
+      autoResolvePendingTimer = setTimeout(() => { tryAutoResolvePendingCompanyFromWin(portalWin); }, 550);
       if (recSession.active) {
         try {
           for (const f of portalWin.webContents.mainFrame.framesInSubtree) {
@@ -5232,12 +5267,22 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         const hasPickerHeading = /təmsil etdiyiniz|vergi ödəyicisini seç|ödəyicisini seçin|profil seç/.test(txt);
         if (hasPickerHeading || certNodes.length > 0) {
           const voen = String(cfg.targetVoen || '').replace(/\\D/g, '').trim();
-          if (document.querySelector('.ant-spin-spinning') || (window.__pmPickedVoenKey === voen && Date.now() - (window.__pmPickedVoenAt || 0) < 6000)) {
+          if (document.querySelector('.ant-spin-spinning') || (voen && window.__pmPickedVoenKey === voen && Date.now() - (window.__pmPickedVoenAt || 0) < 6000) || (window.__pmPickedAutoCertAt && Date.now() - window.__pmPickedAutoCertAt < 6000)) {
             return { state: 'selecting_company', voen };
           }
           const candPool = certNodes.length
             ? certNodes
             : [...document.querySelectorAll('button, a, tr, [role="option"], [role="button"], .card, li, div')].filter(vis);
+          if (!voen) {
+            const selectableCerts = (certNodes.length ? certNodes : candPool.filter((el) => /\\b\\d{10}\\b/.test(el.innerText || '') && /\\bvöen\\b|\\bvoen\\b/.test(foldAz(el.innerText || ''))))
+              .filter((el) => !el.classList.contains('not-allowed') && !/giriş icazəsi yoxdur/.test(foldAz(el.innerText || '')));
+            if (selectableCerts.length === 1) {
+              window.__pmPickedAutoCertAt = Date.now();
+              selectableCerts[0].click();
+              return { state: 'selecting_company', voen: '' };
+            }
+            return { state: 'need_company_pick', multiChoice: selectableCerts.length > 1 };
+          }
           const isVoenCard = (el) => {
             const t = foldAz(el.innerText || '');
             if (!voen || !t.includes(voen)) return false;
@@ -5499,8 +5544,12 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           if (accSelect) {
             const opts = [...accSelect.options];
             let voenIdx = voen ? opts.findIndex((o) => textMatchesVoenOrComp(o.textContent || '', false)) : -1;
-            if (voenIdx < 0 && opts.length > 1) {
+            if (voenIdx < 0 && voen && opts.length > 1) {
               voenIdx = opts.findIndex((o) => o.value && textMatchesVoenOrComp(o.textContent || '', true));
+            }
+            if (!voen) {
+              const realOpts = opts.filter((o) => o.value && /\\b\\d{10}\\b/.test(o.textContent || ''));
+              if (realOpts.length === 1) voenIdx = opts.indexOf(realOpts[0]);
             }
             const voenOpt = voenIdx >= 0 ? opts[voenIdx] : null;
             if (voenOpt) {
@@ -5946,6 +5995,8 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     }
 
     const cred = { phone: comp.asanPhone || '', userId: comp.asanUserId || '' };
+    const effectiveTargetVoen = isPendingVoenStr(comp.voen) ? '' : comp.voen;
+    const effectiveTargetName = isPendingVoenStr(comp.voen) ? '' : (comp.name || '');
     const startedAt = Date.now();
     let lastPausedSeq = -1;
     let filledOnce = false;
@@ -5967,7 +6018,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       let res = null;
       for (const f of win.webContents.mainFrame.framesInSubtree) {
         try {
-          const r = await f.executeJavaScript(buildProbeAndFillAsanScript(cred, portalKey, comp.voen, !filledOnce, allowPreloginLogout, comp.name || ''));
+          const r = await f.executeJavaScript(buildProbeAndFillAsanScript(cred, portalKey, effectiveTargetVoen, !filledOnce, allowPreloginLogout, effectiveTargetName));
           if (r && r.state && r.state !== 'pending') { res = r; break; }
         } catch (_) {}
       }
@@ -6053,11 +6104,12 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       }
 
       if (res?.state === 'opening_account_menu' || res?.state === 'selecting_company' || res?.state === 'searching_voen') {
+        const voenLbl = effectiveTargetVoen ? ` (${effectiveTargetVoen})` : '';
         const stepMsg = res.state === 'opening_account_menu'
           ? '«Hesabı dəyiş» açılır...'
           : (res.state === 'searching_voen'
-            ? `VÖEN (${comp.voen}) axtarılır...`
-            : `VÖEN (${comp.voen}) seçilir...`);
+            ? `VÖEN${voenLbl} axtarılır...`
+            : `VÖEN${voenLbl} seçilir...`);
         if (lastStepNote !== res.state) {
           lastStepNote = res.state;
           await syncReport({ status: 'running', verificationCode: '', steps: { auth: stepMsg }, message: `${comp.name}: ${stepMsg}`, logLine: `${portalKey.toUpperCase()}: ${stepMsg}` });
@@ -6123,7 +6175,9 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           ? `${comp.name}: Portal CAPTCHA / əlavə təsdiq tələb edir — alt-fonda gözlənilir.`
           : (res.state === 'missing_creds'
             ? `${comp.name}: ASAN İmza nömrəsi və ya İD saxlanmayıb — «Pəncərəni göstər» ilə daxil olun.`
-            : `${comp.name}: Portalda VÖEN (${comp.voen}) seçimi tələb olunur — «Pəncərəni göstər» ilə seçin.`);
+            : (effectiveTargetVoen
+              ? `${comp.name}: Portalda VÖEN (${effectiveTargetVoen}) seçimi tələb olunur — «Pəncərəni göstər» ilə seçin.`
+              : `${comp.name}: Portalda hansı şirkətə daxil olacağınızı «Pəncərəni göstər» ilə seçin (ad və VÖEN avtomatik yazılacaq).`));
         await syncReport({
           status: 'paused_verify',
           portal: portalKey,
@@ -6143,7 +6197,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             break;
           }
           let chk = null;
-          try { chk = await win.webContents.executeJavaScript(buildProbeAndFillAsanScript(cred, portalKey, comp.voen, false)); } catch (_) {}
+          try { chk = await win.webContents.executeJavaScript(buildProbeAndFillAsanScript(cred, portalKey, effectiveTargetVoen, false, false, effectiveTargetName)); } catch (_) {}
           if (chk?.state === 'authenticated') {
             await syncReport({ status: 'running', verificationCode: '', steps: { auth: '✓ Aktivdir' } });
             return { ok: true };
@@ -6162,6 +6216,38 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     const tMsg = `${portalKey.toUpperCase()} giriş vaxtı bitdi (PIN1 təsdiqlənmədi).`;
     await syncReport({ verificationCode: '', steps: { auth: '⚠ Vaxt bitdi' } });
     return { ok: false, error: tMsg };
+  }
+
+  async function maybeResolvePendingCompanyIdentity(win, comp, portalKey, expectedLocalGen) {
+    if (!comp || !isPendingVoenStr(comp.voen)) return false;
+    if (!win || win.isDestroyed()) return false;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      if (stopped || expectedLocalGen !== localSyncGen || win.isDestroyed()) return false;
+      for (const f of win.webContents.mainFrame.framesInSubtree) {
+        const tp = await f.executeJavaScript(DETECT_TAXPAYER_EXPR).catch(() => null);
+        const voen10 = String(tp?.voen || '').replace(/\D/g, '');
+        if (voen10.length === 10) {
+          const res = await apiReq('POST', '/api/companies/resolve-identity', {
+            companyId: comp.id,
+            activeTaxpayer: tp,
+          }).catch(() => null);
+          if (res?.ok && res.company) {
+            Object.assign(comp, res.company);
+            await syncReport({
+              companyId: comp.id,
+              companyName: comp.name,
+              voen: comp.voen,
+              steps: { auth: `✓ ${comp.name}` },
+              message: `${comp.name} (${comp.voen}) tanındı — məlumatlar oxunur...`,
+              logLine: `✓ ${portalKey.toUpperCase()} portalından şirkət adı və VÖEN avtomatik yazıldı: ${comp.name} (${comp.voen})`,
+            });
+            return true;
+          }
+        }
+      }
+      await sleepInterruptible(500, expectedLocalGen);
+    }
+    return false;
   }
 
   async function runAutoSyncCompanies(cmd) {
@@ -6254,6 +6340,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         if (authRes.aborted) { await syncReport({ status: 'stopped', verificationCode: '' }); return; }
         if (authRes.ok) {
           await dismissPortalModals(win, myGen);
+          await maybeResolvePendingCompanyIdentity(win, comp, 'vergi', myGen);
           const vergiPeriod = parsePeriodChoice(cmd);
           const curVergiUrl = win && !win.isDestroyed() ? (win.webContents.getURL() || '') : '';
           const skipToEdvOnly = cmd.docType === 'vergi_evezlesen';
@@ -6409,6 +6496,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
 
         if (authRes.ok) {
           await dismissPortalModals(win, myGen);
+          await maybeResolvePendingCompanyIdentity(win, comp, 'emas', myGen);
 
           const collapseAccountDropdown = async () => {
             await win.webContents.executeJavaScript(`(() => {
@@ -6753,6 +6841,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         if (authRes.aborted) { await syncReport({ status: 'stopped', verificationCode: '' }); return; }
         if (authRes.ok) {
           await dismissPortalModals(win, myGen);
+          await maybeResolvePendingCompanyIdentity(win, comp, 'isb', myGen);
           let ran = 0;
           let isbNew = 0;
           let isbUpd = 0;
@@ -7154,6 +7243,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         if (authRes.aborted) { await syncReport({ status: 'stopped', verificationCode: '' }); return; }
         if (authRes.ok) {
           await dismissPortalModals(win, myGen);
+          await maybeResolvePendingCompanyIdentity(win, comp, 'gomruk', myGen);
           let ran = 0;
           for (const fl of gomrukFlows) {
             let st = {};

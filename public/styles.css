@@ -995,10 +995,37 @@ html, body {
   margin-top: 8px;
 }
 
+.add-comp-hint {
+  font-size: 11.5px;
+  color: var(--blue);
+  background: var(--blue-light);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 5px 8px;
+  line-height: 1.35;
+}
+
+.auto-hint {
+  font-weight: 500;
+  font-size: 11px;
+  color: var(--muted);
+}
+
 .add-comp-row {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 8px;
+}
+
+.add-comp-row > *,
+.add-comp-form .field {
+  min-width: 0;
+}
+
+.add-comp-form input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
 }
 
 /* =========================================================
@@ -1657,4 +1684,177 @@ tr.row-uninsured:hover td {
   font-size: 12.5px;
   display: block;
   margin-bottom: 5px;
+}
+
+/* =========================================================
+   INVOICE VIEW MODE SWITCHER (KOMPAKT / TAM 24 SÜTUN)
+   ========================================================= */
+.view-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.view-mode-btn {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s, box-shadow 0.14s;
+  white-space: nowrap;
+}
+
+.view-mode-btn:hover {
+  color: var(--text);
+}
+
+.view-mode-btn.active {
+  background: var(--blue);
+  color: #ffffff;
+  box-shadow: 0 1px 3px rgba(37, 99, 235, 0.28);
+}
+
+.table-wrap.table-wrap-full {
+  max-height: 68vh;
+  overflow: auto;
+}
+
+table.full-invoice-table {
+  width: max-content;
+  min-width: 100%;
+  font-size: 12px;
+}
+
+table.full-invoice-table thead tr:first-child th {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  background: #2f6396;
+  color: #ffffff;
+  white-space: nowrap;
+  padding: 8px 9px;
+  font-size: 11.5px;
+  border-color: #244f7a;
+}
+
+table.full-invoice-table thead tr.col-filter-row th {
+  position: sticky;
+  top: 33px;
+  z-index: 3;
+  background: var(--bg-subtle);
+}
+
+table.full-invoice-table td {
+  vertical-align: middle;
+  padding: 6px 8px;
+}
+
+table.full-invoice-table td.num-cell {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+table.full-invoice-table td.center-cell {
+  text-align: center;
+  white-space: nowrap;
+}
+
+table.full-invoice-table td.wrap-wide {
+  min-width: 185px;
+  max-width: 310px;
+  white-space: normal;
+  word-break: break-word;
+  line-height: 1.35;
+}
+
+table.full-invoice-table td.wrap-kind {
+  min-width: 240px;
+  max-width: 340px;
+  white-space: normal;
+  word-break: break-word;
+  line-height: 1.3;
+  font-size: 11.5px;
+}
+
+table.full-invoice-table td.wrap-note {
+  min-width: 165px;
+  max-width: 280px;
+  white-space: normal;
+  word-break: break-word;
+  line-height: 1.3;
+  font-size: 11.5px;
+}
+
+table.full-invoice-table th.sticky-act,
+table.full-invoice-table td.sticky-act {
+  position: sticky;
+  right: 0;
+  z-index: 2;
+  box-shadow: -4px 0 8px rgba(15, 23, 42, 0.08);
+  white-space: nowrap;
+}
+
+table.full-invoice-table thead tr:first-child th.sticky-act {
+  z-index: 5;
+  background: #244f7a;
+}
+
+table.full-invoice-table thead tr.col-filter-row th.sticky-act {
+  z-index: 4;
+  background: var(--bg-subtle);
+}
+
+table.full-invoice-table tbody td.sticky-act {
+  background: var(--surface, #ffffff);
+}
+
+table.full-invoice-table tbody tr:nth-child(even) td.sticky-act {
+  background: var(--table-stripe, #f8fafc);
+}
+
+table.full-invoice-table tbody tr.full-totals-row td {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  background: #e2ecf8;
+  color: #0f243e;
+  font-weight: 700;
+  border-top: 2px solid #2f6396;
+}
+
+table.full-invoice-table tbody tr.full-totals-row td.sticky-act {
+  z-index: 3;
+  background: #e2ecf8;
+}
+
+[data-theme="dark"] table.full-invoice-table tbody tr.full-totals-row td,
+[data-theme="dark"] table.full-invoice-table tbody tr.full-totals-row td.sticky-act {
+  background: #1b2d47;
+  color: #e2e8f0;
+  border-top-color: #60a5fa;
+}
+
+.link-doc-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--blue);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.link-doc-btn:hover {
+  color: var(--navy);
 }

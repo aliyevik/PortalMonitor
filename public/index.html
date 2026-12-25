@@ -24,7 +24,7 @@
             </span>
             <span class="brand-meta">
               <span class="brand-title">PortalMonitor</span>
-              <span class="brand-sub">v3.3.7 · Desktop App</span>
+              <span class="brand-sub">v3.3.8 · Desktop App</span>
             </span>
           </button>
 
@@ -267,26 +267,27 @@
               <details id="addCompanyBox" class="adv-details compact-details">
                 <summary>➕ Yeni Şirkət Bazası Əlavə Et</summary>
                 <div class="add-comp-form">
-                  <div class="field">
-                    <label for="newCompName">Şirkətin adı</label>
-                    <input id="newCompName" type="text" placeholder="Məs: FMC LOGİSTİKA MMC" />
-                  </div>
+                  <div class="add-comp-hint">Yalnız <strong>ASAN İmza</strong> daxil edin — ad və VÖEN daxil olduqdan sonra avtomatik yazılacaq.</div>
                   <div class="add-comp-row">
                     <div class="field">
-                      <label for="newCompVoen">VÖEN (10 rəqəm)</label>
-                      <input id="newCompVoen" type="text" maxlength="10" placeholder="1400000000" />
-                    </div>
-                    <div class="field">
-                      <label for="newCompPhone">ASAN Mobil</label>
+                      <label for="newCompPhone">ASAN Mobil *</label>
                       <input id="newCompPhone" type="text" placeholder="+99450..." />
                     </div>
+                    <div class="field">
+                      <label for="newCompAsanId">ASAN İstifadəçi İD *</label>
+                      <input id="newCompAsanId" type="text" maxlength="12" placeholder="123456" />
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label for="newCompName">Şirkətin adı <span class="auto-hint">(avtomatik yazılacaq)</span></label>
+                    <input id="newCompName" type="text" placeholder="Daxil olduqdan sonra avtomatik yazılacaq" />
                   </div>
                   <div class="add-comp-row">
                     <div class="field">
-                      <label for="newCompAsanId">ASAN İstifadəçi İD</label>
-                      <input id="newCompAsanId" type="text" maxlength="12" placeholder="123456" />
+                      <label for="newCompVoen">VÖEN <span class="auto-hint">(avtomatik yazılacaq)</span></label>
+                      <input id="newCompVoen" type="text" maxlength="10" placeholder="Avtomatik yazılacaq" />
                     </div>
-                    <div class="row" style="gap:6px; align-self:flex-end;">
+                    <div class="row" style="gap:6px; align-self:flex-end; justify-content:flex-end;">
                       <button class="btn sm" data-close-details="addCompanyBox" type="button" title="Bağla (ESC)">← Geri</button>
                       <button id="btnAddCompany" class="btn primary" type="button">Baza Yarat</button>
                     </div>
@@ -655,6 +656,10 @@
                 <option value="gomruk_odenis">Gömrük · Rüsum &amp; ödənişlər</option>
               </select>
               <button id="btnRefreshDocs" class="btn sm" type="button">↻ Yenilə</button>
+              <div id="invoiceViewModeWrap" class="view-mode-switch hidden" title="Qaimə siyahısı görünüş rejimi">
+                <button id="btnViewCompact" class="view-mode-btn active" type="button" data-doc-view-mode="compact">Kompakt</button>
+                <button id="btnViewFull" class="view-mode-btn" type="button" data-doc-view-mode="full">Tam (24 sütun)</button>
+              </div>
               <button id="btnClearDocsSection" class="btn warn sm" type="button" title="Seçili bölmədəki köhnə sənədləri təmizlə">🧹 Bölməni Təmizlə</button>
               <button id="btnPrintDocsList" class="btn sm" type="button" title="Hazırkı filtr üzrə siyahını çap et">🖨️ Çap</button>
               <button id="btnPdfDocsList" class="btn sm" type="button" title="Hazırkı filtr üzrə siyahını PDF kimi saxla">📄 PDF</button>
@@ -782,6 +787,7 @@
     </div>
   </div>
 
+  <script src="./invoiceFields.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

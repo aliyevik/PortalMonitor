@@ -1,21 +1,12 @@
 const ExcelJS = require('exceljs');
+const {
+  FULL_INVOICE_COLUMNS,
+  extractFullInvoiceRecord,
+  fmtInvoiceStatusAz,
+  INVOICE_STATUS_LABELS,
+} = require('./public/invoiceFields');
 
-const STATUS_LABELS = {
-  approvedBySystem: 'Sistem tərəfindən təsdiqləndi',
-  approved: 'Təsdiqləndi',
-  onApproval: 'Təsdiq gözləyir',
-  onApprovalEdited: 'Düzəlişlə təsdiq gözləyir',
-  updateRequested: 'Düzəlişə qaytarıldı',
-  correctionRefused: 'Düzəlişdən imtina edildi',
-  canceled: 'Ləğv edildi',
-  cancelRequested: 'Ləğvə göndərildi',
-  cancelationRefused: 'Ləğvdən imtina edildi',
-  deleted: 'Silindi',
-  deletedBySystem: 'Sistem tərəfindən ləğv edildi',
-  deactivated: 'Passiv',
-  passive: 'Passiv',
-  corrected: 'Düzəliş edildi',
-};
+const STATUS_LABELS = Object.assign({}, INVOICE_STATUS_LABELS);
 
 const DOC_TYPE_LABELS = {
   gelen_qaime: 'Gələn qaimə (Alış)',
@@ -37,7 +28,7 @@ const DOC_TYPE_LABELS = {
 };
 
 function fmtStatusAz(s) {
-  return STATUS_LABELS[s] || s || '—';
+  return fmtInvoiceStatusAz(s);
 }
 
 function fmtDocTypeAz(dt) {
@@ -64,10 +55,12 @@ function round2(v) {
 
 const KNOWN_ITEM_KEYS = new Set([
   'id', 'itemId', 'productName', 'name', 'productGroup', 'productCode', 'code',
-  'unit', 'unitName', 'quantity', 'pricePerUnit', 'price', 'cost',
-  'exciseRate', 'excise', 'vat18', 'vatFree', 'withoutVat', 'notTaxable',
-  'vat0', 'vatAmount', 'vat', 'roadTax', 'total', 'totalAmount', 'amount',
+  'unit', 'unitName', 'unitFromDict', 'quantity', 'pricePerUnit', 'price', 'cost',
+  'serviceCost', 'exciseRate', 'excise', 'commission', 'tradeAddition',
+  'vat18', 'vatFree', 'withoutVat', 'notTaxable', 'exempt',
+  'vat0', 'zeroVat', 'vatAmount', 'vat', 'roadTax', 'total', 'totalAmount', 'amount',
   'rowNumber', 'order', 'orderNumber',
+  'barcode', 'category', 'returnReason', 'sourceInvoiceInfo', 'packagingGoodsNumber',
 ]);
 
 function extractItemMetrics(it, pld) {
@@ -98,11 +91,11 @@ function extractItemMetrics(it, pld) {
   }
 
   const cost = round2(it.cost ?? (num(it.quantity, 0) * num(it.pricePerUnit ?? it.price, 0)));
-  const excise = round2(it.excise ?? 0);
-  const roadTax = round2(it.roadTax ?? 0);
-  const vat18Base = round2(it.vat18 ?? 0);
-  const vatFree = round2(it.vatFree ?? it.withoutVat ?? it.notTaxable ?? 0);
-  const vat0 = round2(it.vat0 ?? 0);
+  const excise = round2(num(it.excise, 0));
+  const roadTax = round2(num(it.roadTax, 0));
+  const vat18Base = round2(num(it.vat18, 0));
+  const vatFree = round2(num(it.exempt, 0) || num(it.vatFree, 0) || num(it.notTaxable, 0) || num(it.withoutVat, 0));
+  const vat0 = round2(num(it.vat0, 0) || num(it.zeroVat, 0));
   const vat = it.vatAmount != null
     ? round2(it.vatAmount)
     : (it.vat != null
@@ -183,14 +176,14 @@ const TOTAL_BORDER = {
   right: { style: 'thin', color: { argb: 'FFB8C9DE' } },
 };
 
-function styleHeaderRow(row) {
-  row.height = 28;
+function styleHeaderRow(row, fillArgb = 'FF0F243E', height = 28) {
+  row.height = height;
   row.eachCell((cell) => {
     cell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FFFFFFFF' } };
-    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F243E' } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fillArgb } };
     cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
     cell.border = {
-      top: { style: 'thin', color: { argb: 'FF0F243E' } },
+      top: { style: 'thin', color: { argb: fillArgb } },
       left: { style: 'thin', color: { argb: 'FF2A4568' } },
       bottom: { style: 'medium', color: { argb: 'FF0F243E' } },
       right: { style: 'thin', color: { argb: 'FF2A4568' } },
@@ -454,138 +447,205 @@ function buildSingleInvoiceSheet(wb, doc, pld) {
   ws.getColumn(2).width = Math.max(ws.getColumn(2).width || 30, 34);
 }
 
-function buildBulkInvoicesWorkbook(wb, parsedDocs) {
-  // ---------------- SHEET 1: QAİMƏLƏR (XÜLASƏ) ----------------
-  const wsSum = wb.addWorksheet('Qaimələr (Xülasə)', {
+function estimateWrappedRowHeight(cellsTextAndWidths, minH = 20, maxH = 78) {
+  let maxLines = 1;
+  for (const [text, colWidth] of cellsTextAndWidths) {
+    const s = String(text || '').trim();
+    if (!s) continue;
+    const effW = Math.max(8, Number(colWidth || 20) - 2);
+    const lines = s.split(/\r?\n/).reduce((acc, ln) => acc + Math.max(1, Math.ceil(ln.length / effW)), 0);
+    if (lines > maxLines) maxLines = lines;
+  }
+  return Math.min(maxH, Math.max(minH, maxLines * 14.5 + 6));
+}
+
+function resolveInvoiceListTitle(parsedDocs, docType = null) {
+  const explicit = String(docType || '');
+  const types = new Set(parsedDocs.map(({ doc }) => String(doc?.doc_type || '')));
+  if (explicit === 'gelen_qaime' || (types.size === 1 && types.has('gelen_qaime'))) {
+    return { sheetName: 'Gələn qaimələr', title: 'Daxil olan qaimələrin siyahısı' };
+  }
+  if (explicit === 'geden_qaime' || (types.size === 1 && types.has('geden_qaime'))) {
+    return { sheetName: 'Göndərilən qaimələr', title: 'Göndərilən qaimələrin siyahısı' };
+  }
+  return { sheetName: 'Qaimələr', title: 'Elektron qaimə-fakturaların siyahısı' };
+}
+
+function resolveCompanyBannerText(parsedDocs, company = null) {
+  if (company && (company.voen || company.name)) {
+    return [company.voen, company.name].filter(Boolean).join('/');
+  }
+  for (const { doc, pld } of parsedDocs) {
+    const own = String(doc?.doc_type || '') === 'geden_qaime'
+      ? (pld?.sender || pld?.rawListMeta?.sender || pld?.rawDetail?.sender)
+      : (pld?.receiver || pld?.rawListMeta?.receiver || pld?.rawDetail?.receiver);
+    if (own && (own.tin || own.name)) {
+      return [own.tin, own.name].filter(Boolean).join('/');
+    }
+  }
+  return '';
+}
+
+function buildBulkInvoicesWorkbook(wb, parsedDocs, opts = {}) {
+  const { sheetName, title } = resolveInvoiceListTitle(parsedDocs, opts.docType);
+  const companyLine = resolveCompanyBannerText(parsedDocs, opts.company);
+  const now = new Date();
+  const exportDateStr = `${String(now.getDate()).padStart(2, '0')}.${String(now.getMonth() + 1).padStart(2, '0')}.${now.getFullYear()}`;
+
+  // ---------------- SHEET 1: TAM 24 SÜTUN QAİMƏ CƏDVƏLİ (ŞABLON FORMATI) ----------------
+  const wsSum = wb.addWorksheet(sheetName, {
     pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
   });
-  const sumHeaders = [
-    '№',
-    'İstiqamət',
-    'Seriya / Nömrə',
-    'Tərtib tarixi',
-    'Status',
-    'Qaimə növü',
-    'Göndərən VÖEN',
-    'Göndərən Ad',
-    'Alan VÖEN',
-    'Alan Ad',
-    'Sətir sayı',
-    'Əsas məbləğ (₼)',
-    'Aksiz (₼)',
-    'Yol vergisi (₼)',
-    'ƏDV 18% bazası (₼)',
-    'ƏDV-dən azad (₼)',
-    'ƏDV 0% (₼)',
-    'ƏDV məbləği (₼)',
-    'Yekun məbləğ (₼)',
-    'Əsas qeyd',
-    'Əlavə qeyd',
-  ];
-  const sHdr = wsSum.getRow(1);
-  sumHeaders.forEach((h, i) => { sHdr.getCell(i + 1).value = h; });
-  styleHeaderRow(sHdr);
 
-  let sRowIdx = 2;
-  parsedDocs.forEach(({ doc, pld }, idx) => {
-    const items = Array.isArray(pld.items) ? pld.items : [];
-    const sender = pld.sender || pld.rawDetail?.sender || {};
-    const receiver = pld.receiver || pld.rawDetail?.receiver || {};
-    const vat18Sum = round2(pld.vat18 ?? items.reduce((s, it) => s + num(it.vat18, 0), 0));
-    const vatFreeSum = round2(pld.vatFree ?? items.reduce((s, it) => s + num(it.vatFree ?? it.withoutVat ?? it.notTaxable, 0), 0));
-    const vat0Sum = round2(pld.vat0 ?? items.reduce((s, it) => s + num(it.vat0, 0), 0));
+  const colWidths = [
+    6,   // 1 №
+    14,  // 2 VÖEN
+    34,  // 3 Adı
+    16,  // 4 Tipi
+    27,  // 5 Vəziyyəti
+    13,  // 6 Qaimə tarixi
+    14,  // 7 Qaimə seriyası
+    14,  // 8 Qaimə nömrəsi
+    40,  // 9 Qaimə/Akt növləri
+    36,  // 10 Əsas qeyd
+    26,  // 11 Əlavə qeyd
+    15,  // 12 Aksiz məbləği
+    19,  // 13 Malın ƏDV-siz ümumi dəyəri
+    17,  // 14 Malın ƏDV məbləği
+    17,  // 15 ƏDV-yə cəlb edilən
+    17,  // 16 ƏDV-yə cəlb edilməyən
+    17,  // 17 ƏDV-dən azad olan
+    19,  // 18 ƏDV-yə "0" dərəcə ilə cəlb edilən
+    14,  // 19 Yol vergisi
+    17,  // 20 Yekun məbləğ
+    24,  // 21 Səbəb
+    14,  // 22 Avans Seriası
+    14,  // 23 Avans Nömrəsi
+    16,  // 24 Avans Məbləği
+  ];
+  colWidths.forEach((w, i) => { wsSum.getColumn(i + 1).width = w; });
+
+  wsSum.mergeCells('A1:I1');
+  const titleCell = wsSum.getCell('A1');
+  titleCell.value = title;
+  titleCell.font = { name: 'Calibri', size: 15, bold: true, color: { argb: 'FF0F243E' } };
+  titleCell.alignment = { vertical: 'middle', horizontal: 'left' };
+  wsSum.getRow(1).height = 26;
+
+  wsSum.mergeCells('A2:I2');
+  const compCell = wsSum.getCell('A2');
+  compCell.value = companyLine || 'PortalMonitor';
+  compCell.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FF1E3A5F' } };
+  compCell.alignment = { vertical: 'middle', horizontal: 'left' };
+  wsSum.getRow(2).height = 20;
+
+  wsSum.getCell('A3').value = 'Çıxarış Tarixi:';
+  wsSum.getCell('A3').font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF475569' } };
+  wsSum.mergeCells('A3:B3');
+  wsSum.getCell('C3').value = `${exportDateStr}   ·   Sənəd sayı: ${parsedDocs.length}`;
+  wsSum.getCell('C3').font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F172A' } };
+  wsSum.mergeCells('C3:I3');
+  wsSum.getRow(3).height = 19;
+  wsSum.getRow(4).height = 8;
+
+  const HDR_ROW_IDX = 5;
+  const sHdr = wsSum.getRow(HDR_ROW_IDX);
+  FULL_INVOICE_COLUMNS.forEach((col, i) => { sHdr.getCell(i + 1).value = col.title; });
+  styleHeaderRow(sHdr, 'FF2F6396', 34);
+
+  const FIRST_DATA_ROW = HDR_ROW_IDX + 1;
+  let sRowIdx = FIRST_DATA_ROW;
+  const parsedRecords = parsedDocs.map(({ doc, pld }, idx) => ({
+    doc,
+    pld,
+    rec: extractFullInvoiceRecord(doc, pld, idx),
+  }));
+
+  parsedRecords.forEach(({ rec }, idx) => {
     const row = wsSum.getRow(sRowIdx);
-    const vals = [
-      idx + 1,
-      fmtDocTypeAz(doc.doc_type),
-      pld.serialNumber || doc.doc_no || '',
-      fmtDateAz(pld.createdAt || doc.doc_date),
-      fmtStatusAz(pld.status || doc.status),
-      pld.type || pld.kind || '',
-      sender.tin || '',
-      sender.name || (!receiver.name ? (doc.counterparty || '') : ''),
-      receiver.tin || '',
-      receiver.name || '',
-      items.length,
-      round2(pld.costWithoutVat ?? 0),
-      round2(pld.excise ?? 0),
-      round2(pld.roadTax ?? 0),
-      vat18Sum,
-      vatFreeSum,
-      vat0Sum,
-      round2(pld.vat ?? 0),
-      round2(pld.amount ?? 0),
-      pld.invoiceComment || pld.rawDetail?.invoiceComment || '',
-      pld.invoiceComment2 || pld.rawDetail?.invoiceComment2 || pld.extraNote || '',
-    ];
+    const vals = FULL_INVOICE_COLUMNS.map((col) => {
+      if (col.key === 'rowNo') return idx + 1;
+      const v = rec[col.key];
+      if (col.type === 'optNum') return v != null ? v : '';
+      return v ?? '';
+    });
     vals.forEach((v, ci) => {
+      const colSpec = FULL_INVOICE_COLUMNS[ci];
       const c = row.getCell(ci + 1);
       c.value = v;
       c.font = { name: 'Calibri', size: 10, color: { argb: 'FF0F172A' } };
       c.border = THIN_BORDER;
       if (idx % 2 === 1) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF6F9FD' } };
-      if ([0, 3, 6, 8, 10].includes(ci)) {
-        c.alignment = { vertical: 'middle', horizontal: 'center' };
-      } else if (ci >= 11 && ci <= 18) {
-        c.numFmt = '#,##0.00';
+      if (colSpec.type === 'num' || (colSpec.type === 'optNum' && typeof v === 'number')) {
+        c.numFmt = '#,##0.00##';
         c.alignment = { vertical: 'middle', horizontal: 'right' };
-        if (ci === 18) c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F243E' } };
+        if (colSpec.key === 'amount') {
+          c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F243E' } };
+        }
+      } else if (colSpec.align === 'center') {
+        c.alignment = { vertical: 'middle', horizontal: 'center' };
       } else {
-        c.alignment = { vertical: 'middle', horizontal: 'left' };
+        c.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
       }
     });
-    row.height = 20;
+    row.height = estimateWrappedRowHeight([
+      [rec.name, colWidths[2]],
+      [rec.kindLabel, colWidths[8]],
+      [rec.mainNote, colWidths[9]],
+      [rec.extraNote, colWidths[10]],
+      [rec.reason, colWidths[20]],
+    ]);
     sRowIdx++;
   });
 
-  if (parsedDocs.length > 0) {
+  if (parsedRecords.length > 0) {
     const lastSumData = sRowIdx - 1;
     const totRow = wsSum.getRow(sRowIdx);
-    totRow.getCell(3).value = `CƏMİ (${parsedDocs.length} qaimə)`;
-    for (let colIdx = 11; colIdx <= 19; colIdx++) {
-      const colL = colLetter(colIdx);
-      const c = totRow.getCell(colIdx);
-      c.value = { formula: `SUM(${colL}2:${colL}${lastSumData})` };
-      c.numFmt = colIdx === 11 ? '#,##0' : '#,##0.00';
-      c.alignment = { vertical: 'middle', horizontal: 'right' };
+    totRow.getCell(3).value = `CƏMİ (${parsedRecords.length} qaimə)`;
+    for (let ci = 0; ci < FULL_INVOICE_COLUMNS.length; ci++) {
+      const colSpec = FULL_INVOICE_COLUMNS[ci];
+      if (colSpec.type === 'num' || colSpec.type === 'optNum') {
+        const colIdx = ci + 1;
+        const colL = colLetter(colIdx);
+        const c = totRow.getCell(colIdx);
+        c.value = { formula: `SUM(${colL}${FIRST_DATA_ROW}:${colL}${lastSumData})` };
+        c.numFmt = '#,##0.00##';
+        c.alignment = { vertical: 'middle', horizontal: 'right' };
+      }
     }
-    for (let ci = 1; ci <= sumHeaders.length; ci++) {
+    for (let ci = 1; ci <= FULL_INVOICE_COLUMNS.length; ci++) {
       const c = totRow.getCell(ci);
       c.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FF0F243E' } };
       c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2ECF8' } };
       c.border = TOTAL_BORDER;
     }
     totRow.height = 24;
-    wsSum.autoFilter = { from: { row: 1, column: 1 }, to: { row: lastSumData, column: sumHeaders.length } };
+    wsSum.autoFilter = {
+      from: { row: HDR_ROW_IDX, column: 1 },
+      to: { row: lastSumData, column: FULL_INVOICE_COLUMNS.length },
+    };
   }
-  wsSum.views = [{ state: 'frozen', ySplit: 1 }];
-  autoFitColumns(wsSum, 10, 42, 1);
-  wsSum.getColumn(1).width = 6;
+  wsSum.views = [{ state: 'frozen', ySplit: HDR_ROW_IDX }];
 
-  // ---------------- SHEET 2: BÜTÜN SƏTİRLƏR (DETALLI) ----------------
-  const wsDet = wb.addWorksheet('Bütün Sətirlər (Detallı)', {
+  // ---------------- SHEET 2: MALLAR / XİDMƏTLƏR (DETALLI) ----------------
+  const wsDet = wb.addWorksheet('Mallar (Detallı)', {
     pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
   });
-  const extraKeys = collectExtraItemKeys(parsedDocs);
   const detHeaders = [
     '№',
-    'İstiqamət',
-    'Seriya / Nömrə',
-    'Tarix',
-    'Status',
-    'Göndərən VÖEN',
-    'Göndərən Ad',
-    'Alan VÖEN',
-    'Alan Ad',
+    'Qaimə tarixi',
+    'Qaimə seriyası',
+    'Qaimə nömrəsi',
+    'Qarşı tərəf VÖEN',
+    'Qarşı tərəf Adı',
+    'Vəziyyəti',
     'Sətir №',
     'Malın (işin, xidmətin) adı',
     'Malın kodu',
-    'Mal qrupu',
     'Ölçü vahidi',
     'Miqdar',
     'Vahid qiymət (₼)',
-    'Cəmi dəyər / ƏDV-siz (₼)',
-    'Aksiz dərəcəsi',
+    'ƏDV-siz dəyər (₼)',
     'Aksiz (₼)',
     'ƏDV 18% bazası (₼)',
     'ƏDV-dən azad (₼)',
@@ -593,23 +653,18 @@ function buildBulkInvoicesWorkbook(wb, parsedDocs) {
     'ƏDV məbləği (₼)',
     'Yol vergisi (₼)',
     'Yekun məbləğ (₼)',
-    'Əsas qeyd',
-    'Əlavə qeyd',
-    ...extraKeys,
   ];
+  const detWidths = [6, 13, 13, 13, 14, 30, 24, 8, 34, 14, 11, 12, 14, 16, 13, 16, 16, 13, 15, 13, 16];
+  detWidths.forEach((w, i) => { wsDet.getColumn(i + 1).width = w; });
   const dHdr = wsDet.getRow(1);
   detHeaders.forEach((h, i) => { dHdr.getCell(i + 1).value = h; });
-  styleHeaderRow(dHdr);
+  styleHeaderRow(dHdr, 'FF2F6396', 30);
 
   let dRowIdx = 2;
   let globalRowNo = 1;
-  parsedDocs.forEach(({ doc, pld }, invIdx) => {
+  parsedRecords.forEach(({ doc, pld, rec }, invIdx) => {
     const items = Array.isArray(pld.items) && pld.items.length ? pld.items : [null];
-    const sender = pld.sender || pld.rawDetail?.sender || {};
-    const receiver = pld.receiver || pld.rawDetail?.receiver || {};
     const invShade = invIdx % 2 === 1 ? 'FFF2F7FD' : 'FFFFFFFF';
-    const note1 = pld.invoiceComment || pld.rawDetail?.invoiceComment || '';
-    const note2 = pld.invoiceComment2 || pld.rawDetail?.invoiceComment2 || pld.extraNote || '';
 
     items.forEach((it, itemIdx) => {
       const m = extractItemMetrics(it, pld);
@@ -617,23 +672,19 @@ function buildBulkInvoicesWorkbook(wb, parsedDocs) {
       const isNewInvStart = itemIdx === 0 && invIdx > 0;
       const vals = [
         globalRowNo++,
-        fmtDocTypeAz(doc.doc_type),
-        pld.serialNumber || doc.doc_no || '',
-        fmtDateAz(pld.createdAt || doc.doc_date),
-        fmtStatusAz(pld.status || doc.status),
-        sender.tin || '',
-        sender.name || (!receiver.name ? (doc.counterparty || '') : ''),
-        receiver.tin || '',
-        receiver.name || '',
+        rec.invDate,
+        rec.serialPrefix,
+        rec.invoiceNumber || doc.doc_no || '',
+        rec.voen,
+        rec.name,
+        rec.statusLabel,
         itemIdx + 1,
         m.productName,
         m.code,
-        m.groupName,
         m.unit,
         m.quantity,
         m.pricePerUnit,
         m.cost,
-        m.exciseRate,
         m.excise,
         m.vat18Base,
         m.vatFree,
@@ -641,9 +692,6 @@ function buildBulkInvoicesWorkbook(wb, parsedDocs) {
         m.vat,
         m.roadTax,
         m.total,
-        note1,
-        note2,
-        ...extraKeys.map((k) => m.extras[k] || ''),
       ];
       vals.forEach((v, ci) => {
         const c = row.getCell(ci + 1);
@@ -651,23 +699,26 @@ function buildBulkInvoicesWorkbook(wb, parsedDocs) {
         c.font = { name: 'Calibri', size: 10, color: { argb: 'FF0F172A' } };
         c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: invShade } };
         c.border = isNewInvStart ? GROUP_TOP_BORDER : THIN_BORDER;
-        if ([0, 3, 5, 7, 9, 11, 13, 17].includes(ci)) {
+        if ([0, 1, 2, 3, 4, 7, 9, 10].includes(ci)) {
           c.alignment = { vertical: 'middle', horizontal: 'center' };
-        } else if (ci === 14) {
+        } else if (ci === 11) {
           c.numFmt = '#,##0.####';
           c.alignment = { vertical: 'middle', horizontal: 'right' };
-        } else if (ci === 15) {
+        } else if (ci === 12) {
           c.numFmt = '#,##0.0000';
           c.alignment = { vertical: 'middle', horizontal: 'right' };
-        } else if ([16, 18, 19, 20, 21, 22, 23, 24].includes(ci)) {
+        } else if (ci >= 13 && ci <= 20) {
           c.numFmt = '#,##0.00';
           c.alignment = { vertical: 'middle', horizontal: 'right' };
-          if (ci === 24) c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F243E' } };
+          if (ci === 20) c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F243E' } };
         } else {
-          c.alignment = { vertical: 'middle', horizontal: 'left' };
+          c.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
         }
       });
-      row.height = 20;
+      row.height = estimateWrappedRowHeight([
+        [rec.name, detWidths[5]],
+        [m.productName, detWidths[8]],
+      ]);
       dRowIdx++;
     });
   });
@@ -675,12 +726,12 @@ function buildBulkInvoicesWorkbook(wb, parsedDocs) {
   if (dRowIdx > 2) {
     const lastDetRow = dRowIdx - 1;
     const totRow = wsDet.getRow(dRowIdx);
-    totRow.getCell(3).value = `CƏMİ (${lastDetRow - 1} sətir)`;
-    for (const colIdx of [15, 17, 19, 20, 21, 22, 23, 24, 25]) {
+    totRow.getCell(9).value = `CƏMİ (${lastDetRow - 1} sətir)`;
+    for (const colIdx of [12, 14, 15, 16, 17, 18, 19, 20, 21]) {
       const colL = colLetter(colIdx);
       const c = totRow.getCell(colIdx);
       c.value = { formula: `SUM(${colL}2:${colL}${lastDetRow})` };
-      c.numFmt = colIdx === 15 ? '#,##0.####' : '#,##0.00';
+      c.numFmt = colIdx === 12 ? '#,##0.####' : '#,##0.00';
       c.alignment = { vertical: 'middle', horizontal: 'right' };
     }
     for (let ci = 1; ci <= detHeaders.length; ci++) {
@@ -693,10 +744,6 @@ function buildBulkInvoicesWorkbook(wb, parsedDocs) {
     wsDet.autoFilter = { from: { row: 1, column: 1 }, to: { row: lastDetRow, column: detHeaders.length } };
   }
   wsDet.views = [{ state: 'frozen', ySplit: 1 }];
-  autoFitColumns(wsDet, 9, 42, 1);
-  wsDet.getColumn(1).width = 6;
-  wsDet.getColumn(10).width = 8;
-  wsDet.getColumn(11).width = Math.max(wsDet.getColumn(11).width || 28, 32);
 }
 
 function normPinXlsx(v) {
@@ -1134,7 +1181,7 @@ function buildVergiEvezlesenWorkbook(wb, parsedDocs) {
   ws.getColumn(1).width = 6;
 }
 
-async function generateExcelBuffer({ docs = [], isbRefDocs = [], portal = null, singleDoc = false }) {
+async function generateExcelBuffer({ docs = [], isbRefDocs = [], portal = null, docType = null, company = null, viewMode = 'full', singleDoc = false }) {
   const wb = new ExcelJS.Workbook();
   wb.creator = 'PortalMonitor';
   wb.created = new Date();
@@ -1146,12 +1193,15 @@ async function generateExcelBuffer({ docs = [], isbRefDocs = [], portal = null, 
   });
 
   const isbIndex = buildIsbIndexForExcel([...docs.filter((d) => d.portal === 'isb'), ...(isbRefDocs || [])]);
+  const isInvoiceDoc = ({ doc, pld }) => Boolean(doc && (doc.doc_type === 'gelen_qaime' || doc.doc_type === 'geden_qaime' || pld.fullInvoice));
+  const invoiceDocs = parsedDocs.filter(isInvoiceDoc);
+  const nonInvoiceDocs = parsedDocs.filter((x) => !isInvoiceDoc(x));
+
   const isEmasExport = portal === 'emas' || (parsedDocs.length > 0 && parsedDocs.every(({ doc }) => doc.portal === 'emas'));
   const isIsbIscilerExport = parsedDocs.length > 0 && parsedDocs.every(({ doc }) => doc.portal === 'isb' && doc.doc_type === 'isb_isciler');
   const isVergiEvezlesenExport = parsedDocs.length > 0 && parsedDocs.every(({ doc }) => doc.portal === 'vergi' && doc.doc_type === 'vergi_evezlesen');
-  const hasFullInvoices = parsedDocs.some(({ pld }) => Boolean(pld.fullInvoice || (Array.isArray(pld.items) && pld.items.length)));
 
-  if (singleDoc && parsedDocs.length === 1 && hasFullInvoices) {
+  if (singleDoc && parsedDocs.length === 1 && invoiceDocs.length === 1) {
     buildSingleInvoiceSheet(wb, parsedDocs[0].doc, parsedDocs[0].pld);
   } else if (isIsbIscilerExport) {
     buildIsbIscilerWorkbook(wb, parsedDocs);
@@ -1159,8 +1209,22 @@ async function generateExcelBuffer({ docs = [], isbRefDocs = [], portal = null, 
     buildVergiEvezlesenWorkbook(wb, parsedDocs);
   } else if (isEmasExport) {
     buildEmasWorkbook(wb, parsedDocs, isbIndex);
-  } else if (hasFullInvoices) {
-    buildBulkInvoicesWorkbook(wb, parsedDocs);
+  } else if (invoiceDocs.length > 0) {
+    buildBulkInvoicesWorkbook(wb, invoiceDocs, { docType, company, viewMode });
+    if (nonInvoiceDocs.length > 0) {
+      const evezDocs = nonInvoiceDocs.filter(({ doc }) => doc.portal === 'vergi' && doc.doc_type === 'vergi_evezlesen');
+      const emasDocs = nonInvoiceDocs.filter(({ doc }) => doc.portal === 'emas');
+      const isbDocs = nonInvoiceDocs.filter(({ doc }) => doc.portal === 'isb' && doc.doc_type === 'isb_isciler');
+      const restDocs = nonInvoiceDocs.filter(({ doc }) => !(
+        (doc.portal === 'vergi' && doc.doc_type === 'vergi_evezlesen')
+        || doc.portal === 'emas'
+        || (doc.portal === 'isb' && doc.doc_type === 'isb_isciler')
+      ));
+      if (evezDocs.length) buildVergiEvezlesenWorkbook(wb, evezDocs);
+      if (emasDocs.length) buildEmasWorkbook(wb, emasDocs, isbIndex);
+      if (isbDocs.length) buildIsbIscilerWorkbook(wb, isbDocs);
+      if (restDocs.length) buildGenericWorkbook(wb, restDocs);
+    }
   } else {
     buildGenericWorkbook(wb, parsedDocs);
   }
