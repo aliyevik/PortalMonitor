@@ -5644,6 +5644,55 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         const r = el.getBoundingClientRect();
         return r.width > 0 && r.height > 0;
       };
+      const extractPin1Code = () => {
+        const isWaitingScreen = /yoxlama\\s*kodu|təsdiq\\s*kodu|təsdiqləmə\\s*kodu|verification\\s*code|təhlükəsizlik\\s*kodu|pin1|sorğunu\\s*təsdiqlə/.test(txt);
+        const explicitEls = [...document.querySelectorAll('.four-digit-info, [class*="four-digit"], [class*="verification-code"], [class*="verify-code"], [class*="check-code"], [class*="pin-code"], [data-testid*="code"]')].filter(vis);
+        for (const el of explicitEls) {
+          const t = String(el.innerText || '').trim();
+          const m = t.match(/\\b(\\d{4})\\b/);
+          if (m && !/çağrı|mərkəz|call\\s*center/i.test(t)) return m[1];
+        }
+        if (isWaitingScreen) {
+          const standalone = [...document.querySelectorAll('div, span, p, strong, b, h1, h2, h3, h4, td, label')]
+            .filter((el) => {
+              if (!vis(el) || el.closest('#__pmFloatingBar, footer, [class*="footer"], [class*="copyright"]')) return false;
+              const t = String(el.innerText || '').trim();
+              if (!/^\\d{4}$/.test(t)) return false;
+              const parentTxt = foldAz(el.parentElement?.innerText || '');
+              if (t === '1847' && /çağrı\\s*mərkəz/.test(parentTxt)) return false;
+              return true;
+            })
+            .map((el) => ({
+              t: String(el.innerText || '').trim(),
+              fs: parseFloat(getComputedStyle(el).fontSize || '0') || 0,
+              ch: el.childElementCount || 0,
+            }))
+            .sort((a, b) => {
+              const ay = /^(?:19\\d{2}|20[0-3]\\d)$/.test(a.t) ? 1 : 0;
+              const by = /^(?:19\\d{2}|20[0-3]\\d)$/.test(b.t) ? 1 : 0;
+              return (ay - by) || (b.fs - a.fs) || (a.ch - b.ch);
+            });
+          if (standalone.length) return standalone[0].t;
+        }
+        const sanitizedTxt = txt
+          .replace(/["'«»]?asan\\s*imza["'«»]?\\s*[-–—]?\\s*1847\\s*çağrı\\s*mərkəz[^.\\n]*/g, ' ')
+          .replace(/1847\\s*çağrı\\s*mərkəz[^.\\n]*/g, ' ')
+          .replace(/\\s+/g, ' ');
+        const ctxMatch = sanitizedTxt.match(/(?:yoxlama\\s*kodu|təsdiq\\s*kodu|təsdiqləmə\\s*kodu|verification\\s*code|təhlükəsizlik\\s*kodu|pin1\\s*kodu)(?:(?!(?:yoxlama\\s*kodu|təsdiq\\s*kodu|çağrı))[\\s\\S]){0,65}?\\b([0-9]{4})\\b/);
+        if (ctxMatch) return ctxMatch[1];
+        if (isWaitingScreen) {
+          const sanitizedRaw = rawTxt
+            .replace(/["'«»]?Asan\\s*İmza["'«»]?\\s*[-–—]?\\s*1847\\s*Çağrı\\s*Mərkəz[^.\\n]*/gi, ' ')
+            .replace(/\\+?994[\\s\\-()]*\\d{2}[\\s\\-()]*\\d{3}[\\s\\-()]*\\d{2}[\\s\\-()]*\\d{2}/g, ' ');
+          const cand = (sanitizedRaw.match(/\\b\\d{4}\\b/g) || []).find((n) => {
+            if (/^(19[0-9]{2}|20[0-3][0-9])$/.test(n)) return false;
+            if (n === '1847' && /çağrı\\s*mərkəz/i.test(rawTxt)) return false;
+            return true;
+          });
+          if (cand) return cand;
+        }
+        return '';
+      };
       const findLogoutControl = () => {
         const direct = [...document.querySelectorAll('a[href*="logout" i], button[class*="logout" i], [data-action*="logout" i], a, button, [role="button"], li, span')].filter(vis);
         return direct.find((el) => {
@@ -6239,13 +6288,9 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       }
 
       // Check for waiting PIN1 4-digit code screen
-      const codeContextMatch = txt.match(/(?:yoxlama\\s*kodu|təsdiq\\s*kodu|verification\\s*code|təhlükəsizlik\\s*kodu)[\\s:\\-]*([0-9]{4})/);
-      if (codeContextMatch) {
-        return { state: 'waiting_pin1', code: codeContextMatch[1] };
-      }
-      if (/yoxlama\\s*kodu|təsdiq\\s*kodu|pin1/.test(txt)) {
-        const near4 = (rawTxt.match(/\\b\\d{4}\\b/g) || []).find((n) => !/^(202[0-9]|19[0-9]{2}|0\\d{3})$/.test(n));
-        if (near4) return { state: 'waiting_pin1', code: near4 };
+      const earlyPinCode = extractPin1Code();
+      if (earlyPinCode) {
+        return { state: 'waiting_pin1', code: earlyPinCode };
       }
 
       const findInputs = () => {
@@ -6366,12 +6411,9 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           if (errEl) return { state: 'auth_error', error: (errEl.innerText || '').replace(/\\bOldu\\b/g, '').trim().slice(0, 180) };
           const isLoading = Boolean(document.querySelector('#loginPageSignInButton.ant-btn-loading, button.ant-btn-loading, .ant-spin-spinning, img.loadingGif, .loadingGif'));
           if (isLoading) return { state: 'submitting_asan' };
-          const fourDigitEl = document.querySelector('.four-digit-info');
-          const fourDigitTxt = fourDigitEl && vis(fourDigitEl) ? String(fourDigitEl.innerText || '').trim() : '';
-          const fourDigitCode = fourDigitTxt ? ((fourDigitTxt.match(/\\b\\d{4}\\b/) || [])[0] || '') : '';
-          if (fourDigitCode || (rawTxt && /yoxlama\\s*kodu|təsdiq\\s*kodu|verification\\s*code|pin1|sorğunu\\s*təsdiqlə/.test(foldAz(rawTxt)))) {
-            const fallbackCode = fourDigitCode || ((rawTxt.match(/\\b\\d{4}\\b/g) || []).find((n) => !/^(202[0-9]|19[0-9]{2}|0\\d{3})$/.test(n)) || '');
-            return { state: 'waiting_pin1', code: fallbackCode };
+          const pinCode = extractPin1Code();
+          if (pinCode || (rawTxt && /yoxlama\\s*kodu|təsdiq\\s*kodu|təsdiqləmə\\s*kodu|verification\\s*code|pin1|sorğunu\\s*təsdiqlə/.test(foldAz(rawTxt)))) {
+            return { state: 'waiting_pin1', code: pinCode };
           }
           // Retry submit on Angular/reCAPTCHA v3 mount lag (mygovid.gov.az ignores click before recaptchaToken resolves)
           const retryBtn = findSubmitBtn();
