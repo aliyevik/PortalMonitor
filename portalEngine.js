@@ -3189,19 +3189,35 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         } catch (_) {}
       }
       const isDlKind = wantKind === 'download_excel' || wantKind === 'download_xml';
-      if (el && isDlKind && (el.disabled || el.getAttribute('aria-disabled') === 'true' || /\\bdisabled\\b/i.test(el.className || ''))) {
+      const isDisabledBtn = (b) => Boolean(b.disabled || b.getAttribute('aria-disabled') === 'true' || /\\bdisabled\\b/i.test(b.className || ''));
+      const btnMeta = (b) => clean((b.innerText || '') + ' ' + (b.title || '') + ' ' + (b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('data-testid') || '') + ' ' + (b.className || ''));
+      const matchDlBtn = (b) => wantKind === 'download_xml'
+        ? /\\bxml\\b|xml\\s*(?:endir|yukle)/i.test(fold(btnMeta(b)))
+        : /excel|\\.xlsx|\\bxls\\b|ixrac|export|yukle|endir/i.test(fold(btnMeta(b)));
+      let disabledCandidate = null;
+      if (el && isDlKind && isDisabledBtn(el)) {
+        disabledCandidate = el;
         el = null;
       }
       if (!el && isDlKind) {
-        const btns = [...document.querySelectorAll('a,button,[role="button"]')].filter((b) => vis(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true');
-        if (wantKind === 'download_xml') {
-          el = btns.find((b) => /\\bxml\\b|xml\\s*endir/i.test(clean(b.innerText + ' ' + (b.title || '') + ' ' + (b.getAttribute('aria-label') || '') + ' ' + (b.className || ''))));
+        const dlBtns = [...document.querySelectorAll('a,button,[role="button"]')].filter(vis);
+        const enabledBtns = dlBtns.filter((b) => !isDisabledBtn(b));
+        el = enabledBtns.find(matchDlBtn) || null;
+        if (!el && wantKind !== 'download_xml') {
+          el = enabledBtns.find((b) => /xml|excel|\\.xlsx|xls|ixrac|export|yukle|endir/i.test(fold(btnMeta(b)))) || null;
         }
-        if (!el) {
-          el = btns.find((b) => /xml|excel|\\.xlsx|xls|ixrac|export|yüklə|yukle|endir/i.test(clean(b.innerText + ' ' + (b.title || '') + ' ' + (b.getAttribute('aria-label') || '') + ' ' + (b.className || ''))));
+        if (!el && !disabledCandidate) {
+          disabledCandidate = dlBtns.find((b) => isDisabledBtn(b) && matchDlBtn(b)) || null;
         }
       }
-      if (!el && (/appendix-1-electronic-invoice/i.test(wantHref) || /evezles|elave\s*1/.test(wantTxt) || sels.some((s) => /appendix-1-electronic-invoice|appendix1ElectronicInvoice/i.test(s)))) {
+      if (!el && !disabledCandidate && isDlKind && /\\/declaration\\/type\\/vat\\//i.test(location.href) && !/appendix-1-electronic-invoice/i.test(location.href)) {
+        const app1 = [...document.querySelectorAll('a[data-testid="link-appendix1ElectronicInvoice"], a[href*="appendix-1-electronic-invoice"]')].find(vis);
+        if (app1) {
+          app1.click();
+          return { found: false, recoveredNav: true };
+        }
+      }
+      if (!el && (/appendix-1-electronic-invoice/i.test(wantHref) || /evezles|elave\\s*1/.test(wantTxt) || sels.some((s) => /appendix-1-electronic-invoice|appendix1ElectronicInvoice/i.test(s)))) {
         const allA = [...document.querySelectorAll('a[href]')].filter(vis);
         el = allA.find((a) => /link-appendix1ElectronicInvoice/i.test(a.getAttribute('data-testid') || '') || /appendix-1-electronic-invoice/i.test(a.getAttribute('href') || ''));
       }
@@ -3214,12 +3230,35 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           el = allA.find((a) => /appendix-1-electronic-invoice/i.test(a.getAttribute('href') || ''));
         }
       }
-      if (!el && (wantTxt || wantAria || wantTitle)) {
+      if (!el && !disabledCandidate && (wantTxt || wantAria || wantTitle)) {
         const cands = [...document.querySelectorAll('a,button,input,select,textarea,[role="button"],[role="tab"],[role="menuitem"],li,span,div')].filter(vis);
-        el = cands.find((c) => wantTxt && fold(c.innerText || c.value || '') === wantTxt)
-          || cands.find((c) => wantAria && fold(c.getAttribute('aria-label') || '') === wantAria)
-          || cands.find((c) => wantTitle && fold(c.title || '') === wantTitle)
-          || cands.find((c) => wantTxt && wantTxt.length >= 4 && fold(c.innerText || '').includes(wantTxt) && (c.innerText || '').length < 180);
+        const usableCands = isDlKind ? cands.filter((c) => !isDisabledBtn(c)) : cands;
+        el = usableCands.find((c) => wantTxt && fold(c.innerText || c.value || '') === wantTxt)
+          || usableCands.find((c) => wantAria && fold(c.getAttribute('aria-label') || '') === wantAria)
+          || usableCands.find((c) => wantTitle && fold(c.title || '') === wantTitle)
+          || usableCands.find((c) => wantTxt && wantTxt.length >= 4 && fold(c.innerText || '').includes(wantTxt) && (c.innerText || '').length < 180);
+        if (!el && isDlKind) {
+          disabledCandidate = cands.find((c) => isDisabledBtn(c) && ((wantTxt && fold(c.innerText || '') === wantTxt) || matchDlBtn(c))) || null;
+        }
+      }
+      if (!el && isDlKind && disabledCandidate) {
+        const spinners = [...document.querySelectorAll('.ant-spin-spinning, [class*="loading"]:not(html):not(body), [role="progressbar"], .spinner-border')].filter(vis);
+        if (spinners.length === 0) {
+          const tbls = [...document.querySelectorAll('table')].filter(vis);
+          let dataRowCount = 0;
+          for (const tbl of tbls) {
+            const hdrTxt = fold([...tbl.querySelectorAll('thead th, thead td')].map((h) => h.innerText).join(' '));
+            const isSummaryOnly = tbls.length > 1 && hdrTxt && !/seriya|nomre|voen|tarix|qaime/.test(hdrTxt) && /umumi\\s*mebleg|edv\\s*mebleg|setir\\s*kodu/.test(hdrTxt);
+            if (isSummaryOnly) continue;
+            const trs = [...tbl.querySelectorAll('tbody tr')].filter((tr) => {
+              const t = fold(tr.innerText || '');
+              return t.length > 0 && !/melumat\\s*(?:yoxdur|tapilmadi)|no\\s*data|^cemi\\b/.test(t);
+            });
+            if (trs.length > dataRowCount) dataRowCount = trs.length;
+          }
+          return { found: false, disabledReason: dataRowCount === 0 ? 'zero_rows' : 'has_rows', dataRowCount };
+        }
+        return null;
       }
       if (!el) return null;
       document.querySelectorAll('[data-pm-rec-click]').forEach((n) => n.removeAttribute('data-pm-rec-click'));
@@ -3236,6 +3275,9 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       };
     })()`;
 
+    let zeroDisabledStreak = 0;
+    let hasRowsDisabledStreak = 0;
+    let lastDisabledWithRows = null;
     while (Date.now() < deadline) {
       if (expectedGen !== localSyncGen) return { ok: false, aborted: true };
       const wins = [...[...childWins].reverse(), win].filter((w) => w && !w.isDestroyed());
@@ -3244,7 +3286,36 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         try { frames = w.webContents.mainFrame.framesInSubtree || []; } catch (_) {}
         for (const f of frames) {
           const hit = await f.executeJavaScript(buildLocateJs()).catch(() => null);
+          if (hit?.recoveredNav) {
+            zeroDisabledStreak = 0;
+            hasRowsDisabledStreak = 0;
+            lastDisabledWithRows = null;
+            await sleepInterruptible(850, expectedGen);
+            await waitInFlightLoad(w, 6000).catch(() => {});
+            break;
+          }
+          if (hit?.disabledReason === 'zero_rows') {
+            zeroDisabledStreak++;
+            hasRowsDisabledStreak = 0;
+            lastDisabledWithRows = null;
+            if (zeroDisabledStreak >= 4) {
+              return { ok: true, emptyZeroRows: true, win: w, frame: f };
+            }
+            continue;
+          }
+          if (hit?.disabledReason === 'has_rows') {
+            zeroDisabledStreak = 0;
+            hasRowsDisabledStreak++;
+            lastDisabledWithRows = { win: w, frame: f, dataRowCount: hit.dataRowCount || 0 };
+            if (hasRowsDisabledStreak >= 12) {
+              return { ok: false, xmlButtonDisabledWithRows: true, win: w, frame: f, dataRowCount: hit.dataRowCount || 0 };
+            }
+            continue;
+          }
           if (hit && hit.found) {
+            zeroDisabledStreak = 0;
+            hasRowsDisabledStreak = 0;
+            lastDisabledWithRows = null;
             if (kind === 'select_change' || kind === 'input_fill') {
               const targetVal = String(step.value ?? '');
               const targetLabel = String(step.selectedText || '');
@@ -3317,13 +3388,36 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
 
             const urlBeforeClick = !w.isDestroyed() ? (w.webContents.getURL() || '') : '';
             const cwBefore = childWins.size;
-            await hwClickPoint(w, { x: hit.x, y: hit.y }, expectedGen);
-            await sleepInterruptible(550, expectedGen);
-            await waitInFlightLoad(w, 5000).catch(() => {});
-            const urlAfterClick = !w.isDestroyed() ? (w.webContents.getURL() || '') : urlBeforeClick;
-            if (childWins.size === cwBefore && urlAfterClick === urlBeforeClick && hit.tag === 'a' && hit.href && !hit.href.startsWith('#')) {
+            const winVisible = !w.isDestroyed() && w.isVisible();
+            if (!winVisible && hit.tag === 'a') {
               await f.executeJavaScript(`document.querySelector('[data-pm-rec-click="1"]')?.click()`).catch(() => {});
               await sleepInterruptible(500, expectedGen);
+              await waitInFlightLoad(w, 5000).catch(() => {});
+              const urlAfterDom = !w.isDestroyed() ? (w.webContents.getURL() || '') : urlBeforeClick;
+              if (childWins.size === cwBefore && urlAfterDom === urlBeforeClick) {
+                await hwClickPoint(w, { x: hit.x, y: hit.y }, expectedGen);
+                await sleepInterruptible(550, expectedGen);
+                await waitInFlightLoad(w, 5000).catch(() => {});
+              }
+            } else {
+              await hwClickPoint(w, { x: hit.x, y: hit.y }, expectedGen);
+              await sleepInterruptible(550, expectedGen);
+              await waitInFlightLoad(w, 5000).catch(() => {});
+              const urlAfterClick = !w.isDestroyed() ? (w.webContents.getURL() || '') : urlBeforeClick;
+              if (childWins.size === cwBefore && urlAfterClick === urlBeforeClick && hit.tag === 'a' && hit.href && !hit.href.startsWith('#')) {
+                await f.executeJavaScript(`document.querySelector('[data-pm-rec-click="1"]')?.click()`).catch(() => {});
+                await sleepInterruptible(500, expectedGen);
+                await waitInFlightLoad(w, 5000).catch(() => {});
+              }
+            }
+            const urlFinalCheck = !w.isDestroyed() ? (w.webContents.getURL() || '') : urlBeforeClick;
+            if (childWins.size === cwBefore && urlFinalCheck === urlBeforeClick && hit.tag === 'a' && hit.href && !hit.href.startsWith('#') && /appendix-1-electronic-invoice/i.test(hit.href)) {
+              await f.executeJavaScript(`(() => {
+                const a = document.querySelector('[data-pm-rec-click="1"]');
+                const href = a?.getAttribute('href') || ${JSON.stringify(hit.href)};
+                if (href && !href.startsWith('#')) location.assign(new URL(href, location.href).href);
+              })()`).catch(() => {});
+              await sleepInterruptible(600, expectedGen);
               await waitInFlightLoad(w, 5000).catch(() => {});
             }
             if (childWins.size > cwBefore) {
@@ -3338,6 +3432,25 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       await dismissPortalModals(win, expectedGen).catch(() => {});
       await sleepInterruptible(320, expectedGen);
     }
+    if (lastDisabledWithRows) {
+      return {
+        ok: false,
+        xmlButtonDisabledWithRows: true,
+        win: lastDisabledWithRows.win,
+        frame: lastDisabledWithRows.frame,
+        dataRowCount: lastDisabledWithRows.dataRowCount || 0,
+      };
+    }
+    try {
+      const topW = [...[...childWins].reverse(), win].find((w) => w && !w.isDestroyed());
+      if (topW) {
+        const snap = await topW.webContents.executeJavaScript(`({
+          url: location.href,
+          btns: [...document.querySelectorAll('a,button,[role="button"]')].slice(0, 12).map((b) => String(b.innerText || b.getAttribute('data-testid') || '').replace(/\\s+/g, ' ').trim() + (b.disabled ? '[disabled]' : '')).filter(Boolean),
+        })`).catch(() => null);
+        if (snap) console.warn('[PortalMonitor Macro Miss]', step.text || kind, 'URL=', snap.url, 'btns=', JSON.stringify(snap.btns));
+      }
+    } catch (_) {}
     return { ok: false, error: `Addım tapılmadı: ${step.text || step.selectors?.[0] || kind}` };
   }
 
@@ -3428,10 +3541,63 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           continue;
         }
         const optional = isOptionalUiStep(st);
-        const res = await findAndExecuteMacroStep(win, st, { periodOpt: actPeriod, rules, docType, timeoutMs: optional ? 1800 : 10000 }, expectedGen);
+        const isDlStep = st.kind === 'download_xml' || st.kind === 'download_excel';
+        const res = await findAndExecuteMacroStep(win, st, { periodOpt: actPeriod, rules, docType, timeoutMs: optional ? 1800 : (isDlStep ? 18000 : 10000) }, expectedGen);
         if (!res.ok) {
           if (optional) continue;
+          if (res.xmlButtonDisabledWithRows && (docType === 'vergi_evezlesen' || st.kind === 'download_xml')) {
+            const domTargetW = (res.win && !res.win.isDestroyed()) ? res.win : ([...[...childWins].reverse(), win].find((w) => w && !w.isDestroyed()) || win);
+            const periodLabel = chosenRowInfo?.periodLabel || actPeriod.azLabel || '';
+            const exRes = await runExtract({
+              _targetWin: domTargetW,
+              companyId: opts.companyId || comp?.id || 0,
+              portal: portalKey,
+              docType,
+              frameIndex: Number(rules.frameIndex || 0),
+              selector: rules.tableSelector || '',
+              maxPages: 15,
+              autoPaginate: true,
+              saveToDb: true,
+              meta: {
+                edvPeriod: periodLabel,
+                declType: chosenRowInfo?.declType || '',
+                declDate: chosenRowInfo?.declDate || '',
+                declNo: chosenRowInfo?.declNo || '',
+                replaceEdvPeriod: Boolean(docType === 'vergi_evezlesen' && periodLabel),
+                fromRecordedMacro: true,
+                fromXmlDisabledFallback: true,
+              },
+            });
+            if (exRes?.ok) {
+              const dbStats = exRes.dbStats || {};
+              const msg = `${flow.title || docType}${periodLabel ? ` (${periodLabel})` : ''}: ${Number(exRes.rowCount || 0)} sətir (Cədvəl fallback) (+${dbStats.new_count || 0} yeni, ${dbStats.updated_count || 0} yenilənən)`;
+              await reportMacro(msg, msg);
+              return {
+                ok: true,
+                mode: 'recorded_dom_fallback',
+                rowCount: Number(exRes.rowCount || 0),
+                empty: Boolean(exRes.empty),
+                dbStats,
+                periodLabel,
+                declType: chosenRowInfo?.declType || '',
+              };
+            }
+          }
           return res;
+        }
+        if (res.emptyZeroRows) {
+          const periodLabel = chosenRowInfo?.periodLabel || actPeriod.azLabel || '';
+          const msg = `${flow.title || docType}${periodLabel ? ` (${periodLabel})` : ''}: 0 sətir (boş əlavə)`;
+          await reportMacro(msg, msg);
+          return {
+            ok: true,
+            mode: 'empty_zero_rows',
+            rowCount: 0,
+            empty: true,
+            dbStats: { new_count: 0, updated_count: 0 },
+            periodLabel,
+            declType: chosenRowInfo?.declType || '',
+          };
         }
         if (res.downloadedPath) excelPath = res.downloadedPath;
       }
@@ -3491,6 +3657,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         }
         const periodLabel = chosenRowInfo?.periodLabel || actPeriod.azLabel || '';
         const exRes = await runExtract({
+          _targetWin: targetW,
           companyId: opts.companyId || comp?.id || 0,
           portal: portalKey,
           docType,
@@ -4226,7 +4393,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
   }
 
   async function runExtract(cmd) {
-    const win = await getPortalTabOrOpen(false);
+    const win = (cmd._targetWin && !cmd._targetWin.isDestroyed()) ? cmd._targetWin : await getPortalTabOrOpen(false);
     if (!win) {
       await apiReq('POST', '/api/ext/error', { message: 'Əvvəlcə Portal pəncərəsini açın.' }).catch(() => {});
       return;
@@ -4267,16 +4434,24 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       }
       return 0;
     }`;
-    const extractFn = `async (sel) => {
+    const extractFn = `async (sel, docTypeArg) => {
       const clean = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
+      const fold = (s) => clean(s).replace(/İ/g, 'i').toLowerCase().replace(/ə/g, 'e').replace(/ü/g, 'u').replace(/ö/g, 'o').replace(/ğ/g, 'g').replace(/ş/g, 's').replace(/ç/g, 'c').replace(/ı/g, 'i').replace(/\\u0307/g, '');
       const cellTxt = (c) => clean(c.innerText || c.textContent);
+      const isSummaryTbl = (t) => {
+        if (docTypeArg !== 'vergi_evezlesen') return false;
+        const hTxt = fold([...t.querySelectorAll('thead th, thead td')].map((h) => h.innerText).join(' '));
+        return Boolean(hTxt && !/seriya|nomre|voen|tarix|qaime/.test(hTxt) && /umumi\\s*mebleg|edv\\s*mebleg|setir\\s*kodu/.test(hTxt));
+      };
       let el = null;
       if (sel === 'table') {
         const visTables = [...document.querySelectorAll('table')].filter((t) => {
           const r = t.getBoundingClientRect();
           return r.width > 20 && r.height > 10;
         });
-        el = visTables.sort((a, b) => b.querySelectorAll('tbody tr').length - a.querySelectorAll('tbody tr').length)[0] || document.querySelector(sel);
+        const nonSummary = visTables.length > 1 ? visTables.filter((t) => !isSummaryTbl(t)) : visTables;
+        const pool = nonSummary.length ? nonSummary : visTables;
+        el = pool.sort((a, b) => b.querySelectorAll('tbody tr').length - a.querySelectorAll('tbody tr').length)[0] || document.querySelector(sel);
       } else {
         el = document.querySelector(sel);
       }
@@ -4286,6 +4461,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         if (root.matches('table') || root.querySelector('table')) {
           const wrap = root.closest('.dx-datagrid, .ant-table, .vis-table, [class*="table-container"], [class*="grid"], .card-body') || root.parentElement;
           const siblingTables = wrap ? [...wrap.querySelectorAll('table')].filter((t) => {
+            if (isSummaryTbl(t)) return false;
             const bCnt = t.querySelectorAll('tbody tr').length;
             return bCnt > 0 && Math.abs(bCnt - root.querySelectorAll('tbody tr').length) <= 1;
           }) : [];
@@ -4398,7 +4574,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         const bumped = await frame.executeJavaScript(`(${bumpPageSizeFn})()`).catch(() => 0);
         if (bumped > 0) await new Promise((r) => setTimeout(r, 800));
       }
-      return await frame.executeJavaScript(`(${extractFn})(${JSON.stringify(selector)})`);
+      return await frame.executeJavaScript(`(${extractFn})(${JSON.stringify(selector)}, ${JSON.stringify(cmd.docType || '')})`);
     };
     if (!Number.isNaN(prefIdx) && frames[prefIdx]) {
       try {
@@ -4450,7 +4626,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         let nextRes = null;
         for (let w = 0; w < 6; w++) {
           await new Promise((r) => setTimeout(r, 350));
-          nextRes = await targetFrame.executeJavaScript(`(${extractFn})(${JSON.stringify(selector)})`).catch(() => null);
+          nextRes = await targetFrame.executeJavaScript(`(${extractFn})(${JSON.stringify(selector)}, ${JSON.stringify(cmd.docType || '')})`).catch(() => null);
           if (nextRes?.rows?.length && nextRes.sig && nextRes.sig !== lastSig) break;
         }
         if (!nextRes?.rows?.length || !nextRes.sig || nextRes.sig === lastSig) break;
