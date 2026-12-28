@@ -3191,6 +3191,22 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       const isDlKind = wantKind === 'download_excel' || wantKind === 'download_xml';
       const isDisabledBtn = (b) => Boolean(b.disabled || b.getAttribute('aria-disabled') === 'true' || /\\bdisabled\\b|vis-btn-disabled|ant-btn-disabled/i.test(b.className || ''));
       const visMenuOrSelf = (n) => Boolean(vis(n) || vis(n.closest('li, [role="menuitem"], .vis-menu-item, .ant-menu-item, span.vis-menu-title-content')));
+      const hasActiveSpinners = () => [...document.querySelectorAll('.ant-spin-spinning, .vis-spin-spinning, .ant-btn-loading, [role="progressbar"], [aria-busy="true"], .spinner-border')].filter(vis).length > 0;
+      const countDetailTableRows = () => {
+        const tbls = [...document.querySelectorAll('table')].filter(vis);
+        let dataRowCount = 0;
+        for (const tbl of tbls) {
+          const hdrTxt = fold([...tbl.querySelectorAll('thead th, thead td')].map((h) => h.innerText).join(' '));
+          const isSummaryOnly = tbls.length > 1 && hdrTxt && !/seriya|nomre|voen|tarix|qaime/.test(hdrTxt) && /umumi\\s*mebleg|edv\\s*mebleg|setir\\s*kodu/.test(hdrTxt);
+          if (isSummaryOnly) continue;
+          const trs = [...tbl.querySelectorAll('tbody tr')].filter((tr) => {
+            const t = fold(tr.innerText || '');
+            return t.length > 0 && !/melumat\\s*(?:yoxdur|tapilmadi)|no\\s*data|^cemi\\b/.test(t);
+          });
+          if (trs.length > dataRowCount) dataRowCount = trs.length;
+        }
+        return dataRowCount;
+      };
       const btnMeta = (b) => clean((b.innerText || '') + ' ' + (b.title || '') + ' ' + (b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('data-testid') || '') + ' ' + (b.className || ''));
       const matchDlBtn = (b) => wantKind === 'download_xml'
         ? /\\bxml\\b|xml\\s*(?:endir|yukle)/i.test(fold(btnMeta(b)))
@@ -3227,8 +3243,17 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             siderToggle.click();
             return { found: false, recoveredNav: true };
           }
-          el = [...document.querySelectorAll('button, a, [role="button"]')].filter((b) => vis(b) && !isDisabledBtn(b))
-            .find((b) => /^irəli$|^ireli$|^növbəti$|^next$/i.test(fold(b.innerText || ''))) || null;
+          const menuTxts = [...document.querySelectorAll('.vis-menu-item, .ant-menu-item, [class*="menu"] li, [class*="menu"] a, aside a, nav a, a[href*="/declaration/type/vat/"]')].filter(vis).map((m) => fold(m.innerText || ''));
+          const menuLoaded = menuTxts.length >= 3 && menuTxts.some((t) => /umumi\\s*melumat/.test(t)) && menuTxts.some((t) => /icmal|tutulan|hesabat\\s*dovru|hesablasma/.test(t));
+          const hasApp1Dom = Boolean(document.querySelector('a[data-testid="link-appendix1ElectronicInvoice"], a[href*="appendix-1-electronic-invoice"]'));
+          const hasApp1Text = menuTxts.some((t) => /evezles|elave\\s*1/.test(t));
+          if (menuLoaded && !hasApp1Text && !hasApp1Dom && !hasActiveSpinners()) {
+            return { found: false, noAppendix1: true };
+          }
+          if (!menuLoaded) {
+            el = [...document.querySelectorAll('button, a, [role="button"]')].filter((b) => vis(b) && !isDisabledBtn(b))
+              .find((b) => /^irəli$|^ireli$|^növbəti$|^next$/i.test(fold(b.innerText || ''))) || null;
+          }
         }
       }
       if (!el && wantHref && wantHref !== '#') {
@@ -3252,23 +3277,16 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         }
       }
       if (!el && isDlKind && disabledCandidate) {
-        const spinners = [...document.querySelectorAll('.ant-spin-spinning, .vis-spin-spinning, .ant-btn-loading, [role="progressbar"], [aria-busy="true"], .spinner-border')].filter(vis);
-        if (spinners.length === 0) {
-          const tbls = [...document.querySelectorAll('table')].filter(vis);
-          let dataRowCount = 0;
-          for (const tbl of tbls) {
-            const hdrTxt = fold([...tbl.querySelectorAll('thead th, thead td')].map((h) => h.innerText).join(' '));
-            const isSummaryOnly = tbls.length > 1 && hdrTxt && !/seriya|nomre|voen|tarix|qaime/.test(hdrTxt) && /umumi\\s*mebleg|edv\\s*mebleg|setir\\s*kodu/.test(hdrTxt);
-            if (isSummaryOnly) continue;
-            const trs = [...tbl.querySelectorAll('tbody tr')].filter((tr) => {
-              const t = fold(tr.innerText || '');
-              return t.length > 0 && !/melumat\\s*(?:yoxdur|tapilmadi)|no\\s*data|^cemi\\b/.test(t);
-            });
-            if (trs.length > dataRowCount) dataRowCount = trs.length;
-          }
+        if (!hasActiveSpinners()) {
+          const dataRowCount = countDetailTableRows();
           return { found: false, disabledReason: dataRowCount === 0 ? 'zero_rows' : 'has_rows', dataRowCount };
         }
         return null;
+      }
+      if (!el && !disabledCandidate && wantKind === 'download_xml' && /appendix-1-electronic-invoice/i.test(location.href)) {
+        if (!hasActiveSpinners()) {
+          return { found: false, noXmlBtnOnApp1: true, dataRowCount: countDetailTableRows() };
+        }
       }
       if (!el) return null;
       document.querySelectorAll('[data-pm-rec-click]').forEach((n) => n.removeAttribute('data-pm-rec-click'));
@@ -3289,44 +3307,59 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     let zeroDisabledStreak = 0;
     let hasRowsDisabledStreak = 0;
     let lastDisabledWithRows = null;
+    let noAppendix1Streak = 0;
+    let noXmlApp1Streak = 0;
+    let lastNoXmlApp1 = null;
+    const resetStreaks = () => {
+      zeroDisabledStreak = 0;
+      hasRowsDisabledStreak = 0;
+      lastDisabledWithRows = null;
+      noAppendix1Streak = 0;
+      noXmlApp1Streak = 0;
+      lastNoXmlApp1 = null;
+    };
     while (Date.now() < deadline) {
       if (expectedGen !== localSyncGen) return { ok: false, aborted: true };
       const wins = [...[...childWins].reverse(), win].filter((w) => w && !w.isDestroyed());
+      let didRecoveredNav = false;
+      let tickZeroDis = null;
+      let tickRowsDis = null;
+      let tickNoApp1 = null;
+      let tickNoXmlApp1 = null;
       for (const w of wins) {
         let frames = [];
         try { frames = w.webContents.mainFrame.framesInSubtree || []; } catch (_) {}
         for (const f of frames) {
           const hit = await f.executeJavaScript(buildLocateJs()).catch(() => null);
           if (hit?.recoveredNav) {
-            zeroDisabledStreak = 0;
-            hasRowsDisabledStreak = 0;
-            lastDisabledWithRows = null;
+            resetStreaks();
+            didRecoveredNav = true;
             await sleepInterruptible(850, expectedGen);
             await waitInFlightLoad(w, 6000).catch(() => {});
             break;
           }
           if (hit?.disabledReason === 'zero_rows') {
-            zeroDisabledStreak++;
-            hasRowsDisabledStreak = 0;
-            lastDisabledWithRows = null;
-            if (zeroDisabledStreak >= 4) {
-              return { ok: true, emptyZeroRows: true, win: w, frame: f };
-            }
+            if (!tickZeroDis) tickZeroDis = { w, f };
             continue;
           }
           if (hit?.disabledReason === 'has_rows') {
-            zeroDisabledStreak = 0;
-            hasRowsDisabledStreak++;
-            lastDisabledWithRows = { win: w, frame: f, dataRowCount: hit.dataRowCount || 0 };
-            if (hasRowsDisabledStreak >= 12) {
-              return { ok: false, xmlButtonDisabledWithRows: true, win: w, frame: f, dataRowCount: hit.dataRowCount || 0 };
+            if (!tickRowsDis || (hit.dataRowCount || 0) > (tickRowsDis.dataRowCount || 0)) {
+              tickRowsDis = { w, f, dataRowCount: hit.dataRowCount || 0 };
+            }
+            continue;
+          }
+          if (hit?.noAppendix1) {
+            if (!tickNoApp1) tickNoApp1 = { w, f };
+            continue;
+          }
+          if (hit?.noXmlBtnOnApp1) {
+            if (!tickNoXmlApp1 || (hit.dataRowCount || 0) > (tickNoXmlApp1.dataRowCount || 0)) {
+              tickNoXmlApp1 = { w, f, dataRowCount: hit.dataRowCount || 0 };
             }
             continue;
           }
           if (hit && hit.found) {
-            zeroDisabledStreak = 0;
-            hasRowsDisabledStreak = 0;
-            lastDisabledWithRows = null;
+            resetStreaks();
             if (kind === 'select_change' || kind === 'input_fill') {
               const targetVal = String(step.value ?? '');
               const targetLabel = String(step.selectedText || '');
@@ -3439,6 +3472,55 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             return { ok: true, win: w, frame: f };
           }
         }
+        if (didRecoveredNav) break;
+      }
+      if (!didRecoveredNav) {
+        if (tickZeroDis) {
+          zeroDisabledStreak++;
+          hasRowsDisabledStreak = 0;
+          lastDisabledWithRows = null;
+          noAppendix1Streak = 0;
+          noXmlApp1Streak = 0;
+          lastNoXmlApp1 = null;
+          if (zeroDisabledStreak >= 4) {
+            return { ok: true, emptyZeroRows: true, win: tickZeroDis.w, frame: tickZeroDis.f };
+          }
+        } else if (tickRowsDis) {
+          zeroDisabledStreak = 0;
+          hasRowsDisabledStreak++;
+          lastDisabledWithRows = { win: tickRowsDis.w, frame: tickRowsDis.f, dataRowCount: tickRowsDis.dataRowCount || 0 };
+          noAppendix1Streak = 0;
+          noXmlApp1Streak = 0;
+          lastNoXmlApp1 = null;
+          if (hasRowsDisabledStreak >= 12) {
+            return { ok: false, xmlButtonDisabledWithRows: true, win: tickRowsDis.w, frame: tickRowsDis.f, dataRowCount: tickRowsDis.dataRowCount || 0 };
+          }
+        } else if (tickNoApp1) {
+          zeroDisabledStreak = 0;
+          hasRowsDisabledStreak = 0;
+          lastDisabledWithRows = null;
+          noAppendix1Streak++;
+          noXmlApp1Streak = 0;
+          lastNoXmlApp1 = null;
+          if (noAppendix1Streak >= 4) {
+            return { ok: true, noAppendix1: true, win: tickNoApp1.w, frame: tickNoApp1.f };
+          }
+        } else if (tickNoXmlApp1) {
+          zeroDisabledStreak = 0;
+          hasRowsDisabledStreak = 0;
+          lastDisabledWithRows = null;
+          noAppendix1Streak = 0;
+          noXmlApp1Streak++;
+          lastNoXmlApp1 = { win: tickNoXmlApp1.w, frame: tickNoXmlApp1.f, dataRowCount: tickNoXmlApp1.dataRowCount || 0 };
+          if (noXmlApp1Streak >= 12) {
+            if (tickNoXmlApp1.dataRowCount > 0) {
+              return { ok: false, xmlButtonDisabledWithRows: true, win: tickNoXmlApp1.w, frame: tickNoXmlApp1.f, dataRowCount: tickNoXmlApp1.dataRowCount };
+            }
+            return { ok: true, emptyZeroRows: true, noXmlBtn: true, win: tickNoXmlApp1.w, frame: tickNoXmlApp1.f };
+          }
+        } else {
+          resetStreaks();
+        }
       }
       await dismissPortalModals(win, expectedGen).catch(() => {});
       await sleepInterruptible(320, expectedGen);
@@ -3452,6 +3534,15 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         dataRowCount: lastDisabledWithRows.dataRowCount || 0,
       };
     }
+    if (lastNoXmlApp1 && lastNoXmlApp1.dataRowCount > 0) {
+      return {
+        ok: false,
+        xmlButtonDisabledWithRows: true,
+        win: lastNoXmlApp1.win,
+        frame: lastNoXmlApp1.frame,
+        dataRowCount: lastNoXmlApp1.dataRowCount || 0,
+      };
+    }
     try {
       const openWins = [...[...childWins].reverse(), win].filter((w) => w && !w.isDestroyed());
       const diagParts = [];
@@ -3459,12 +3550,15 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         const snap = await dw.webContents.executeJavaScript(`({
           path: location.pathname,
           title: document.title,
+          tables: document.querySelectorAll('table').length,
+          rows: document.querySelectorAll('table tbody tr').length,
+          frames: window.frames?.length || 0,
           btns: [...document.querySelectorAll('a,button,[role="button"]')].slice(0, 14).map((b) => {
             const t = String(b.innerText || b.getAttribute('data-testid') || '').replace(/\\s+/g, ' ').trim().slice(0, 32);
             return t ? (t + (b.disabled ? '[dis]' : '')) : '';
           }).filter(Boolean),
         })`).catch(() => null);
-        if (snap) diagParts.push(`${snap.path} (${snap.title}) btns=${JSON.stringify(snap.btns)}`);
+        if (snap) diagParts.push(`${snap.path} (${snap.title}) t=${snap.tables}/r=${snap.rows}/f=${snap.frames} btns=${JSON.stringify(snap.btns)}`);
       }
       if (diagParts.length) {
         const diagLine = `Diaqnostika [${step.text || kind}]: ${diagParts.join(' || ')}`;
@@ -3607,17 +3701,35 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           }
           return res;
         }
-        if (res.emptyZeroRows) {
+        if (res.noAppendix1) {
           const periodLabel = chosenRowInfo?.periodLabel || actPeriod.azLabel || '';
-          const msg = `${flow.title || docType}${periodLabel ? ` (${periodLabel})` : ''}: 0 sətir (boş əlavə)`;
+          const msg = `${flow.title || docType}${periodLabel ? ` (${periodLabel})` : ''}: Əlavə 1 (əvəzləşmə) bölməsi yoxdur`;
           await reportMacro(msg, msg);
           return {
             ok: true,
-            mode: 'empty_zero_rows',
+            mode: 'no_appendix1',
+            noAppendix1: true,
             rowCount: 0,
             empty: true,
             dbStats: { new_count: 0, updated_count: 0 },
             periodLabel,
+            noteSummary: periodLabel ? `Əvəzləşmə yoxdur (Əlavə 1 yoxdur): ${periodLabel}` : '',
+            declType: chosenRowInfo?.declType || '',
+          };
+        }
+        if (res.emptyZeroRows) {
+          const periodLabel = chosenRowInfo?.periodLabel || actPeriod.azLabel || '';
+          const msg = `${flow.title || docType}${periodLabel ? ` (${periodLabel})` : ''}: 0 sətir (${res.noXmlBtn ? 'əvəzləşmə cədvəli/XML yoxdur' : 'boş əlavə'})`;
+          await reportMacro(msg, msg);
+          return {
+            ok: true,
+            mode: 'empty_zero_rows',
+            noXmlBtn: Boolean(res.noXmlBtn),
+            rowCount: 0,
+            empty: true,
+            dbStats: { new_count: 0, updated_count: 0 },
+            periodLabel,
+            noteSummary: periodLabel ? `Əvəzləşmə yoxdur: ${periodLabel}` : '',
             declType: chosenRowInfo?.declType || '',
           };
         }
@@ -3776,12 +3888,81 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           if (bWins) existing.bestRow = b;
         }
       }
+      const formatCompactMonthsAz = (items) => {
+        const parsed = [];
+        const seen = new Set();
+        for (const raw of items || []) {
+          const m = /^(\d{2})\.(\d{4})$/.exec(String(raw || '').trim());
+          if (!m) continue;
+          const mm = Number(m[1]);
+          const yy = Number(m[2]);
+          if (mm < 1 || mm > 12) continue;
+          const key = yy * 12 + (mm - 1);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          parsed.push({ key, label: `${m[1]}.${m[2]}` });
+        }
+        if (!parsed.length) return [...new Set((items || []).map((x) => String(x || '').trim()).filter(Boolean))].join(', ');
+        parsed.sort((a, b) => a.key - b.key);
+        const groups = [];
+        let runStart = parsed[0];
+        let runPrev = parsed[0];
+        let runLen = 1;
+        const flushRun = () => {
+          if (runLen >= 3) groups.push(`${runStart.label}–${runPrev.label}`);
+          else if (runLen === 2) groups.push(`${runStart.label}, ${runPrev.label}`);
+          else groups.push(runStart.label);
+        };
+        for (let idx = 1; idx < parsed.length; idx++) {
+          const cur = parsed[idx];
+          if (cur.key === runPrev.key + 1) {
+            runPrev = cur;
+            runLen++;
+          } else {
+            flushRun();
+            runStart = cur;
+            runPrev = cur;
+            runLen = 1;
+          }
+        }
+        flushRun();
+        return groups.join(', ');
+      };
+
+      const wantMultiPeriodRange = Boolean(periodOpt.allMonthsInYear || periodOpt.allMonthsInRange);
+      const expectedMonths = (() => {
+        if (periodOpt.allMonthsInRange && Array.isArray(periodOpt.monthsInRange)) {
+          return periodOpt.monthsInRange.map((m) => `${String(m.month).padStart(2, '0')}.${m.year}`);
+        }
+        if (periodOpt.allMonthsInYear && periodOpt.year) {
+          const nowD = new Date();
+          const maxM = periodOpt.year < nowD.getFullYear() ? 12 : (periodOpt.year === nowD.getFullYear() ? Math.max(1, nowD.getMonth() + 1) : 12);
+          const list = [];
+          for (let m = 1; m <= maxM; m++) list.push(`${String(m).padStart(2, '0')}.${periodOpt.year}`);
+          return list;
+        }
+        return [];
+      })();
+
       const targetMonths = [...perMap.values()].sort((a, b) => b.score - a.score);
       if (!targetMonths.length) {
         if (disc.activeRows?.some((r) => !r.pMonth)) {
           return await _continueMacroActions(openIdx, null, null);
         }
-        return { ok: false, notFoundForPeriod: true, error: `Seçilmiş dövr (${periodOpt.azLabel}) üzrə bəyannamə / sənəd tapılmadı.` };
+        if (!wantMultiPeriodRange) {
+          return { ok: false, notFoundForPeriod: true, error: `Seçilmiş dövr (${periodOpt.azLabel}) üzrə bəyannamə / sənəd tapılmadı.` };
+        }
+        const missLbl = expectedMonths.length ? formatCompactMonthsAz(expectedMonths) : (periodOpt.azLabel || '—');
+        return {
+          ok: true,
+          mode: 'no_vat_in_range',
+          rowCount: 0,
+          empty: true,
+          dbStats: { new_count: 0, updated_count: 0 },
+          periodLabel: periodOpt.azLabel,
+          noteSummary: `ƏDV bəyannaməsi tapılmadı (${periodOpt.azLabel || 'seçilmiş dövr'}): ${missLbl}`,
+          declType: '',
+        };
       }
 
       if (targetMonths.length > 0) {
@@ -3798,13 +3979,17 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       let totalRows = 0;
       let totalNew = 0;
       let totalUpd = 0;
-      const okPeriods = [];
+      const seenTargetSet = new Set();
+      const loadedPeriods = [];
+      const emptyPeriods = [];
+      const notVatPeriods = [];
       const failedPeriods = [];
       let lastErr = '';
 
       for (let mi = 0; mi < targetMonths.length; mi++) {
         if (expectedGen !== localSyncGen) return { ok: false, aborted: true };
         const tm = targetMonths[mi];
+        seenTargetSet.add(tm.azLabel);
         if (mi > 0) {
           closeChildPopups();
           if (listUrl) {
@@ -3835,6 +4020,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         }, expectedGen);
         if (!rowRes.ok) {
           if (rowRes.notVatForPeriod) {
+            notVatPeriods.push(tm.azLabel);
             await syncReport({ logLine: `${flow.title || docType} (${tm.azLabel}): ƏDV yoxdur (başqa hesabatlar ötürüldü)` }).catch(() => {});
             continue;
           }
@@ -3857,6 +4043,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         if (subRes?.aborted) return subRes;
         if (!subRes?.ok) {
           if (subRes?.notVatDecl) {
+            notVatPeriods.push(tm.azLabel);
             await syncReport({ logLine: `${flow.title || docType} (${tm.azLabel}): ƏDV XML deyil, ötürüldü` }).catch(() => {});
             continue;
           }
@@ -3865,10 +4052,23 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           await syncReport({ logLine: `${flow.title || docType} (${tm.azLabel}): xəta — ${lastErr}` }).catch(() => {});
           continue;
         }
-        totalRows += Number(subRes.rowCount || 0);
+        const rCnt = Number(subRes.rowCount || 0);
+        if (subRes.noAppendix1 || subRes.emptyZeroRows || rCnt === 0) {
+          emptyPeriods.push(tm.azLabel);
+          await reportMacro(
+            `${flow.title || docType}: ${mi + 1}/${targetMonths.length} ay (${tm.azLabel}) · əvəzləşmə yoxdur, ötürüldü`,
+            `${flow.title || docType} (${tm.azLabel}): ${subRes.noAppendix1 ? 'Əlavə 1 yoxdur' : '0 sətir (əvəzləşmə yoxdur)'} — ötürüldü`,
+            {
+              stepText: `${flow.doc_type === 'vergi_evezlesen' ? 'ƏDV' : (flow.title || docType)}: ${mi + 1}/${targetMonths.length} (${totalRows} sətir)`,
+              progress: { current: mi + 1, total: targetMonths.length, percent: curPct, newCount: totalNew, updatedCount: totalUpd, portalTotalFound: totalRows },
+            }
+          );
+          continue;
+        }
+        totalRows += rCnt;
         totalNew += Number(subRes.dbStats?.new_count || 0);
         totalUpd += Number(subRes.dbStats?.updated_count || 0);
-        okPeriods.push(rowRes.periodLabel || tm.azLabel);
+        loadedPeriods.push(rowRes.periodLabel || tm.azLabel);
         await reportMacro(
           `${flow.title || docType}: ${mi + 1}/${targetMonths.length} ay (${tm.azLabel}) · cəmi ${totalRows} sətir (+${totalNew} yeni)`,
           null,
@@ -3879,26 +4079,54 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         );
       }
 
-      if (!okPeriods.length) {
-        return { ok: false, notFoundForPeriod: true, error: lastErr || `Seçilmiş dövr (${periodOpt.azLabel}) üzrə ƏDV bəyannaməsi tapılmadı.` };
+      const missingInRange = expectedMonths.filter((m) => !seenTargetSet.has(m));
+      const noDeclMonths = [...new Set([...missingInRange, ...notVatPeriods])];
+      const noteParts = [];
+      if (emptyPeriods.length) noteParts.push(`Əvəzləşmə yoxdur: ${formatCompactMonthsAz(emptyPeriods)}`);
+      if (noDeclMonths.length) noteParts.push(`ƏDV bəyannaməsi tapılmadı: ${formatCompactMonthsAz(noDeclMonths)}`);
+      const noteSummary = noteParts.join(' · ');
+
+      if (!loadedPeriods.length && !emptyPeriods.length) {
+        if (!failedPeriods.length && wantMultiPeriodRange) {
+          return {
+            ok: true,
+            mode: 'no_vat_in_range',
+            rowCount: 0,
+            empty: true,
+            dbStats: { new_count: 0, updated_count: 0 },
+            periodLabel: periodOpt.azLabel,
+            noteSummary: noteSummary || `Seçilmiş dövr (${periodOpt.azLabel}) üzrə ƏDV bəyannaməsi tapılmadı`,
+            declType: '',
+          };
+        }
+        return { ok: false, notFoundForPeriod: true, noteSummary, error: lastErr || `Seçilmiş dövr (${periodOpt.azLabel}) üzrə ƏDV bəyannaməsi tapılmadı.` };
       }
       if (failedPeriods.length) {
+        const doneLbl = formatCompactMonthsAz(loadedPeriods.length ? loadedPeriods : emptyPeriods);
         return {
           ok: false,
           partialOk: true,
           rowCount: totalRows,
           dbStats: { new_count: totalNew, updated_count: totalUpd },
-          periodLabel: okPeriods.join(', '),
-          error: `Əvəzləşmə qismən yükləndi (${okPeriods.join(', ')}: ${totalRows}), xəta olanlar: ${failedPeriods.join('; ')}`,
+          periodLabel: doneLbl || periodOpt.azLabel,
+          noteSummary,
+          error: `Əvəzləşmə qismən yükləndi (${doneLbl || '—'}: ${totalRows}), xəta olanlar: ${failedPeriods.join('; ')}`,
         };
       }
+      const resPeriodLbl = loadedPeriods.length
+        ? formatCompactMonthsAz(loadedPeriods)
+        : (periodOpt.azLabel || formatCompactMonthsAz(emptyPeriods));
       return {
         ok: true,
         mode: 'recorded_multi_period',
         rowCount: totalRows,
         dbStats: { new_count: totalNew, updated_count: totalUpd },
-        periodLabel: okPeriods.join(', '),
-        declType: okPeriods.length > 1 ? 'çoxdövrlü' : '',
+        periodLabel: resPeriodLbl,
+        loadedCount: loadedPeriods.length,
+        emptyPeriods,
+        missingPeriods: noDeclMonths,
+        noteSummary,
+        declType: (loadedPeriods.length + emptyPeriods.length) > 1 ? 'çoxdövrlü' : '',
         empty: totalRows === 0,
       };
     }
@@ -3971,6 +4199,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       : (res.error || 'Xəta');
     await syncReport({
       status: res.ok ? 'completed' : 'error',
+      notes: res.noteSummary ? { [portalKey]: res.noteSummary } : {},
       stage: doneMsg,
       message: doneMsg,
     }).catch(() => {});
@@ -7037,6 +7266,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         companyName: comp.name,
         voen: comp.voen,
         verificationCode: '',
+        notes: {},
         steps: {
           auth: needFreshLogin ? 'Təmiz giriş hazırlanır...' : 'Hazırlanır',
           vergi: portals.vergi ? 'Növbədə' : 'Seçilməyib',
@@ -7180,6 +7410,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           // ƏDV Əvəzləşmə & Xüsusi Modullar: yalnız öyrədilmiş (recorded-macro) yol varsa icra olunur; əks halda Gələn qaimələri çəkmir
           let edvMsg = '';
           let edvWarn = '';
+          let edvNote = '';
           const vergiCustomFlows = activeFlows.filter((f) => f.portal === 'vergi' && !['gelen_qaime', 'geden_qaime'].includes(f.doc_type));
           const edvRecordedFlow = vergiCustomFlows.find((f) => {
             if (f.doc_type !== 'vergi_evezlesen') return false;
@@ -7208,8 +7439,11 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
                 const rCnt = Number(edvRes.rowCount || 0);
                 const pLbl = edvRes.periodLabel || vergiPeriod.azLabel || 'sonuncu';
                 edvMsg = `Əvəzləşmə (${pLbl}): ${rCnt}`;
+                if (edvRes.noteSummary) edvNote = edvRes.noteSummary;
+                if (edvRes.warnSummary) edvWarn = edvRes.warnSummary;
               } else if (edvRes?.error) {
                 edvWarn = edvRes.error;
+                if (edvRes.noteSummary) edvNote = edvRes.noteSummary;
               }
             } else {
               if (isLocalMockUrl) {
@@ -7224,6 +7458,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
                   const rCnt = Number(edvRes.rowCount || 0);
                   const pLbl = edvRes.edvPeriod || vergiPeriod.azLabel || 'sonuncu';
                   edvMsg = `Əvəzləşmə (${pLbl}): ${rCnt}`;
+                  if (edvRes.noteSummary) edvNote = edvRes.noteSummary;
                 } else if (edvRes?.error) {
                   edvWarn = edvRes.error;
                 }
@@ -7267,10 +7502,11 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             compOkPortals++; totalOkPortals++;
             await syncReport({
               steps: { vergi: `✓ ${vMsg}` },
+              ...(edvNote ? { notes: { vergi: edvNote } } : {}),
               message: `${comp.name} · Vergi tamamlandı: ${vMsg}`,
-              logLine: `Vergi: ${vMsg}`,
+              logLine: `Vergi: ${vMsg}${edvNote ? ` · Qeyd: ${edvNote}` : ''}`,
             });
-            compNotes.push(`Vergi: ${vMsg}`);
+            compNotes.push(`Vergi: ${vMsg}${edvNote ? ` (${edvNote})` : ''}`);
           } else {
             if (invOk && !skipToEdvOnly && !isPendingVoenStr(comp.voen)) {
               await promoteActiveDraftIfNeeded();
@@ -7279,8 +7515,9 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             lastFailMessage = vMsg;
             await syncReport({
               steps: { vergi: `⚠ ${vMsg}` },
+              ...(edvNote ? { notes: { vergi: edvNote } } : {}),
               message: `${comp.name} · Vergi xəbərdarlığı: ${vMsg}`,
-              logLine: `Vergi xətası: ${vMsg}`,
+              logLine: `Vergi xətası: ${vMsg}${edvNote ? ` · Qeyd: ${edvNote}` : ''}`,
             });
             compNotes.push(`Vergi: ⚠ ${vMsg}`);
           }

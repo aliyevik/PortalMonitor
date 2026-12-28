@@ -88,6 +88,7 @@ const extState = {
     verificationCode: '',
     message: '',
     steps: { auth: '—', vergi: '—', emas: '—', isb: '—', gomruk: '—' },
+    notes: {},
     pickChoices: [],
     pickPortal: '',
     selectedChoice: null,
@@ -699,6 +700,7 @@ const server = http.createServer(async (req, res) => {
           ? `Şirkət seçimləri oxunur (${targets[0].name})...`
           : `Başladılır (${targets.length} baza${periodNote})...`,
         steps: { auth: '—', vergi: '—', emas: '—', isb: '—', gomruk: '—' },
+        notes: {},
         pickChoices: [],
         pickPortal: '',
         selectedChoice: null,
@@ -802,6 +804,7 @@ const server = http.createServer(async (req, res) => {
       }
       extState.bgSync.status = 'stopped';
       extState.bgSync.verificationCode = '';
+      extState.bgSync.notes = {};
       extState.bgSync.pickChoices = [];
       extState.bgSync.pickPortal = '';
       extState.bgSync.message = 'İstifadəçi tərəfindən dayandırıldı.';
@@ -856,6 +859,14 @@ const server = http.createServer(async (req, res) => {
         ...(b.verificationCode !== undefined ? { verificationCode: b.verificationCode } : {}),
         ...(b.message !== undefined ? { message: b.message } : {}),
         ...(b.steps ? { steps: { ...extState.bgSync.steps, ...b.steps } } : {}),
+        ...(b.notes !== undefined
+          ? {
+              notes:
+                b.notes && typeof b.notes === 'object' && !Array.isArray(b.notes) && Object.keys(b.notes).length > 0
+                  ? { ...(extState.bgSync.notes || {}), ...b.notes }
+                  : {},
+            }
+          : {}),
         ...(b.pickChoices !== undefined ? { pickChoices: Array.isArray(b.pickChoices) ? b.pickChoices : [] } : {}),
         ...(b.pickPortal !== undefined ? { pickPortal: String(b.pickPortal || '') } : {}),
         ...(b.selectedChoice !== undefined ? { selectedChoice: b.selectedChoice } : {}),

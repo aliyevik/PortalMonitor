@@ -3001,6 +3001,20 @@ function renderBgSyncState(bg) {
         .map(([lbl, val]) => `<div><strong>${esc(lbl)}:</strong> ${esc(val)}</div>`)
         .join('');
     }
+    const noteBox = $('#bgSyncNotesBox');
+    if (noteBox) {
+      const nObj = bg.notes && typeof bg.notes === 'object' ? bg.notes : {};
+      const noteMap = [
+        ['2. Vergi (Qeyd)', nObj.vergi],
+        ['3. ƏMAS (Qeyd)', nObj.emas],
+        ['4. İSB (Qeyd)', nObj.isb],
+        ['5. Gömrük (Qeyd)', nObj.gomruk],
+      ].filter(([, val]) => Boolean(String(val || '').trim()));
+      noteBox.classList.toggle('hidden', noteMap.length === 0);
+      noteBox.innerHTML = noteMap
+        .map(([lbl, val]) => `<div><strong>ℹ ${esc(lbl)}:</strong> ${esc(val)}</div>`)
+        .join('');
+    }
   }
   const togBtn = $('#btnToggleBgWindowInline');
   if (togBtn) togBtn.textContent = bg.windowVisible ? '🙈 Pəncərəni Gizlət' : '👁️ Pəncərəni Göstər';
@@ -3139,7 +3153,85 @@ function renderInspectResult(d) {
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
+  $('#btnToggleNewModForm')?.addEventListener('click', () => {
+    const f = $('#newModFormCard');
+    if (!f) return;
+    f.classList.toggle('hidden');
+    if (!f.classList.contains('hidden') && $('#newModPortal') && $('#pilotPortal')) {
+      $('#newModPortal').value = $('#pilotPortal').value;
+    }
+  });
+
+  $('#btnCreateModule')?.addEventListener('click', async () => {
+    try {
+      const portal = $('#newModPortal')?.value || $('#pilotPortal')?.value || 'vergi';
+      const title = ($('#newModTitle')?.value || '').trim();
+      const icon = ($('#newModIcon')?.value || '📄').trim() || '📄';
+      const supportsPeriod = Boolean($('#chkNewModPeriod')?.checked);
+      if (!title) { notice('Modul / sənəd adını yazın.', 'err'); return; }
+      const res = await api('/api/modules', {
+        method: 'POST',
+        body: JSON.stringify({ portal, title, icon, supportsPeriod }),
+      });
+      if ($('#newModTitle')) $('#newModTitle').value = '';
+      $('#newModFormCard')?.classList.add('hidden');
+      await loadModules();
+      if ($('#pilotPortal')) $('#pilotPortal').value = portal;
+      renderPilotModuleSelect(portal);
+      if ($('#pilotModuleSelect') && res.module?.doc_type) $('#pilotModuleSelect').value = res.module.doc_type;
+      await loadDashboard();
+      notice(`Yeni modul əlavə olundu: ${res.module?.title || title}`, 'ok');
+    } catch (e) { notice(e.message, 'err'); }
+  });
+
+  $('#btnStartRec')?.addEventListener('click', async () => {
+    try {
+      const portal = $('#pilotPortal')?.value || 'vergi';
+      const docType = $('#pilotModuleSelect')?.value || DEFAULT_DOCTYPE_BY_PORTAL[portal] || '';
+      const title = DOC_LABELS[docType] || docType;
+      const cmd = { action: 'rec_start', portal, docType, title, url: PORTAL_DEFAULT_URLS[portal] };
+      const ipcRes = window.pmDesktop?.triggerCommand
+        ? await window.pmDesktop.triggerCommand(cmd).catch(() => null)
+        : null;
+      if (!ipcRes) await api('/api/ext/command', { method: 'POST', body: JSON.stringify(cmd) });
+      notice('Yol öyrətmə rejimi başladıldı! Açılan portal pəncərəsində addımları klikləyin, sonra «✅ Tamamla» basın.', 'info');
+    } catch (e) { notice(e.message, 'err'); }
+  });
+
+  $('#btnStopRec')?.addEventListener('click', async () => {
+    try {
+      const cmd = { action: 'rec_stop' };
+      const ipcRes = window.pmDesktop?.triggerCommand
+        ? await window.pmDesktop.triggerCommand(cmd).catch(() => null)
+        : null;
+      if (!ipcRes) await api('/api/ext/command', { method: 'POST', body: JSON.stringify(cmd) });
+    } catch (e) { notice(e.message, 'err'); }
+  });
+
+  $('#btnCancelRec')?.addEventListener('click', async () => {
+    try {
+      const cmd = { action: 'rec_cancel' };
+      const ipcRes = window.pmDesktop?.triggerCommand
+        ? await window.pmDesktop.triggerCommand(cmd).catch(() => null)
+        : null;
+      if (!ipcRes) await api('/api/ext/command', { method: 'POST', body: JSON.stringify(cmd) });
+      renderRecState({ active: false, readyToFinalize: false, steps: [] });
+      notice('Yol öyrətmə ləğv edildi.', 'info');
+    } catch (e) { notice(e.message, 'err'); }
+  });
+
+  $('#btnOpenRulesModal')?.addEventListener('click', () => {
+    if (latestRecState?.steps?.length) openRecRulesModal(latestRecState, false);
+  });
+
+  $('#btnCloseHist')?.addEventListener('click', closeModal);
+  $('#btnModalBack')?.addEventListener('click', closeModal);
+  $('#histModal')?.addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) closeModal();
+  });
+
   await loadAppInfo();
+  await loadModules();
   await loadCompanies();
   await loadDashboard();
   await loadDocuments();
@@ -4656,82 +4748,5 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   });
 
-  $('#btnToggleNewModForm')?.addEventListener('click', () => {
-    const f = $('#newModFormCard');
-    if (!f) return;
-    f.classList.toggle('hidden');
-    if (!f.classList.contains('hidden') && $('#newModPortal') && $('#pilotPortal')) {
-      $('#newModPortal').value = $('#pilotPortal').value;
-    }
-  });
-
-  $('#btnCreateModule')?.addEventListener('click', async () => {
-    try {
-      const portal = $('#newModPortal')?.value || $('#pilotPortal')?.value || 'vergi';
-      const title = ($('#newModTitle')?.value || '').trim();
-      const icon = ($('#newModIcon')?.value || '📄').trim() || '📄';
-      const supportsPeriod = Boolean($('#chkNewModPeriod')?.checked);
-      if (!title) { notice('Modul / sənəd adını yazın.', 'err'); return; }
-      const res = await api('/api/modules', {
-        method: 'POST',
-        body: JSON.stringify({ portal, title, icon, supportsPeriod }),
-      });
-      if ($('#newModTitle')) $('#newModTitle').value = '';
-      $('#newModFormCard')?.classList.add('hidden');
-      await loadModules();
-      if ($('#pilotPortal')) $('#pilotPortal').value = portal;
-      renderPilotModuleSelect(portal);
-      if ($('#pilotModuleSelect') && res.module?.doc_type) $('#pilotModuleSelect').value = res.module.doc_type;
-      await loadDashboard();
-      notice(`Yeni modul əlavə olundu: ${res.module?.title || title}`, 'ok');
-    } catch (e) { notice(e.message, 'err'); }
-  });
-
-  $('#btnStartRec')?.addEventListener('click', async () => {
-    try {
-      const portal = $('#pilotPortal')?.value || 'vergi';
-      const docType = $('#pilotModuleSelect')?.value || DEFAULT_DOCTYPE_BY_PORTAL[portal] || '';
-      const title = DOC_LABELS[docType] || docType;
-      const cmd = { action: 'rec_start', portal, docType, title, url: PORTAL_DEFAULT_URLS[portal] };
-      const ipcRes = window.pmDesktop?.triggerCommand
-        ? await window.pmDesktop.triggerCommand(cmd).catch(() => null)
-        : null;
-      if (!ipcRes) await api('/api/ext/command', { method: 'POST', body: JSON.stringify(cmd) });
-      notice('Yol öyrətmə rejimi başladıldı! Açılan portal pəncərəsində addımları klikləyin, sonra «✅ Tamamla» basın.', 'info');
-    } catch (e) { notice(e.message, 'err'); }
-  });
-
-  $('#btnStopRec')?.addEventListener('click', async () => {
-    try {
-      const cmd = { action: 'rec_stop' };
-      const ipcRes = window.pmDesktop?.triggerCommand
-        ? await window.pmDesktop.triggerCommand(cmd).catch(() => null)
-        : null;
-      if (!ipcRes) await api('/api/ext/command', { method: 'POST', body: JSON.stringify(cmd) });
-    } catch (e) { notice(e.message, 'err'); }
-  });
-
-  $('#btnCancelRec')?.addEventListener('click', async () => {
-    try {
-      const cmd = { action: 'rec_cancel' };
-      const ipcRes = window.pmDesktop?.triggerCommand
-        ? await window.pmDesktop.triggerCommand(cmd).catch(() => null)
-        : null;
-      if (!ipcRes) await api('/api/ext/command', { method: 'POST', body: JSON.stringify(cmd) });
-      renderRecState({ active: false, readyToFinalize: false, steps: [] });
-      notice('Yol öyrətmə ləğv edildi.', 'info');
-    } catch (e) { notice(e.message, 'err'); }
-  });
-
-  $('#btnOpenRulesModal')?.addEventListener('click', () => {
-    if (latestRecState?.steps?.length) openRecRulesModal(latestRecState, false);
-  });
-
-  loadModules();
-
-  $('#btnCloseHist')?.addEventListener('click', closeModal);
-  $('#btnModalBack')?.addEventListener('click', closeModal);
-  $('#histModal')?.addEventListener('click', (e) => {
-    if (e.target === e.currentTarget) closeModal();
-  });
+  window.__pmUiReady = true;
 });
