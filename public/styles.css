@@ -577,11 +577,119 @@ html, body {
 }
 
 .sync-live-indicator {
-  width: 9px;
-  height: 9px;
+  width: 10px;
+  height: 10px;
   border-radius: 50%;
+  background: #94a3b8;
+  transition: background-color 0.2s, box-shadow 0.2s;
+}
+
+.sync-live-indicator.is-idle {
+  background: #94a3b8;
+  box-shadow: none;
+}
+
+.sync-live-indicator.is-active {
   background: var(--blue);
   box-shadow: 0 0 0 4px var(--blue-light);
+  animation: pmLivePulse 1.3s ease-in-out infinite;
+}
+
+.sync-live-indicator.is-wait {
+  background: #d97706;
+  box-shadow: 0 0 0 4px #fef3c7;
+  animation: pmLivePulse 1.5s ease-in-out infinite;
+}
+
+.sync-live-indicator.is-ok {
+  background: #16a34a;
+  box-shadow: 0 0 0 4px #dcfce7;
+}
+
+.sync-live-indicator.is-err {
+  background: #dc2626;
+  box-shadow: 0 0 0 4px #fee2e2;
+}
+
+@keyframes pmLivePulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.28); opacity: 0.72; }
+}
+
+.sync-timer-pill {
+  font-family: Consolas, ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  font-size: 11.5px;
+  background: var(--bg-subtle);
+  color: var(--navy);
+  border: 1px solid var(--border);
+}
+
+.sync-prog-wrap {
+  margin-top: 9px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+}
+
+.sync-prog-track {
+  position: relative;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.22);
+  overflow: hidden;
+}
+
+.sync-prog-bar {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--blue), #0ea5e9);
+  transition: width 0.28s ease;
+}
+
+.sync-prog-bar.is-ok {
+  background: linear-gradient(90deg, #16a34a, #22c55e);
+}
+
+.sync-prog-bar.is-wait {
+  background: linear-gradient(90deg, #d97706, #f59e0b);
+}
+
+.sync-prog-bar.is-err {
+  background: linear-gradient(90deg, #dc2626, #ef4444);
+}
+
+.sync-prog-bar.is-indeterminate {
+  width: 38% !important;
+  animation: pmIndetBar 1.35s ease-in-out infinite;
+}
+
+@keyframes pmIndetBar {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(300%); }
+}
+
+.sync-prog-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 5px;
+  font-size: 11.5px;
+}
+
+.sync-prog-stage {
+  font-weight: 700;
+  color: var(--navy);
+}
+
+.sync-prog-counts {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
 }
 
 .sync-strip-heading {
@@ -631,7 +739,7 @@ html, body {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 145px;
+  max-width: 195px;
 }
 
 .bg-step-item.step-ok {

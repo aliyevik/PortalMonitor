@@ -95,6 +95,9 @@ const extState = {
     desiredVisible: false,
     resumeSeq: 0,
     logs: [],
+    startedAt: '',
+    finishedAt: '',
+    progress: null,
     updatedAt: '',
   },
 };
@@ -685,6 +688,25 @@ const server = http.createServer(async (req, res) => {
         windowVisible: showWindow,
         desiredVisible: showWindow,
         resumeSeq: extState.bgSync.resumeSeq || 0,
+        startedAt: new Date().toISOString(),
+        finishedAt: '',
+        progress: {
+          companyIndex: 1,
+          companyTotal: targets.length,
+          portal: '',
+          portalStepLabel: b.identifyOnly ? 'Şirkət seçimi' : 'Hazırlanır',
+          phase: 'starting',
+          current: 0,
+          total: 0,
+          percent: null,
+          newCount: 0,
+          updatedCount: 0,
+          unchangedCount: 0,
+          portalTotalFound: 0,
+          detailText: b.identifyOnly
+            ? `e-Taxes girişi hazırlanır (${targets[0].name})...`
+            : `${targets[0].name}: giriş və yoxlama başladılır...`,
+        },
         logs: [`[${new Date().toTimeString().slice(0, 8)}] Növbəyə alındı: ${targets.map((c) => c.name).join(', ')}${periodNote}`],
         updatedAt: new Date().toISOString(),
       };
@@ -757,6 +779,10 @@ const server = http.createServer(async (req, res) => {
       extState.bgSync.pickChoices = [];
       extState.bgSync.pickPortal = '';
       extState.bgSync.message = 'İstifadəçi tərəfindən dayandırıldı.';
+      extState.bgSync.finishedAt = new Date().toISOString();
+      if (extState.bgSync.progress) {
+        extState.bgSync.progress = { ...extState.bgSync.progress, phase: 'stopped' };
+      }
       extState.bgSync.updatedAt = new Date().toISOString();
       extState.seq++;
       wakePollWaiters();
@@ -781,6 +807,18 @@ const server = http.createServer(async (req, res) => {
         curLogs.unshift(`[${new Date().toTimeString().slice(0, 8)}] ${b.logLine}`);
         if (curLogs.length > 60) curLogs.length = 60;
       }
+      const nextStartedAt = b.startedAt !== undefined
+        ? b.startedAt
+        : (extState.bgSync.startedAt || (b.status && b.status !== 'idle' ? new Date().toISOString() : ''));
+      const isTerminal = b.status && ['done', 'partial', 'error', 'stopped'].includes(b.status);
+      const nextFinishedAt = b.finishedAt !== undefined
+        ? b.finishedAt
+        : (isTerminal ? new Date().toISOString() : (b.status && ['running', 'waiting_pin1', 'paused_verify'].includes(b.status) ? '' : extState.bgSync.finishedAt));
+      const nextProgress = b.progress === null
+        ? null
+        : (b.progress && typeof b.progress === 'object'
+          ? { ...(extState.bgSync.progress || {}), ...b.progress }
+          : extState.bgSync.progress);
       extState.bgSync = {
         ...extState.bgSync,
         ...(b.status !== undefined ? { status: b.status } : {}),
@@ -795,6 +833,9 @@ const server = http.createServer(async (req, res) => {
         ...(b.pickPortal !== undefined ? { pickPortal: String(b.pickPortal || '') } : {}),
         ...(b.selectedChoice !== undefined ? { selectedChoice: b.selectedChoice } : {}),
         ...(b.windowVisible !== undefined ? { windowVisible: Boolean(b.windowVisible) } : {}),
+        startedAt: nextStartedAt,
+        finishedAt: nextFinishedAt,
+        progress: nextProgress,
         logs: curLogs,
         updatedAt: new Date().toISOString(),
       };

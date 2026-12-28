@@ -552,6 +552,8 @@ let extConnected = false;
 let lastExtSeq = 0;
 let lastInspectUrl = '';
 let lastBgSyncStatus = 'idle';
+let lastBgSyncSnapshot = null;
+let bgSyncTicker = null;
 let lastBgPickChoices = [];
 let lastBgPickKey = '';
 let lastBgPickPortal = 'vergi';
@@ -2751,31 +2753,161 @@ function renderBgPickListUi() {
   }).join('');
 }
 
+function fmtDurationMmSs(ms) {
+  const totSec = Math.max(0, Math.floor(Number(ms || 0) / 1000));
+  const hrs = Math.floor(totSec / 3600);
+  const mins = Math.floor((totSec % 3600) / 60);
+  const secs = totSec % 60;
+  const pad = (n) => String(n).padStart(2, '0');
+  return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+}
+
+function updateBgLiveClockUi(bg) {
+  if (!bg) return;
+  const active = ['running', 'waiting_pin1', 'paused_verify'].includes(bg.status);
+  const p = bg.progress && typeof bg.progress === 'object' ? bg.progress : null;
+  const timerPill = $('#bgSyncTimerPill');
+  if (timerPill) {
+    const startMs = bg.startedAt ? Date.parse(bg.startedAt) : 0;
+    const endMs = active
+      ? Date.now()
+      : (bg.finishedAt ? Date.parse(bg.finishedAt) : (bg.updatedAt ? Date.parse(bg.updatedAt) : Date.now()));
+    const showTimer = bg.status !== 'idle' && startMs > 0 && Number.isFinite(startMs);
+    timerPill.classList.toggle('hidden', !showTimer);
+    if (showTimer) {
+      const qPart = p && Number(p.companyTotal || 0) > 1 ? ` · Baza ${p.companyIndex || 1}/${p.companyTotal}` : '';
+      timerPill.textContent = `⏱ ${fmtDurationMmSs(Math.max(0, endMs - startMs))}${qPart}`;
+    }
+  }
+  const countsEl = $('#bgSyncProgCounts');
+  if (countsEl && bg.status !== 'idle') {
+    const parts = [];
+    const total = Number(p?.total || 0);
+    const cur = Number(p?.current || 0);
+    const found = Number(p?.portalTotalFound || 0);
+    const nNew = Number(p?.newCount || 0);
+    const nUpd = Number(p?.updatedCount || 0);
+    const nUnch = Number(p?.unchangedCount || 0);
+    if (total > 0) {
+      const pct = p?.percent != null ? Number(p.percent) : Math.min(100, Math.round((cur / total) * 100));
+      parts.push(`Yüklənir: ${cur} / ${total} (%${pct})`);
+    } else if (cur > 0) {
+      parts.push(`Oxunan: ${cur}`);
+    }
+    if (found > 0 && found !== total) parts.push(`Cəmi portalda: ${found}`);
+    if (nNew > 0) parts.push(`+${nNew} yeni`);
+    if (nUpd > 0) parts.push(`${nUpd} yenilənən`);
+    if (nUnch > 0) parts.push(`${nUnch} aktual`);
+    if (active && bg.updatedAt) {
+      const uMs = Date.parse(bg.updatedAt);
+      if (Number.isFinite(uMs)) {
+        const ago = Math.max(0, Math.floor((Date.now() - uMs) / 1000));
+        parts.push(ago < 4 ? 'Son cavab: indi' : `Son cavab: ${ago} san əvvəl`);
+      }
+    }
+    countsEl.textContent = parts.join(' · ');
+  }
+}
+
+function ensureBgSyncTicker(active) {
+  if (active && !bgSyncTicker) {
+    bgSyncTicker = setInterval(() => {
+      if (!lastBgSyncSnapshot || !['running', 'waiting_pin1', 'paused_verify'].includes(lastBgSyncSnapshot.status)) {
+        clearInterval(bgSyncTicker);
+        bgSyncTicker = null;
+        return;
+      }
+      updateBgLiveClockUi(lastBgSyncSnapshot);
+    }, 1000);
+  } else if (!active && bgSyncTicker) {
+    clearInterval(bgSyncTicker);
+    bgSyncTicker = null;
+  }
+}
+
 function renderBgSyncState(bg) {
   if (!bg) return;
+  lastBgSyncSnapshot = bg;
   const badge = $('#bgSyncBadge');
+  const indicator = $('#bgSyncIndicator') || $('.sync-live-indicator');
+  const hasPickNow = bg.status === 'paused_verify' && ((Array.isArray(bg.pickChoices) && bg.pickChoices.length > 0) || Boolean(bg.pickPortal));
   const statusLabels = {
     idle: 'Hazır',
-    running: 'Alt-fonda işləyir...',
-    waiting_pin1: 'PIN1 Gözlənilir',
-    paused_verify: 'Təsdiq Gözləyir',
+    running: 'Proses gedir ⚡',
+    waiting_pin1: 'PIN1 Gözlənilir 📱',
+    paused_verify: hasPickNow ? 'Şirkət Seçin 🏢' : 'Təsdiq Gözləyir',
     partial: 'Qismən Yeniləndi ⚠',
     done: 'Tamamlandı ✓',
     stopped: 'Dayandırıldı',
-    error: 'Xəta',
+    error: 'Xəta ⚠',
   };
+  if (indicator) {
+    indicator.className = 'sync-live-indicator ' + (
+      bg.status === 'running' ? 'is-active'
+        : (['waiting_pin1', 'paused_verify', 'partial'].includes(bg.status) ? 'is-wait'
+          : (bg.status === 'done' ? 'is-ok'
+            : (['error', 'stopped'].includes(bg.status) ? 'is-err' : 'is-idle')))
+    );
+  }
   if (badge) {
     badge.textContent = statusLabels[bg.status] || bg.status || 'Hazır';
     badge.style.background = bg.status === 'done'
       ? '#E5F4EA'
-      : (bg.status === 'error' ? '#FDE8E8' : ((bg.status === 'paused_verify' || bg.status === 'waiting_pin1' || bg.status === 'partial') ? '#FFF8E6' : ''));
-    badge.style.color = bg.status === 'error' ? '#B91C1C' : (bg.status === 'partial' ? '#B45309' : '');
+      : (bg.status === 'error' ? '#FDE8E8' : ((bg.status === 'paused_verify' || bg.status === 'waiting_pin1' || bg.status === 'partial') ? '#FFF8E6' : (bg.status === 'running' ? '#EFF6FF' : '')));
+    badge.style.color = bg.status === 'error'
+      ? '#B91C1C'
+      : (bg.status === 'partial' ? '#B45309' : (bg.status === 'running' ? '#1D4ED8' : ''));
   }
   const active = ['running', 'waiting_pin1', 'paused_verify'].includes(bg.status);
   $('#btnStopBgSync')?.classList.toggle('hidden', !active);
   $('#bgSyncActiveInfo')?.classList.toggle('hidden', !bg.companyName);
   if ($('#bgSyncCompName')) $('#bgSyncCompName').textContent = bg.companyName || '';
   if ($('#bgSyncStatusMsg')) $('#bgSyncStatusMsg').textContent = bg.message ? `· ${bg.message}` : '';
+
+  const progWrap = $('#bgSyncProgressWrap');
+  const progBar = $('#bgSyncProgBar');
+  const progStage = $('#bgSyncProgStage');
+  const p = bg.progress && typeof bg.progress === 'object' ? bg.progress : null;
+  const showProg = bg.status !== 'idle' && (active || Boolean(p) || Boolean(bg.message));
+  if (progWrap) {
+    progWrap.classList.toggle('hidden', !showProg);
+    if (showProg) {
+      if (progStage) {
+        const lbl = p?.portalStepLabel || '';
+        const det = p?.detailText || bg.message || 'Proses icra olunur...';
+        progStage.textContent = lbl && !det.startsWith(lbl) ? `${lbl} · ${det}` : det;
+      }
+      if (progBar) {
+        const total = Number(p?.total || 0);
+        const cur = Number(p?.current || 0);
+        const hasPct = total > 0 || (p && p.percent != null);
+        const rawPct = total > 0
+          ? (p?.percent != null ? Number(p.percent) : Math.min(100, Math.round((cur / total) * 100)))
+          : (p?.percent != null ? Number(p.percent) : 0);
+        if (bg.status === 'done') {
+          progBar.className = 'sync-prog-bar is-ok';
+          progBar.style.width = '100%';
+        } else if (bg.status === 'error') {
+          progBar.className = 'sync-prog-bar is-err';
+          progBar.style.width = `${hasPct ? Math.max(8, rawPct) : 100}%`;
+        } else if (bg.status === 'partial') {
+          progBar.className = 'sync-prog-bar is-wait';
+          progBar.style.width = `${hasPct ? Math.max(10, rawPct) : 100}%`;
+        } else if (bg.status === 'stopped') {
+          progBar.className = 'sync-prog-bar is-err';
+          progBar.style.width = `${hasPct ? rawPct : 0}%`;
+        } else if (hasPct) {
+          progBar.className = bg.status === 'running' ? 'sync-prog-bar' : 'sync-prog-bar is-wait';
+          progBar.style.width = `${Math.max(4, Math.min(100, rawPct))}%`;
+        } else {
+          progBar.className = `sync-prog-bar is-indeterminate${bg.status !== 'running' ? ' is-wait' : ''}`;
+          progBar.style.width = '38%';
+        }
+      }
+    }
+  }
+  updateBgLiveClockUi(bg);
+  ensureBgSyncTicker(active);
 
   const pinBox = $('#bgSyncPinBox');
   if (pinBox) {
@@ -2838,13 +2970,13 @@ function renderBgSyncState(bg) {
       box.title = text;
       box.classList.remove('step-ok', 'step-err', 'step-warn', 'step-run', 'step-muted');
       const low = foldAzLowerStr(text);
-      if (/pin1|təsdiq gözləyir|captcha|təmiz giriş|çıxılır/.test(low)) {
+      if (/pin1|təsdiq gözləyir|şirkət seçimi|captcha|təmiz giriş|çıxılır/.test(low)) {
         box.classList.add('step-warn');
       } else if (forceErr || /⚠|xəta|vaxt bitdi|otkaz|rədd|imtina|tapılmadı|dayandır|uğursuz|icazə yox|açılmadı|keçilmədi/.test(low)) {
         box.classList.add('step-err');
       } else if (/✓|aktivdir|yükləndi|aktual|tamamland/.test(low)) {
         box.classList.add('step-ok');
-      } else if (/yoxlanılır|yüklənir|keçilir|açılır|seçilir|axtarılır|göndəril|oxunur|hazırlanır|növbədə|\.\.\./.test(low)) {
+      } else if (/yoxlanılır|yüklənir|taran|analiz|keçilir|açılır|seçilir|axtarılır|göndəril|oxunur|hazırlanır|növbədə|\d+\/\d+|%|\.\.\./.test(low)) {
         box.classList.add('step-run');
       } else {
         box.classList.add('step-muted');

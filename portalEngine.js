@@ -439,9 +439,19 @@ function buildListInvoicesCode(options) {
           }
         }
         offset += list.length;
+        try {
+          window.__pmListProg = {
+            dir: isOut ? 'geden' : 'gelen',
+            dirLabel: isOut ? 'Göndərilənlər' : 'Gələnlər',
+            read: targets.length,
+            total: Number(json.totalCount || json.totalElements || json.total || 0) || 0,
+            offset,
+          };
+        } catch (_) {}
         if (!list.length || json.hasMore === false || list.length < 50 || offset >= 10000) break;
       }
     }
+    try { delete window.__pmListProg; } catch (_) {}
     setStatus('Siyahı hazırdır: ' + targets.length + ' qaimə');
     return { ok: true, activeTaxpayer, targets, counts, dateFrom, dateTo, hasExplicitDates, rawTotal, filteredOutCount };
   })(${JSON.stringify(options || {})})`;
@@ -3325,8 +3335,25 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     });
     const docType = flow.doc_type || opts.docType || 'custom_macro';
     const portalKey = flow.portal || detectPortal(win.webContents.getURL()) || 'vergi';
-    const reportMacro = async (msg, logLine) => {
-      await syncReport({ status: 'running', stage: msg, ...(logLine ? { logLine } : {}) }).catch(() => {});
+    const reportMacro = async (msg, logLine, extra = {}) => {
+      const pPatch = {
+        status: 'running',
+        stage: msg,
+        ...(logLine ? { logLine } : {}),
+      };
+      if (opts._fromAutoSync) {
+        pPatch.portal = portalKey;
+        pPatch.steps = { [portalKey]: extra.stepText || msg };
+        pPatch.message = `${comp?.name ? comp.name + ' · ' : ''}${msg}`;
+        pPatch.progress = {
+          portal: portalKey,
+          portalStepLabel: extra.portalStepLabel || flow.title || docType,
+          phase: 'macro',
+          ...(extra.progress || {}),
+          detailText: extra.detailText || msg,
+        };
+      }
+      await syncReport(pPatch).catch(() => {});
     };
 
     if (!actions.length) {
@@ -3550,8 +3577,15 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         return { ok: false, notFoundForPeriod: true, error: `Seçilmiş dövr (${periodOpt.azLabel}) üzrə bəyannamə / sənəd tapılmadı.` };
       }
 
-      if (targetMonths.length > 1) {
-        await reportMacro(`${flow.title || docType}: ${targetMonths.length} ay tapıldı`, `${flow.title || docType}: ${periodOpt.azLabel} üzrə ${targetMonths.length} ay növbə ilə oxunur (${targetMonths.map((m) => m.azLabel).join(', ')})...`);
+      if (targetMonths.length > 0) {
+        await reportMacro(
+          `${flow.title || docType}: ${targetMonths.length} ay tapıldı — növbə ilə oxunur...`,
+          `${flow.title || docType}: ${periodOpt.azLabel} üzrə ${targetMonths.length} ay tapıldı (${targetMonths.map((m) => m.azLabel).join(', ')})...`,
+          {
+            stepText: `${flow.title || docType}: 0/${targetMonths.length} ay...`,
+            progress: { current: 0, total: targetMonths.length, percent: 0, portalTotalFound: 0, newCount: 0, updatedCount: 0 },
+          }
+        );
       }
 
       let totalRows = 0;
@@ -3602,7 +3636,16 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           await syncReport({ logLine: `${flow.title || docType} (${tm.azLabel}): xəta — ${lastErr}` }).catch(() => {});
           continue;
         }
-        await reportMacro(`${flow.title || docType} (${mi + 1}/${targetMonths.length}: ${tm.azLabel})`, `${flow.title || docType}: sətir açıldı (${tm.azLabel} · ${rowRes.declType || ''})`);
+        const stepPrefix = `(${mi + 1}/${targetMonths.length}: ${tm.azLabel})`;
+        const curPct = Math.round(((mi + 1) / targetMonths.length) * 100);
+        await reportMacro(
+          `${flow.title || docType} ${stepPrefix} açıldı · cəmi ${totalRows} sətir`,
+          `${flow.title || docType}: sətir açıldı (${tm.azLabel} · ${rowRes.declType || ''})`,
+          {
+            stepText: `${flow.doc_type === 'vergi_evezlesen' ? 'ƏDV' : (flow.title || docType)}: ${mi + 1}/${targetMonths.length} (${totalRows} sətir)`,
+            progress: { current: mi + 1, total: targetMonths.length, percent: curPct, newCount: totalNew, updatedCount: totalUpd, portalTotalFound: totalRows },
+          }
+        );
         const subRes = await _continueMacroActions(openIdx + 1, rowRes, null, mPeriod);
         if (subRes?.aborted) return subRes;
         if (!subRes?.ok) {
@@ -3619,6 +3662,14 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         totalNew += Number(subRes.dbStats?.new_count || 0);
         totalUpd += Number(subRes.dbStats?.updated_count || 0);
         okPeriods.push(rowRes.periodLabel || tm.azLabel);
+        await reportMacro(
+          `${flow.title || docType}: ${mi + 1}/${targetMonths.length} ay (${tm.azLabel}) · cəmi ${totalRows} sətir (+${totalNew} yeni)`,
+          null,
+          {
+            stepText: `${flow.doc_type === 'vergi_evezlesen' ? 'ƏDV' : (flow.title || docType)}: ${mi + 1}/${targetMonths.length} (${totalRows} sətir)`,
+            progress: { current: mi + 1, total: targetMonths.length, percent: curPct, newCount: totalNew, updatedCount: totalUpd, portalTotalFound: totalRows },
+          }
+        );
       }
 
       if (!okPeriods.length) {
@@ -3810,6 +3861,31 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         await setOverlayStatus(s.toFetchCount > 0
           ? `ƏMAS analiz: ${s.newCount} yeni, ${s.changedCount} yenilənən`
           : `✓ ƏMAS baza aktualdır (${s.unchangedCount || 0})`);
+        if (cmd._fromAutoSync) {
+          const eTotal = Number(s.portalTotal || (lst.targets || []).length || 0);
+          const toFetch = Number(s.toFetchCount || 0);
+          const secPrefix = cmd.secLabel ? `ƏMAS (${cmd.secIndex || 1}/${cmd.secTotal || 3} · ${cmd.secLabel})` : 'ƏMAS';
+          await syncReport({
+            portal: 'emas',
+            steps: { emas: toFetch > 0 ? `${cmd.secLabel || 'ƏMAS'}: 0/${toFetch}` : `${cmd.secLabel || 'ƏMAS'}: aktual (${eTotal})` },
+            message: toFetch > 0
+              ? `${secPrefix}: cəmi ${eTotal} sənəddən ${toFetch} yüklənir (${s.newCount || 0} yeni, ${s.changedCount || 0} dəyişən)...`
+              : `${secPrefix}: cəmi ${eTotal} sənəd yoxlanıldı — hamısı bazada aktualdır.`,
+            progress: {
+              portal: 'emas',
+              portalStepLabel: secPrefix,
+              phase: toFetch > 0 ? 'fetching' : 'analyzed',
+              current: toFetch > 0 ? 0 : eTotal,
+              total: toFetch > 0 ? toFetch : eTotal,
+              percent: toFetch > 0 ? 0 : 100,
+              newCount: Number(s.newCount || 0),
+              updatedCount: Number(s.changedCount || 0),
+              unchangedCount: Number(s.unchangedCount || 0),
+              portalTotalFound: eTotal,
+              detailText: toFetch > 0 ? `0 / ${toFetch} sənəd oxunur...` : `Cəmi ${eTotal} sənəd aktualdır`,
+            },
+          });
+        }
         if (autoExecute) {
           const targets = cmd.forceAll ? (lst.targets || []) : (analyzed.incrementalTargets || []);
           if (!targets.length) return { ok: true, upToDate: true, summary: s };
@@ -3818,6 +3894,11 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             activeTaxpayer: lst.activeTaxpayer || null,
             targets,
             skippedUnchanged: cmd.forceAll ? 0 : (s.unchangedCount || 0),
+            portalTotal: Number(s.portalTotal || (lst.targets || []).length || targets.length),
+            _fromAutoSync: Boolean(cmd._fromAutoSync),
+            secLabel: cmd.secLabel || '',
+            secIndex: Number(cmd.secIndex || 0),
+            secTotal: Number(cmd.secTotal || 0),
           });
           return { ok: true, summary: s, dbStats: res?.dbStats || null };
         }
@@ -3856,12 +3937,42 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
 
     await setOverlayStatus('Portal analiz edilir...');
     const pChoice = parsePeriodChoice(cmd);
-    const lst = await win.webContents.executeJavaScript(buildListInvoicesCode({
-      docType: (cmd.docType === 'both_and_edv') ? 'both' : (cmd.docType || 'both'),
-      dateFrom: cmd.dateFrom || pChoice.dateFrom || null,
-      dateTo: cmd.dateTo || pChoice.dateTo || null,
-      singleIfOpen: Boolean(cmd.singleIfOpen),
-    }));
+    let lst = null;
+    let lastListProgKey = '';
+    const listPollTimer = cmd._fromAutoSync ? setInterval(async () => {
+      if (!win || win.isDestroyed()) return;
+      const lp = await win.webContents.executeJavaScript('window.__pmListProg || null').catch(() => null);
+      if (!lp) return;
+      const pk = `${lp.dir}:${lp.read}:${lp.total}`;
+      if (pk === lastListProgKey) return;
+      lastListProgKey = pk;
+      const pct = lp.total > 0 ? Math.min(99, Math.round((lp.read / lp.total) * 100)) : null;
+      await syncReport({
+        portal: 'vergi',
+        steps: { vergi: `Siyahı: ${lp.read}${lp.total ? '/' + lp.total : ''}...` },
+        message: `Vergi qaimə siyahısı oxunur (${lp.dirLabel}): ${lp.read}${lp.total ? ` / ${lp.total}` : ''} qaimə...`,
+        progress: {
+          portal: 'vergi',
+          portalStepLabel: `Vergi · ${lp.dirLabel} siyahısı`,
+          phase: 'listing',
+          current: Number(lp.read || 0),
+          total: Number(lp.total || 0),
+          percent: pct,
+          portalTotalFound: Number(lp.total || lp.read || 0),
+          detailText: `${lp.dirLabel} siyahısı taranır: ${lp.read}${lp.total ? ` / ${lp.total}` : ''} qaimə`,
+        },
+      });
+    }, 650) : null;
+    try {
+      lst = await win.webContents.executeJavaScript(buildListInvoicesCode({
+        docType: (cmd.docType === 'both_and_edv') ? 'both' : (cmd.docType || 'both'),
+        dateFrom: cmd.dateFrom || pChoice.dateFrom || null,
+        dateTo: cmd.dateTo || pChoice.dateTo || null,
+        singleIfOpen: Boolean(cmd.singleIfOpen),
+      }));
+    } finally {
+      if (listPollTimer) clearInterval(listPollTimer);
+    }
     if (!lst?.ok) {
       const msg = lst?.error || 'Siyahı oxunmadı.';
       await apiReq('POST', '/api/ext/error', { message: msg }).catch(() => {});
@@ -3888,6 +3999,33 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
 
     if (autoExecute) {
       const targets = cmd.forceAll ? (lst.targets || []) : (analyzed.incrementalTargets || []);
+      if (cmd._fromAutoSync) {
+        const pTotal = Number(s.portalTotal || (lst.targets || []).length || 0);
+        await syncReport({
+          portal: 'vergi',
+          steps: {
+            vergi: targets.length > 0 ? `Qaimə: 0/${targets.length} (0%)` : `✓ Qaimə: aktual (${pTotal})`,
+          },
+          message: targets.length > 0
+            ? `Vergi qaimələri analiz olundu: cəmi ${pTotal} qaimədən ${targets.length} yüklənir (${s.newCount || 0} yeni, ${s.changedCount || 0} yenilənən · ${s.unchangedCount || 0} aktual)`
+            : `Vergi qaimələri yoxlanıldı: portalda cəmi ${pTotal} qaimə var — hamısı bazada aktualdır (0 yeni).`,
+          progress: {
+            portal: 'vergi',
+            portalStepLabel: 'Vergi · Qaimələr',
+            phase: targets.length > 0 ? 'fetching' : 'analyzed',
+            current: targets.length > 0 ? 0 : pTotal,
+            total: targets.length > 0 ? targets.length : pTotal,
+            percent: targets.length > 0 ? 0 : 100,
+            newCount: Number(s.newCount || 0),
+            updatedCount: Number(s.changedCount || 0),
+            unchangedCount: Number(s.unchangedCount || 0),
+            portalTotalFound: pTotal,
+            detailText: targets.length > 0
+              ? `0 / ${targets.length} qaimə yüklənir (Cəmi portalda: ${pTotal})`
+              : `Baza aktualdır (cəmi ${pTotal} qaimə)`,
+          },
+        });
+      }
       let invResult = { ok: true, upToDate: true, summary: s };
       if (targets.length) {
         const res = await fetchAndSaveBatches(win, {
@@ -3899,7 +4037,11 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           strictDateFilter: Boolean(lst.hasExplicitDates),
           targets,
           counts: lst.counts || {},
+          portalTotal: Number(s.portalTotal || targets.length),
+          expectedNewCount: Number(s.newCount || 0),
+          expectedUpdCount: Number(s.changedCount || 0),
           skippedUnchanged: cmd.forceAll ? 0 : (s.unchangedCount || 0),
+          _fromAutoSync: Boolean(cmd._fromAutoSync),
           excludedSummary: {
             deletedCount: s.deletedCount || 0,
             canceledCount: s.canceledCount || 0,
@@ -3923,7 +4065,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     const targets = opts.targets || [];
     if (!targets.length) return { ok: true, dbStats: { read_count: 0, new_count: 0, updated_count: 0, unchanged_count: 0 } };
     const jobId = `job_${Date.now()}`;
-    const BATCH = 20;
+    const BATCH = 10;
     let lastRes = null;
     for (let i = 0; i < targets.length; i += BATCH) {
       if (lastRes?.abort || !win || win.isDestroyed()) break;
@@ -3955,6 +4097,33 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           skippedUnchanged: opts.skippedUnchanged || 0,
         },
       });
+      if (opts._fromAutoSync) {
+        const done = Math.min(i + BATCH, targets.length);
+        const pct = Math.round((done / targets.length) * 100);
+        const stCur = lastRes?.dbStats;
+        const nNew = stCur ? Number(stCur.new_count || 0) : Number(opts.expectedNewCount || 0);
+        const nUpd = stCur ? Number(stCur.updated_count || 0) : Number(opts.expectedUpdCount || 0);
+        const nUnch = Number(opts.skippedUnchanged || 0);
+        const pTotal = Number(opts.portalTotal || targets.length);
+        await syncReport({
+          portal: 'vergi',
+          steps: { vergi: `Qaimə: ${done}/${targets.length} (${pct}%)` },
+          message: `Vergi qaimələri yüklənir: ${done} / ${targets.length} (${pct}%) · +${nNew} yeni, ${nUpd} yenilənən${nUnch ? ` · ${nUnch} aktual` : ''}`,
+          progress: {
+            portal: 'vergi',
+            portalStepLabel: 'Vergi · Qaimələr yüklənir',
+            phase: 'fetching',
+            current: done,
+            total: targets.length,
+            percent: pct,
+            newCount: nNew,
+            updatedCount: nUpd,
+            unchangedCount: nUnch,
+            portalTotalFound: pTotal,
+            detailText: `Yüklənən: ${done} / ${targets.length} qaimə (${pct}%) · Cəmi: ${pTotal}`,
+          },
+        });
+      }
       if (lastRes?.abort) {
         await setOverlayStatus('⏹ Yükləmə dayandırıldı');
         return lastRes;
@@ -3997,6 +4166,34 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           skippedUnchanged: opts.skippedUnchanged || 0,
         },
       });
+      if (opts._fromAutoSync) {
+        const done = Math.min(i + BATCH, targets.length);
+        const pct = Math.round((done / targets.length) * 100);
+        const stCur = lastRes?.dbStats;
+        const nNew = stCur ? Number(stCur.new_count || 0) : 0;
+        const nUpd = stCur ? Number(stCur.updated_count || 0) : 0;
+        const nUnch = Number(opts.skippedUnchanged || 0);
+        const pTotal = Number(opts.portalTotal || targets.length);
+        const secPrefix = opts.secLabel ? `ƏMAS (${opts.secIndex || 1}/${opts.secTotal || 3} · ${opts.secLabel})` : 'ƏMAS';
+        await syncReport({
+          portal: 'emas',
+          steps: { emas: `${opts.secLabel || 'ƏMAS'}: ${done}/${targets.length} (${pct}%)` },
+          message: `${secPrefix} yüklənir: ${done} / ${targets.length} (${pct}%) · +${nNew} yeni, ${nUpd} yenilənən`,
+          progress: {
+            portal: 'emas',
+            portalStepLabel: secPrefix,
+            phase: 'fetching',
+            current: done,
+            total: targets.length,
+            percent: pct,
+            newCount: nNew,
+            updatedCount: nUpd,
+            unchangedCount: nUnch,
+            portalTotalFound: pTotal,
+            detailText: `Yüklənən: ${done} / ${targets.length} sənəd (${pct}%)`,
+          },
+        });
+      }
       if (lastRes?.abort) {
         await setOverlayStatus('⏹ Yükləmə dayandırıldı');
         return lastRes;
@@ -4024,6 +4221,10 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           activeTaxpayer: lst.activeTaxpayer || null,
           targets: lst.targets,
           skippedUnchanged: 0,
+          _fromAutoSync: Boolean(cmd._fromAutoSync),
+          secLabel: cmd.secLabel || '',
+          secIndex: Number(cmd.secIndex || 0),
+          secTotal: Number(cmd.secTotal || 0),
         });
       }
     }
@@ -4207,6 +4408,24 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     if (cmd.autoPaginate !== false && allRows.length > 0) {
       for (let p = 1; p < maxPages; p++) {
         await setOverlayStatus(`Səhifə ${p + 1} yoxlanılır...`);
+        if (cmd._fromAutoSync) {
+          const pKey = cmd.portal || 'isb';
+          await syncReport({
+            portal: pKey,
+            steps: { [pKey]: `Səhifə ${p + 1} (${allRows.length} sətir)...` },
+            message: `${cmd.stepTitle || pKey.toUpperCase()}: Səhifə ${p + 1} oxunur · indiyədək ${allRows.length} sətir...`,
+            progress: {
+              portal: pKey,
+              portalStepLabel: cmd.stepTitle || pKey.toUpperCase(),
+              phase: 'extracting',
+              current: allRows.length,
+              total: 0,
+              percent: null,
+              portalTotalFound: allRows.length,
+              detailText: `Səhifə ${p + 1} oxunur · ${allRows.length} sətir toplandı`,
+            },
+          });
+        }
         const clicked = await targetFrame.executeJavaScript(`(${findClickNextFn})()`).catch(() => false);
         if (!clicked) break;
         let nextRes = null;
@@ -4304,8 +4523,21 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     });
   }
 
+  let activeSyncQueueMeta = null;
+
   async function syncReport(patch) {
-    return apiReq('POST', '/api/ext/sync-state', patch).catch(() => null);
+    let payload = patch;
+    if (activeSyncQueueMeta && patch && typeof patch === 'object' && patch.progress && typeof patch.progress === 'object') {
+      payload = {
+        ...patch,
+        progress: {
+          companyIndex: activeSyncQueueMeta.companyIndex,
+          companyTotal: activeSyncQueueMeta.companyTotal,
+          ...patch.progress,
+        },
+      };
+    }
+    return apiReq('POST', '/api/ext/sync-state', payload).catch(() => null);
   }
 
   let localSyncGen = 0;
@@ -4397,7 +4629,17 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     const isPreviewOnly = Boolean(opts.previewOnly);
     const reportEdv = async (stepTxt, logLine) => {
       if (opts._fromAutoSync) {
-        await syncReport({ portal: 'vergi', ...(stepTxt ? { steps: { vergi: stepTxt } } : {}), ...(logLine ? { logLine } : {}) });
+        await syncReport({
+          portal: 'vergi',
+          ...(stepTxt ? { steps: { vergi: stepTxt }, message: `${comp?.name ? comp.name + ' · ' : ''}Vergi ƏDV: ${stepTxt}` } : {}),
+          ...(logLine ? { logLine } : {}),
+          progress: {
+            portal: 'vergi',
+            portalStepLabel: 'Vergi · ƏDV Əvəzləşmə (Əlavə 1)',
+            phase: 'edv',
+            detailText: logLine || stepTxt || 'ƏDV bəyannamələri yoxlanılır...',
+          },
+        });
       } else if (stepTxt) {
         await setOverlayStatus(stepTxt);
       }
@@ -6014,7 +6256,24 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
   }
 
   async function ensurePortalAuthenticated(win, comp, portalKey, targetUrl, skipInitialNav = false, expectedLocalGen = localSyncGen, authOpts = {}) {
-    await syncReport({ status: 'running', portal: portalKey, pickChoices: [], pickPortal: '', steps: { auth: 'Yoxlanılır...' }, logLine: `${comp.name}: ${portalKey.toUpperCase()} portalına keçilir...` });
+    await syncReport({
+      status: 'running',
+      portal: portalKey,
+      pickChoices: [],
+      pickPortal: '',
+      steps: { auth: 'Yoxlanılır...' },
+      message: `${comp.name}: ${portalKey.toUpperCase()} portalına qoşulur...`,
+      progress: {
+        portal: portalKey,
+        portalStepLabel: `${portalKey.toUpperCase()} · Giriş`,
+        phase: 'auth',
+        current: 0,
+        total: 0,
+        percent: null,
+        detailText: `${portalKey.toUpperCase()} giriş vəziyyəti yoxlanılır...`,
+      },
+      logLine: `${comp.name}: ${portalKey.toUpperCase()} portalına keçilir...`,
+    });
     const curNow = win && !win.isDestroyed() ? (win.webContents.getURL() || '') : '';
     if (skipInitialNav && !isAuthPortalUrl(curNow) && (win.webContents.isLoading() || curNow === targetUrl)) {
       await waitInFlightLoad(win, 9000);
@@ -6159,7 +6418,21 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       }
 
       if (res?.state === 'authenticated') {
-        await syncReport({ status: 'running', verificationCode: '', pickChoices: [], pickPortal: '', steps: { auth: '✓ Aktivdir' }, logLine: `${portalKey.toUpperCase()} sessiyası hazırdır.` });
+        await syncReport({
+          status: 'running',
+          verificationCode: '',
+          pickChoices: [],
+          pickPortal: '',
+          steps: { auth: '✓ Aktivdir' },
+          message: `${comp.name}: ${portalKey.toUpperCase()} girişi hazırdır — məlumatlar yoxlanılır...`,
+          progress: {
+            portal: portalKey,
+            portalStepLabel: `${portalKey.toUpperCase()} · Hazırdır`,
+            phase: 'authenticated',
+            detailText: `${portalKey.toUpperCase()} sessiyası təsdiqləndi, məlumatlar oxunur...`,
+          },
+          logLine: `${portalKey.toUpperCase()} sessiyası hazırdır.`,
+        });
         return { ok: true, pickMode: userPickMode, pickedVoen: effectiveTargetVoen, pickedName: effectiveTargetName };
       }
 
@@ -6172,7 +6445,14 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             : `VÖEN${voenLbl} seçilir...`);
         if (lastStepNote !== res.state) {
           lastStepNote = res.state;
-          await syncReport({ status: 'running', verificationCode: '', steps: { auth: stepMsg }, message: `${comp.name}: ${stepMsg}`, logLine: `${portalKey.toUpperCase()}: ${stepMsg}` });
+          await syncReport({
+            status: 'running',
+            verificationCode: '',
+            steps: { auth: stepMsg },
+            message: `${comp.name}: ${stepMsg}`,
+            progress: { portal: portalKey, portalStepLabel: `${portalKey.toUpperCase()} · Hesab seçimi`, phase: 'auth', detailText: stepMsg },
+            logLine: `${portalKey.toUpperCase()}: ${stepMsg}`,
+          });
         }
         if (!(await sleepInterruptible(850, expectedLocalGen))) {
           return { ok: false, aborted: expectedLocalGen === localSyncGen, superseded: expectedLocalGen !== localSyncGen };
@@ -6229,6 +6509,12 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           verificationCode: res.code || '',
           steps: { auth: 'PIN1 gözlənilir...' },
           message: `${comp.name}: Telefonunuzda ASAN İmza PIN1 təsdiqini verin${res.code ? ` (Kod: ${res.code})` : ''}.`,
+          progress: {
+            portal: portalKey,
+            portalStepLabel: `${portalKey.toUpperCase()} · PIN1 Gözlənilir`,
+            phase: 'waiting_pin1',
+            detailText: res.code ? `Telefonda PIN1 təsdiqi verin (Kod: ${res.code})` : 'Telefonda PIN1 təsdiqi gözlənilir',
+          },
         });
       } else if (res?.state === 'captcha' || res?.state === 'missing_creds' || res?.state === 'need_company_pick') {
         const initChoices = Array.isArray(res.choices) ? res.choices : [];
@@ -6286,7 +6572,15 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           let chk = null;
           try { chk = await win.webContents.executeJavaScript(buildProbeAndFillAsanScript(cred, portalKey, effectiveTargetVoen, false, false, effectiveTargetName, preferManualPick)); } catch (_) {}
           if (chk?.state === 'authenticated') {
-            await syncReport({ status: 'running', verificationCode: '', pickChoices: [], pickPortal: '', steps: { auth: '✓ Aktivdir' } });
+            await syncReport({
+              status: 'running',
+              verificationCode: '',
+              pickChoices: [],
+              pickPortal: '',
+              steps: { auth: '✓ Aktivdir' },
+              message: `${comp.name}: ${portalKey.toUpperCase()} girişi hazırdır — məlumatlar yoxlanılır...`,
+              progress: { portal: portalKey, portalStepLabel: `${portalKey.toUpperCase()} · Hazırdır`, phase: 'authenticated', detailText: `${portalKey.toUpperCase()} sessiyası təsdiqləndi` },
+            });
             return { ok: true, pickMode: userPickMode, pickedVoen: effectiveTargetVoen, pickedName: effectiveTargetName };
           }
           if (chk?.state === 'need_company_pick' && Array.isArray(chk.choices)) {
@@ -6384,7 +6678,10 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     let pickedOnlyCount = 0;
     let lastFailMessage = '';
 
-    for (const comp of queue) {
+    try {
+      for (let ci = 0; ci < queue.length; ci++) {
+      const comp = queue[ci];
+      activeSyncQueueMeta = { companyIndex: ci + 1, companyTotal: queue.length };
       const ctrl0 = await pullSyncControl(myGen);
       if (ctrl0?.superseded || myGen !== localSyncGen) return;
       if (ctrl0?.abort || stopped) {
@@ -6410,7 +6707,22 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           isb: portals.isb ? 'Növbədə' : 'Seçilməyib',
           gomruk: portals.gomruk ? 'Növbədə' : 'Seçilməyib',
         },
-        message: `${comp.name} yenilənir...`,
+        progress: {
+          companyIndex: ci + 1,
+          companyTotal: queue.length,
+          portal: '',
+          portalStepLabel: 'Hazırlanır',
+          phase: 'starting',
+          current: 0,
+          total: 0,
+          percent: null,
+          newCount: 0,
+          updatedCount: 0,
+          unchangedCount: 0,
+          portalTotalFound: 0,
+          detailText: `${comp.name}: portal bağlantısı hazırlanır...`,
+        },
+        message: `${comp.name} yenilənir (${ci + 1}/${queue.length})...`,
         logLine: needFreshLogin
           ? `Başladıldı (təmiz giriş — pəncərə və sessiya yenilənir): ${comp.name} (${comp.voen})`
           : `Başladıldı: ${comp.name} (${comp.voen})`,
@@ -6484,7 +6796,13 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
               const invRouteUrl = curVergiUrl.startsWith('http://127.0.0.1')
                 ? new URL('/eportal/invoice', curVergiUrl).href
                 : 'https://new.e-taxes.gov.az/eportal/invoice';
-              await syncReport({ portal: 'vergi', steps: { vergi: 'Gələn qaimələrə keçilir...' }, logLine: 'Vergi: Reklam/bildirişlər bağlanır və Gələn qaimələr bölməsinə keçilir...' });
+              await syncReport({
+                portal: 'vergi',
+                steps: { vergi: 'Gələn qaimələr açılır...' },
+                message: `${comp.name}: Vergi → Gələn qaimələr bölməsinə keçilir...`,
+                progress: { portal: 'vergi', portalStepLabel: 'Vergi · Qaimələr', phase: 'navigating', detailText: 'Gələn qaimələr səhifəsi açılır...' },
+                logLine: 'Vergi: Reklam/bildirişlər bağlanır və Gələn qaimələr bölməsinə keçilir...',
+              });
               await loadAndWait(win, invRouteUrl, 12000).catch(() => false);
               await sleepInterruptible(650, myGen);
               await dismissPortalModals(win, myGen);
@@ -6497,7 +6815,14 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
               })()`).catch(() => false);
               await sleepInterruptible(400, myGen);
             }
-            await syncReport({ portal: 'vergi', steps: { vergi: vergiPeriod.year ? `Qaimələr (${vergiPeriod.azLabel})...` : 'Qaimələr oxunur...' }, logLine: `Vergi qaimələri yoxlanılır${vergiPeriod.year ? ' (' + vergiPeriod.azTextLabel + ')' : ''}...` });
+            const qStepTxt = vergiPeriod.year ? `Qaimələr (${vergiPeriod.azLabel}) oxunur...` : 'Qaimələr oxunur...';
+            await syncReport({
+              portal: 'vergi',
+              steps: { vergi: qStepTxt },
+              message: `${comp.name}: Vergi qaimə siyahısı oxunur${vergiPeriod.year ? ` (${vergiPeriod.azTextLabel})` : ''}...`,
+              progress: { portal: 'vergi', portalStepLabel: 'Vergi · Qaimə siyahısı', phase: 'listing', current: 0, total: 0, percent: null, detailText: 'Gələn və göndərilən qaimələr siyahısı oxunur...' },
+              logLine: `Vergi qaimələri yoxlanılır${vergiPeriod.year ? ' (' + vergiPeriod.azTextLabel + ')' : ''}...`,
+            });
             const invRes = await runAnalyzeInvoices({
               companyId: comp.id,
               portal: 'vergi',
@@ -6599,12 +6924,20 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           const vMsg = vParts.join(' · ') || 'məlumat oxunmadı';
           if (vOk) {
             compOkPortals++; totalOkPortals++;
-            await syncReport({ steps: { vergi: `✓ ${vMsg}` }, logLine: `Vergi: ${vMsg}` });
+            await syncReport({
+              steps: { vergi: `✓ ${vMsg}` },
+              message: `${comp.name} · Vergi tamamlandı: ${vMsg}`,
+              logLine: `Vergi: ${vMsg}`,
+            });
             compNotes.push(`Vergi: ${vMsg}`);
           } else {
             compFailPortals++; totalFailPortals++;
             lastFailMessage = vMsg;
-            await syncReport({ steps: { vergi: `⚠ ${vMsg}` }, logLine: `Vergi xətası: ${vMsg}` });
+            await syncReport({
+              steps: { vergi: `⚠ ${vMsg}` },
+              message: `${comp.name} · Vergi xəbərdarlığı: ${vMsg}`,
+              logLine: `Vergi xətası: ${vMsg}`,
+            });
             compNotes.push(`Vergi: ⚠ ${vMsg}`);
           }
         } else {
@@ -6825,7 +7158,19 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             emasSectionsTried++;
             await syncReport({
               portal: 'emas',
-              steps: { emas: `${sec.shortLabel} açılır...` },
+              steps: { emas: `${sec.shortLabel} (${emasSectionsTried}/${EMAS_SECTIONS.length}) açılır...` },
+              message: `${comp.name} · ƏMAS (${emasSectionsTried}/${EMAS_SECTIONS.length}): «${sec.label}» açılır...`,
+              progress: {
+                portal: 'emas',
+                portalStepLabel: `ƏMAS (${emasSectionsTried}/${EMAS_SECTIONS.length} · ${sec.shortLabel})`,
+                phase: 'navigating',
+                current: emasSectionsTried - 1,
+                total: EMAS_SECTIONS.length,
+                percent: Math.round(((emasSectionsTried - 1) / EMAS_SECTIONS.length) * 100),
+                newCount: emasNewTotal,
+                updatedCount: emasUpdTotal,
+                detailText: `«${sec.label}» bölməsinə keçilir...`,
+              },
               logLine: `ƏMAS: «${sec.label}» bölməsinə keçilir...`,
             });
 
@@ -6892,7 +7237,14 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
 
             await syncReport({
               portal: 'emas',
-              steps: { emas: `${sec.shortLabel} oxunur...` },
+              steps: { emas: `${sec.shortLabel} (${emasSectionsTried}/${EMAS_SECTIONS.length}) oxunur...` },
+              message: `${comp.name} · ƏMAS (${emasSectionsTried}/${EMAS_SECTIONS.length}): «${sec.label}» oxunur...`,
+              progress: {
+                portal: 'emas',
+                portalStepLabel: `ƏMAS (${emasSectionsTried}/${EMAS_SECTIONS.length} · ${sec.shortLabel})`,
+                phase: 'listing',
+                detailText: `«${sec.label}» siyahısı və sənədlər oxunur...`,
+              },
               logLine: `ƏMAS: «${sec.label}» oxunur...`,
             });
 
@@ -6903,6 +7255,9 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
               reportId: usedSavedFlow ? (secSteps.reportId || '') : '',
               attributes: usedSavedFlow ? (secSteps.attributes || {}) : {},
               _fromAutoSync: true,
+              secLabel: sec.shortLabel,
+              secIndex: emasSectionsTried,
+              secTotal: EMAS_SECTIONS.length,
             }, true).catch((e) => ({ ok: false, error: e.message }));
 
             if (emRes?.ok) {
@@ -6984,7 +7339,13 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           // Built-in: İşçilərin siyahısı/Üzləşmə + "Məlumatları üzləşdir" + Export Excel import (reusing shared parseDownloadedExcelFile / downloadPortalExcel)
           const hasCustomIscilerFlow = isbFlows.some((f) => f.doc_type === 'isb_isciler' && (() => { try { return Boolean(JSON.parse(f.steps_json || '{}').selector); } catch (_) { return false; } })());
           if (!hasCustomIscilerFlow) {
-            await syncReport({ portal: 'isb', steps: { isb: 'İşçilər/Üzləşmə açılır...' }, logLine: 'İSB: «İşçilərin siyahısının / ƏƏSMN ilə yoxlanması» bölməsi açılır...' });
+            await syncReport({
+              portal: 'isb',
+              steps: { isb: 'İşçilər/Üzləşmə açılır...' },
+              message: `${comp.name} · İSB: «İşçilərin siyahısı / Üzləşmə» açılır...`,
+              progress: { portal: 'isb', portalStepLabel: 'İSB · İşçilər / Üzləşmə', phase: 'navigating', current: 0, total: 0, percent: null, detailText: 'İşçilərin siyahısı / Üzləşmə bölməsi açılır...' },
+              logLine: 'İSB: «İşçilərin siyahısının / ƏƏSMN ilə yoxlanması» bölməsi açılır...',
+            });
             const tryOpenIsciler = async () => win.webContents.executeJavaScript(`(() => {
               const foldAz = (s) => String(s || '').replace(/İ/g, 'i').toLowerCase().replace(/\\u0307/g, '').replace(/\\s+/g, ' ').trim();
               const vis = (el) => { if (!el) return false; const st = getComputedStyle(el); const r = el.getBoundingClientRect(); return st.visibility !== 'hidden' && st.display !== 'none' && r.width > 0 && r.height > 0; };
@@ -7069,7 +7430,13 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
               })()`).catch(() => ({ found: false }));
 
               if (recProbe?.found) {
-                await syncReport({ portal: 'isb', steps: { isb: 'Məlumatlar üzləşdirilir...' }, logLine: 'İSB: «Məlumatları üzləşdir» klikləndi, yenilənmə gözlənilir...' });
+                await syncReport({
+                  portal: 'isb',
+                  steps: { isb: 'Məlumatlar üzləşdirilir...' },
+                  message: `${comp.name} · İSB: «Məlumatları üzləşdir» icra olunur...`,
+                  progress: { portal: 'isb', portalStepLabel: 'İSB · Üzləşmə yenilənir', phase: 'reconciling', detailText: 'ƏƏSMN məlumatları ilə üzləşmə gözlənilir...' },
+                  logLine: 'İSB: «Məlumatları üzləşdir» klikləndi, yenilənmə gözlənilir...',
+                });
                 let sawPendingPhase = false;
                 const prevRecTime = recProbe.prevTime || '';
                 const recT0 = Date.now();
@@ -7226,7 +7593,13 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
               })();
 
               if (excelBtnInfo?.found && win && !win.isDestroyed()) {
-                await syncReport({ portal: 'isb', steps: { isb: 'Excel endirilir...' }, logLine: 'İSB: Cədvəlin Excel faylı endirilir və oxunur...' });
+                await syncReport({
+                  portal: 'isb',
+                  steps: { isb: 'Excel endirilir...' },
+                  message: `${comp.name} · İSB: Cədvəlin Excel faylı endirilir və oxunur...`,
+                  progress: { portal: 'isb', portalStepLabel: 'İSB · Excel endirilir', phase: 'extracting', detailText: 'İSB cədvəli Excel kimi endirilir...' },
+                  logLine: 'İSB: Cədvəlin Excel faylı endirilir və oxunur...',
+                });
                 let dlTempPath = '';
                 try {
                   const tgtFrame = win.webContents.mainFrame.framesInSubtree[excelBtnInfo.frameIndex] || win.webContents.mainFrame;
@@ -7268,7 +7641,13 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
               }
 
               if (!excelImported && tableReady?.selector) {
-                await syncReport({ portal: 'isb', steps: { isb: 'İşçilər oxunur...' }, logLine: 'İSB: «İşçilərin siyahısı / Üzləşmə» cədvəli oxunur...' });
+                await syncReport({
+                  portal: 'isb',
+                  steps: { isb: 'İşçilər oxunur...' },
+                  message: `${comp.name} · İSB: «İşçilərin siyahısı / Üzləşmə» cədvəli oxunur...`,
+                  progress: { portal: 'isb', portalStepLabel: 'İSB · Cədvəl oxunur', phase: 'extracting', detailText: 'İşçi sətirləri oxunur və bazaya yazılır...' },
+                  logLine: 'İSB: «İşçilərin siyahısı / Üzləşmə» cədvəli oxunur...',
+                });
                 const exRes = await runExtract({
                   companyId: comp.id,
                   portal: 'isb',
@@ -7279,6 +7658,8 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
                   autoPaginate: true,
                   allowEmpty: true,
                   saveToDb: true,
+                  _fromAutoSync: true,
+                  stepTitle: 'İSB İşçilər',
                 }).catch((e) => ({ ok: false, error: e.message }));
                 if (exRes?.ok) {
                   ran++;
@@ -7348,7 +7729,12 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             : (isbNotes[0] || 'məlumat tapılmadı');
           if (ran > 0) {
             compOkPortals++; totalOkPortals++;
-            await syncReport({ steps: { isb: `✓ ${iMsg}` }, logLine: `İSB tamamlandı: ${isbNotes.join(' · ')}` });
+            await syncReport({
+              steps: { isb: `✓ ${iMsg}` },
+              message: `${comp.name} · İSB tamamlandı: ${iMsg}`,
+              progress: { portal: 'isb', portalStepLabel: 'İSB · Tamamlandı', phase: 'done', current: isbTotalRows, total: isbTotalRows, percent: 100, newCount: isbNew, updatedCount: isbUpd, portalTotalFound: isbTotalRows, detailText: `İSB: ${iMsg}` },
+              logLine: `İSB tamamlandı: ${isbNotes.join(' · ')}`,
+            });
             compNotes.push(`İSB: ${iMsg}`);
           } else {
             compFailPortals++; totalFailPortals++;
@@ -7378,9 +7764,16 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           await dismissPortalModals(win, myGen);
           await maybeResolvePendingCompanyIdentity(win, comp, 'gomruk', myGen);
           let ran = 0;
-          for (const fl of gomrukFlows) {
+          for (let gi = 0; gi < gomrukFlows.length; gi++) {
+            const fl = gomrukFlows[gi];
             let st = {};
             try { st = JSON.parse(fl.steps_json || '{}'); } catch (_) {}
+            await syncReport({
+              portal: 'gomruk',
+              steps: { gomruk: `${fl.title || fl.doc_type} (${gi + 1}/${gomrukFlows.length})...` },
+              message: `${comp.name} · Gömrük (${gi + 1}/${gomrukFlows.length}): «${fl.title || fl.doc_type}» oxunur...`,
+              progress: { portal: 'gomruk', portalStepLabel: 'Gömrük', phase: 'extracting', current: gi + 1, total: gomrukFlows.length, percent: Math.round(((gi + 1) / gomrukFlows.length) * 100), detailText: `${fl.title || fl.doc_type} oxunur...` },
+            });
             if (st.mode === 'recorded-macro') {
               const rMac = await runRecordedMacro(win, comp, fl, {
                 companyId: comp.id,
@@ -7392,7 +7785,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
               if (rMac?.ok) ran++;
             } else if (st.selector) {
               if (st.url) { await loadAndWait(win, st.url, 14000); await sleepInterruptible(1400); }
-              await runExtract({ companyId: comp.id, portal: 'gomruk', docType: fl.doc_type, frameIndex: Number(st.frameIndex || 0), selector: st.selector, saveToDb: true }).catch(() => {});
+              await runExtract({ companyId: comp.id, portal: 'gomruk', docType: fl.doc_type, frameIndex: Number(st.frameIndex || 0), selector: st.selector, saveToDb: true, _fromAutoSync: true, stepTitle: fl.title || 'Gömrük' }).catch(() => {});
               ran++;
             }
           }
@@ -7425,12 +7818,16 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         const prefix = compFailPortals > 0 ? '⚠ Qismən: ' : '';
         await syncReport({ companyDone: { id: comp.id, summary: prefix + compNotes.join(' · ') } });
       }
+      }
+    } finally {
+      activeSyncQueueMeta = null;
     }
 
     if (totalOkPortals === 0 && totalFailPortals === 0) {
       await syncReport({
         status: 'error',
         verificationCode: '',
+        progress: { phase: 'error', percent: null, detailText: 'Heç bir portal seçilməyib.' },
         message: 'Heç bir portal (Vergi / ƏMAS / İSB / Gömrük) seçilməyib.',
         logLine: 'Xəta: yeniləmək üçün ən azı bir portal seçilməlidir.',
       });
@@ -7438,6 +7835,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       await syncReport({
         status: 'error',
         verificationCode: '',
+        progress: { phase: 'error', detailText: lastFailMessage || 'Giriş və ya oxuma xətası baş verdi.' },
         message: lastFailMessage || 'Heç bir portaldan giriş/məlumat alınmadı — ASAN nömrə və İD-ni yoxlayın.',
         logLine: `Dayandırıldı (uğursuz): ${lastFailMessage || 'heç bir portaldan məlumat alınmadı'}`,
       });
@@ -7445,6 +7843,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       await syncReport({
         status: 'partial',
         verificationCode: '',
+        progress: { phase: 'partial', percent: 100, detailText: `${totalOkPortals} portal uğurlu, ${totalFailPortals} xətalı` },
         message: `⚠ Qismən yeniləndi (${totalOkPortals} uğurlu, ${totalFailPortals} xətalı)`,
         logLine: `Qismən bitdi: ${totalOkPortals} portal uğurlu, ${totalFailPortals} portalda xəta (${lastFailMessage}).`,
       });
@@ -7454,6 +7853,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         verificationCode: '',
         pickChoices: [],
         pickPortal: '',
+        progress: { phase: 'done', percent: 100, detailText: `Şirkət bazaya yazıldı — «↻ Yenilə» gözləyir` },
         message: `Şirkət seçimi tamamlandı (${queue[0]?.name || ''}) — indi «↻ Yenilə» basın ✓`,
         logLine: `Şirkət seçimi bazaya yazıldı (${queue.map((q) => q.name).join(', ')}).`,
       });
@@ -7461,6 +7861,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       await syncReport({
         status: 'done',
         verificationCode: '',
+        progress: { phase: 'done', percent: 100, detailText: `Bütün seçilmiş portallar tamamlandı (${queue.length} baza)` },
         message: `Tamamlandı (${queue.length} baza yeniləndi) ✓`,
         logLine: `Bütün seçilmiş bazalar uğurla yeniləndi (${queue.length}).`,
       });

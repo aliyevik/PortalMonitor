@@ -24,7 +24,7 @@
             </span>
             <span class="brand-meta">
               <span class="brand-title">PortalMonitor</span>
-              <span class="brand-sub">v3.3.9 · Desktop App</span>
+              <span class="brand-sub">v3.4.0 · Desktop App</span>
             </span>
           </button>
 
@@ -193,9 +193,10 @@
         <aside id="bgSyncPanel" class="sync-strip-card">
           <div class="sync-strip-top">
             <div class="sync-strip-title-row">
-              <span class="sync-live-indicator"></span>
+              <span id="bgSyncIndicator" class="sync-live-indicator is-idle"></span>
               <strong class="sync-strip-heading">Alt-Fon Sinxronizasiya</strong>
               <span id="bgSyncBadge" class="pill">Hazır</span>
+              <span id="bgSyncTimerPill" class="pill sync-timer-pill hidden" title="Prosesin keçən vaxtı">⏱ 00:00</span>
               <div id="bgSyncActiveInfo" class="hidden sync-active-inline">
                 <strong id="bgSyncCompName"></strong>
                 <span id="bgSyncStatusMsg"></span>
@@ -206,6 +207,17 @@
               <button id="btnToggleBgWindowInline" class="btn sm" type="button">👁️ Pəncərəni Göstər</button>
               <button id="btnStopBgSync" class="btn warn sm hidden" type="button">⏹ Dayandır</button>
               <button id="btnToggleBgLogs" class="btn sm" type="button">🧾 Log</button>
+            </div>
+          </div>
+
+          <!-- Canlı irəliləyiş və sayğac zolağı -->
+          <div id="bgSyncProgressWrap" class="sync-prog-wrap hidden">
+            <div class="sync-prog-track">
+              <div id="bgSyncProgBar" class="sync-prog-bar" style="width:0%"></div>
+            </div>
+            <div class="sync-prog-meta">
+              <span id="bgSyncProgStage" class="sync-prog-stage"></span>
+              <span id="bgSyncProgCounts" class="sync-prog-counts"></span>
             </div>
           </div>
 
