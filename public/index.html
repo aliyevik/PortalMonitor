@@ -24,7 +24,7 @@
             </span>
             <span class="brand-meta">
               <span class="brand-title">PortalMonitor</span>
-              <span class="brand-sub">v3.3.8 · Desktop App</span>
+              <span class="brand-sub">v3.3.9 · Desktop App</span>
             </span>
           </button>
 
@@ -216,6 +216,22 @@
               <span id="bgSyncPinCode" class="pill pin-code-pill"></span>
             </div>
             <div id="bgSyncPinMsg" style="margin-top:6px;"></div>
+          </div>
+
+          <!-- Portaldan şirkət (VÖEN) seçimi kartı (gizli brauzeri açmadan) -->
+          <div id="bgSyncPickBox" class="sync-pick-card hidden">
+            <div class="sync-pick-head">
+              <div>
+                <strong>🏢 Portaldan Şirkət (VÖEN) Seçin</strong>
+                <div id="bgSyncPickSub" class="sync-pick-sub"></div>
+              </div>
+              <input id="bgSyncPickFilter" type="text" class="docs-search-input" style="min-width:190px; padding:4px 9px;" placeholder="Ad və ya VÖEN axtar..." />
+            </div>
+            <div id="bgSyncPickList" class="sync-pick-list"></div>
+            <div class="sync-pick-manual">
+              <input id="bgSyncManualVoen" type="text" maxlength="10" placeholder="Siyahıda yoxdursa 10 rəqəmli VÖEN yazın..." />
+              <button id="btnBgSyncPickManual" class="btn primary sm" type="button">VÖEN ilə Seç</button>
+            </div>
           </div>
 
           <!-- CAPTCHA / əlavə təsdiq xəbərdarlığı -->

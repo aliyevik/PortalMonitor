@@ -5195,7 +5195,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     }
   }
 
-  function buildProbeAndFillAsanScript(cred, portalKey, targetVoen, allowFill, allowPreloginLogout = false, targetCompanyName = '') {
+  function buildProbeAndFillAsanScript(cred, portalKey, targetVoen, allowFill, allowPreloginLogout = false, targetCompanyName = '', preferManualPick = false) {
     return `((cfg) => {
       const foldAz = (s) => String(s || '').replace(/İ/g, 'i').toLowerCase().replace(/\\u0307/g, '');
       const rawTxt = String(document.body?.innerText || '').trim();
@@ -5263,6 +5263,49 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       };
 
       if (!isAuthHost && cfg.portalKey === 'vergi' && (host.includes('e-taxes.gov.az') || host === '127.0.0.1')) {
+        const extractVergiChoices = () => {
+          const rawCerts = [...document.querySelectorAll('.certificate, .ant-list-item, [class*="taxpayer"], [class*="cert-card"]')].filter(vis);
+          let nodes = rawCerts;
+          if (!nodes.length) {
+            const raw = [...document.querySelectorAll('a, button, tr, li, [role="option"], [role="button"], .ant-card, .card, div')].filter((el) => {
+              if (!vis(el) || el.closest('#__pmFloatingBar')) return false;
+              const t = String(el.innerText || '').trim();
+              if (!t || t.length > 260) return false;
+              const voens = [...new Set((t.match(/\\b\\d{10}\\b/g) || []))];
+              const hasFin = /\\bf[iİı]n\\b/i.test(foldAz(t)) && /\\b[A-Z0-9]{7}\\b/i.test(t);
+              return voens.length === 1 || (voens.length === 0 && hasFin);
+            });
+            nodes = raw.filter((el) => !raw.some((child) => child !== el && el.contains(child) && (child.innerText || '').trim().length >= (el.innerText || '').trim().length * 0.75));
+          }
+          const byVoen = new Map();
+          const finItems = [];
+          for (const el of nodes) {
+            const rawText = String(el.innerText || '').replace(/\\r/g, '').trim();
+            if (!rawText || /şəxsi kabinetə daxil olmaq|vergi ödəyicisini seç|axtarış/i.test(foldAz(rawText))) continue;
+            const lines = rawText.split(/\\n+/).map((s) => s.replace(/\\s+/g, ' ').trim()).filter(Boolean);
+            const voenM = rawText.match(/\\b(\\d{10})\\b/);
+            const allowed = !el.classList.contains('not-allowed') && !/giriş icazəsi yoxdur/.test(foldAz(rawText));
+            if (voenM) {
+              const v = voenM[1];
+              if (byVoen.has(v)) continue;
+              const nameLines = lines.filter((l) => !new RegExp('^\\\\s*(?:v[oö]en)?\\\\s*[:#-]?\\\\s*' + v + '\\\\s*$', 'i').test(foldAz(l)) && !/giriş icazəsi yoxdur/i.test(foldAz(l)));
+              let name = nameLines[0] || lines.find((l) => !l.includes(v)) || rawText.replace(v, '').trim();
+              name = name.replace(/^v[oö]en\\s*[:№#-]?\\s*\\d{10}\\s*[-–/|:]*\\s*/i, '').replace(/\\s*[-–/|:]?\\s*v[oö]en\\s*[:№#-]?\\s*\\d{10}$/i, '').trim();
+              byVoen.set(v, {
+                voen: v,
+                name: (name || ('VÖEN ' + v)).slice(0, 140),
+                allowed,
+                reason: allowed ? '' : 'Giriş icazəsi yoxdur',
+                el,
+              });
+            } else if (/\\bf[iİı]n\\b/i.test(foldAz(rawText))) {
+              const finM = rawText.match(/\\b([A-Z0-9]{7})\\b/i);
+              if (finM) finItems.push({ fin: finM[1].toUpperCase(), name: lines[0] || finM[1], allowed, el });
+            }
+          }
+          return { voenItems: [...byVoen.values()], finItems };
+        };
+
         const certNodes = [...document.querySelectorAll('.certificate, .ant-list-item')].filter(vis);
         const hasPickerHeading = /təmsil etdiyiniz|vergi ödəyicisini seç|ödəyicisini seçin|profil seç/.test(txt);
         if (hasPickerHeading || certNodes.length > 0) {
@@ -5270,19 +5313,29 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           if (document.querySelector('.ant-spin-spinning') || (voen && window.__pmPickedVoenKey === voen && Date.now() - (window.__pmPickedVoenAt || 0) < 6000) || (window.__pmPickedAutoCertAt && Date.now() - window.__pmPickedAutoCertAt < 6000)) {
             return { state: 'selecting_company', voen };
           }
+          const { voenItems, finItems } = extractVergiChoices();
+          const serializeChoices = () => voenItems.slice(0, 120).map(({ voen: v, name, allowed, reason }) => ({ voen: v, name, allowed, reason }));
+          if (!voen) {
+            const allowedVoen = voenItems.filter((x) => x.allowed);
+            if (!cfg.preferManualPick && allowedVoen.length === 1 && finItems.length === 0) {
+              window.__pmPickedAutoCertAt = Date.now();
+              allowedVoen[0].el.click();
+              return { state: 'selecting_company', voen: allowedVoen[0].voen };
+            }
+            if (!cfg.preferManualPick && allowedVoen.length === 1 && voenItems.length === 1) {
+              window.__pmPickedAutoCertAt = Date.now();
+              allowedVoen[0].el.click();
+              return { state: 'selecting_company', voen: allowedVoen[0].voen };
+            }
+            if (voenItems.length === 0 && finItems.length > 0) {
+              return { state: 'auth_error', error: 'Bu ASAN İmza hesabında VÖEN-li vergi ödəyicisi tapılmadı (yalnız FİN profili mövcuddur).' };
+            }
+            return { state: 'need_company_pick', multiChoice: voenItems.length > 1 || cfg.preferManualPick, choices: serializeChoices() };
+          }
+          const exactParsed = voenItems.find((x) => x.voen === voen) || null;
           const candPool = certNodes.length
             ? certNodes
             : [...document.querySelectorAll('button, a, tr, [role="option"], [role="button"], .card, li, div')].filter(vis);
-          if (!voen) {
-            const selectableCerts = (certNodes.length ? certNodes : candPool.filter((el) => /\\b\\d{10}\\b/.test(el.innerText || '') && /\\bvöen\\b|\\bvoen\\b/.test(foldAz(el.innerText || ''))))
-              .filter((el) => !el.classList.contains('not-allowed') && !/giriş icazəsi yoxdur/.test(foldAz(el.innerText || '')));
-            if (selectableCerts.length === 1) {
-              window.__pmPickedAutoCertAt = Date.now();
-              selectableCerts[0].click();
-              return { state: 'selecting_company', voen: '' };
-            }
-            return { state: 'need_company_pick', multiChoice: selectableCerts.length > 1 };
-          }
           const isVoenCard = (el) => {
             const t = foldAz(el.innerText || '');
             if (!voen || !t.includes(voen)) return false;
@@ -5299,14 +5352,18 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
               if (a !== b && b.contains(a)) return -1;
               return (a.innerText || '').trim().length - (b.innerText || '').trim().length;
             });
-          const pick = matches[0] || null;
+          const pick = exactParsed?.el || matches[0] || null;
           if (pick) {
-            if (pick.classList.contains('not-allowed') || /giriş icazəsi yoxdur/.test(foldAz(pick.innerText || ''))) {
+            if ((exactParsed && !exactParsed.allowed) || pick.classList.contains('not-allowed') || /giriş icazəsi yoxdur/.test(foldAz(pick.innerText || ''))) {
               return { state: 'auth_error', error: 'VÖEN ' + voen + ' üçün Vergi şəxsi kabinetinə giriş icazəsi yoxdur.' };
             }
             window.__pmPickedVoenKey = voen;
             window.__pmPickedVoenAt = Date.now();
             pick.click();
+            const innerClick = pick.querySelector('a, button, [role="button"]');
+            if (innerClick && innerClick !== pick) {
+              try { innerClick.click(); } catch (_) {}
+            }
             return { state: 'selecting_company', voen };
           }
           const searchInp = [...document.querySelectorAll('input')].find((el) => vis(el) && /axtar|search/.test(foldAz(el.placeholder || '')));
@@ -5315,7 +5372,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             setNativeValQuick(searchInp, voen);
             return { state: 'searching_voen', voen };
           }
-          return { state: 'need_company_pick' };
+          return { state: 'need_company_pick', choices: serializeChoices() };
         }
 
         const jwt = localStorage.getItem('aztax-jwt') || '';
@@ -5906,7 +5963,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         }
       }
       return { state: 'pending' };
-    })(${JSON.stringify({ phone: cred.phone, userId: cred.userId, portalKey, targetVoen, allowFill, allowPreloginLogout, targetCompanyName })})`;
+    })(${JSON.stringify({ phone: cred.phone, userId: cred.userId, portalKey, targetVoen, allowFill, allowPreloginLogout, targetCompanyName, preferManualPick })})`;
   }
 
   async function dismissPortalModals(win, expectedLocalGen = localSyncGen) {
@@ -5956,8 +6013,8 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     return totalClosed;
   }
 
-  async function ensurePortalAuthenticated(win, comp, portalKey, targetUrl, skipInitialNav = false, expectedLocalGen = localSyncGen) {
-    await syncReport({ status: 'running', portal: portalKey, steps: { auth: 'Yoxlanılır...' }, logLine: `${comp.name}: ${portalKey.toUpperCase()} portalına keçilir...` });
+  async function ensurePortalAuthenticated(win, comp, portalKey, targetUrl, skipInitialNav = false, expectedLocalGen = localSyncGen, authOpts = {}) {
+    await syncReport({ status: 'running', portal: portalKey, pickChoices: [], pickPortal: '', steps: { auth: 'Yoxlanılır...' }, logLine: `${comp.name}: ${portalKey.toUpperCase()} portalına keçilir...` });
     const curNow = win && !win.isDestroyed() ? (win.webContents.getURL() || '') : '';
     if (skipInitialNav && !isAuthPortalUrl(curNow) && (win.webContents.isLoading() || curNow === targetUrl)) {
       await waitInFlightLoad(win, 9000);
@@ -5995,8 +6052,11 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     }
 
     const cred = { phone: comp.asanPhone || '', userId: comp.asanUserId || '' };
-    const effectiveTargetVoen = isPendingVoenStr(comp.voen) ? '' : comp.voen;
-    const effectiveTargetName = isPendingVoenStr(comp.voen) ? '' : (comp.name || '');
+    let effectiveTargetVoen = isPendingVoenStr(comp.voen) ? '' : comp.voen;
+    let effectiveTargetName = isPendingVoenStr(comp.voen) ? '' : (comp.name || '');
+    let preferManualPick = Boolean(authOpts.preferManualPick);
+    let userPickMode = authOpts.identifyOnly ? 'pick_only' : 'pick_and_sync';
+    let lastSeenChoiceSeq = Number(authOpts.initChoiceSeq || 0);
     const startedAt = Date.now();
     let lastPausedSeq = -1;
     let filledOnce = false;
@@ -6018,7 +6078,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       let res = null;
       for (const f of win.webContents.mainFrame.framesInSubtree) {
         try {
-          const r = await f.executeJavaScript(buildProbeAndFillAsanScript(cred, portalKey, effectiveTargetVoen, !filledOnce, allowPreloginLogout, effectiveTargetName));
+          const r = await f.executeJavaScript(buildProbeAndFillAsanScript(cred, portalKey, effectiveTargetVoen, !filledOnce, allowPreloginLogout, effectiveTargetName, preferManualPick));
           if (r && r.state && r.state !== 'pending') { res = r; break; }
         } catch (_) {}
       }
@@ -6099,8 +6159,8 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       }
 
       if (res?.state === 'authenticated') {
-        await syncReport({ status: 'running', verificationCode: '', steps: { auth: '✓ Aktivdir' }, logLine: `${portalKey.toUpperCase()} sessiyası hazırdır.` });
-        return { ok: true };
+        await syncReport({ status: 'running', verificationCode: '', pickChoices: [], pickPortal: '', steps: { auth: '✓ Aktivdir' }, logLine: `${portalKey.toUpperCase()} sessiyası hazırdır.` });
+        return { ok: true, pickMode: userPickMode, pickedVoen: effectiveTargetVoen, pickedName: effectiveTargetName };
       }
 
       if (res?.state === 'opening_account_menu' || res?.state === 'selecting_company' || res?.state === 'searching_voen') {
@@ -6171,17 +6231,23 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           message: `${comp.name}: Telefonunuzda ASAN İmza PIN1 təsdiqini verin${res.code ? ` (Kod: ${res.code})` : ''}.`,
         });
       } else if (res?.state === 'captcha' || res?.state === 'missing_creds' || res?.state === 'need_company_pick') {
+        const initChoices = Array.isArray(res.choices) ? res.choices : [];
+        let lastPickKey = initChoices.map((c) => c.voen).join(',');
         const msg = res.state === 'captcha'
           ? `${comp.name}: Portal CAPTCHA / əlavə təsdiq tələb edir — alt-fonda gözlənilir.`
           : (res.state === 'missing_creds'
             ? `${comp.name}: ASAN İmza nömrəsi və ya İD saxlanmayıb — «Pəncərəni göstər» ilə daxil olun.`
-            : (effectiveTargetVoen
-              ? `${comp.name}: Portalda VÖEN (${effectiveTargetVoen}) seçimi tələb olunur — «Pəncərəni göstər» ilə seçin.`
-              : `${comp.name}: Portalda hansı şirkətə daxil olacağınızı «Pəncərəni göstər» ilə seçin (ad və VÖEN avtomatik yazılacaq).`));
+            : (initChoices.length
+              ? `${comp.name}: Portalda ${initChoices.length} vergi ödəyicisi tapıldı — aşağıdan seçin.`
+              : (effectiveTargetVoen
+                ? `${comp.name}: Portalda VÖEN (${effectiveTargetVoen}) seçimi tələb olunur — aşağıdan seçin və ya VÖEN daxil edin.`
+                : `${comp.name}: Portaldan şirkət seçimi gözlənilir — siyahıdan seçin və ya 10 rəqəmli VÖEN daxil edin.`)));
         await syncReport({
           status: 'paused_verify',
           portal: portalKey,
-          steps: { auth: '⚠ Təsdiq gözləyir' },
+          pickChoices: res.state === 'need_company_pick' ? initChoices : [],
+          pickPortal: res.state === 'need_company_pick' ? portalKey : '',
+          steps: { auth: res.state === 'need_company_pick' ? 'Şirkət seçimi gözlənilir...' : '⚠ Təsdiq gözləyir' },
           message: msg,
           logLine: msg,
         });
@@ -6191,18 +6257,52 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           const c2 = await pullSyncControl(expectedLocalGen);
           if (c2?.superseded || expectedLocalGen !== localSyncGen) return { ok: false, superseded: true };
           if (c2?.abort) return { ok: false, aborted: true };
+          if (c2?.selectedChoice?.voen && Number(c2.selectedChoice.seq || 0) !== lastSeenChoiceSeq) {
+            lastSeenChoiceSeq = Number(c2.selectedChoice.seq || 0);
+            effectiveTargetVoen = String(c2.selectedChoice.voen).replace(/\D/g, '');
+            effectiveTargetName = c2.selectedChoice.name || effectiveTargetName;
+            userPickMode = c2.selectedChoice.mode || userPickMode;
+            preferManualPick = false;
+            lastPausedSeq = c2.resumeSeq || lastPausedSeq;
+            filledOnce = false;
+            for (const f of win.webContents.mainFrame.framesInSubtree) {
+              await f.executeJavaScript('delete window.__pmPickedVoenKey; delete window.__pmPickedVoenAt; delete window.__pmPickedAutoCertAt; delete window.__pmVoenSearched;').catch(() => {});
+            }
+            await syncReport({
+              status: 'running',
+              pickChoices: [],
+              pickPortal: '',
+              steps: { auth: `Seçilir (${effectiveTargetVoen})...` },
+              message: `${effectiveTargetName || effectiveTargetVoen} seçilir...`,
+              logLine: `Seçilmiş VÖEN tətbiq edilir: ${effectiveTargetName ? `${effectiveTargetName} (${effectiveTargetVoen})` : effectiveTargetVoen}`,
+            });
+            break;
+          }
           if ((c2?.resumeSeq || 0) > lastPausedSeq) {
             lastPausedSeq = c2.resumeSeq;
             filledOnce = false;
             break;
           }
           let chk = null;
-          try { chk = await win.webContents.executeJavaScript(buildProbeAndFillAsanScript(cred, portalKey, effectiveTargetVoen, false, false, effectiveTargetName)); } catch (_) {}
+          try { chk = await win.webContents.executeJavaScript(buildProbeAndFillAsanScript(cred, portalKey, effectiveTargetVoen, false, false, effectiveTargetName, preferManualPick)); } catch (_) {}
           if (chk?.state === 'authenticated') {
-            await syncReport({ status: 'running', verificationCode: '', steps: { auth: '✓ Aktivdir' } });
-            return { ok: true };
+            await syncReport({ status: 'running', verificationCode: '', pickChoices: [], pickPortal: '', steps: { auth: '✓ Aktivdir' } });
+            return { ok: true, pickMode: userPickMode, pickedVoen: effectiveTargetVoen, pickedName: effectiveTargetName };
           }
-          if (!(await sleepInterruptible(1200, expectedLocalGen))) {
+          if (chk?.state === 'need_company_pick' && Array.isArray(chk.choices)) {
+            const nextKey = chk.choices.map((c) => c.voen).join(',');
+            if (nextKey !== lastPickKey) {
+              lastPickKey = nextKey;
+              await syncReport({
+                status: 'paused_verify',
+                portal: portalKey,
+                pickChoices: chk.choices,
+                pickPortal: portalKey,
+                message: `${comp.name}: Portalda ${chk.choices.length} vergi ödəyicisi tapıldı — aşağıdan seçin.`,
+              });
+            }
+          }
+          if (!(await sleepInterruptible(1000, expectedLocalGen))) {
             return { ok: false, aborted: expectedLocalGen === localSyncGen, superseded: expectedLocalGen !== localSyncGen };
           }
         }
@@ -6218,34 +6318,44 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     return { ok: false, error: tMsg };
   }
 
-  async function maybeResolvePendingCompanyIdentity(win, comp, portalKey, expectedLocalGen) {
+  async function maybeResolvePendingCompanyIdentity(win, comp, portalKey, expectedLocalGen, fallbackIdentity = null) {
     if (!comp || !isPendingVoenStr(comp.voen)) return false;
     if (!win || win.isDestroyed()) return false;
+    const fbVoen = String(fallbackIdentity?.voen || '').replace(/\D/g, '');
+    const fbName = String(fallbackIdentity?.name || '').trim();
+    const applyResolved = async (tp) => {
+      const res = await apiReq('POST', '/api/companies/resolve-identity', {
+        companyId: comp.id,
+        activeTaxpayer: tp,
+      }).catch(() => null);
+      if (res?.ok && res.company) {
+        Object.assign(comp, res.company);
+        await syncReport({
+          companyId: comp.id,
+          companyName: comp.name,
+          voen: comp.voen,
+          steps: { auth: `✓ ${comp.name}` },
+          message: `${comp.name} (${comp.voen}) tanındı — məlumatlar oxunur...`,
+          logLine: `✓ ${portalKey.toUpperCase()} portalından şirkət adı və VÖEN avtomatik yazıldı: ${comp.name} (${comp.voen})`,
+        });
+        return true;
+      }
+      return false;
+    };
     for (let attempt = 0; attempt < 5; attempt++) {
       if (stopped || expectedLocalGen !== localSyncGen || win.isDestroyed()) return false;
       for (const f of win.webContents.mainFrame.framesInSubtree) {
         const tp = await f.executeJavaScript(DETECT_TAXPAYER_EXPR).catch(() => null);
         const voen10 = String(tp?.voen || '').replace(/\D/g, '');
         if (voen10.length === 10) {
-          const res = await apiReq('POST', '/api/companies/resolve-identity', {
-            companyId: comp.id,
-            activeTaxpayer: tp,
-          }).catch(() => null);
-          if (res?.ok && res.company) {
-            Object.assign(comp, res.company);
-            await syncReport({
-              companyId: comp.id,
-              companyName: comp.name,
-              voen: comp.voen,
-              steps: { auth: `✓ ${comp.name}` },
-              message: `${comp.name} (${comp.voen}) tanındı — məlumatlar oxunur...`,
-              logLine: `✓ ${portalKey.toUpperCase()} portalından şirkət adı və VÖEN avtomatik yazıldı: ${comp.name} (${comp.voen})`,
-            });
-            return true;
-          }
+          const mergedTp = { ...tp, voen: voen10, name: tp.name || fbName };
+          if (await applyResolved(mergedTp)) return true;
         }
       }
-      await sleepInterruptible(500, expectedLocalGen);
+      await sleepInterruptible(400, expectedLocalGen);
+    }
+    if (fbVoen.length === 10) {
+      if (await applyResolved({ voen: fbVoen, name: fbName })) return true;
     }
     return false;
   }
@@ -6271,6 +6381,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     };
     let totalOkPortals = 0;
     let totalFailPortals = 0;
+    let pickedOnlyCount = 0;
     let lastFailMessage = '';
 
     for (const comp of queue) {
@@ -6333,14 +6444,36 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       let compFailPortals = 0;
 
       // 1. VERGI (Qaimələr + ƏDV Bəyannamə Əlavə 1 Əvəzləşmə Excel)
-      if (portals.vergi) {
-        const authRes = await ensurePortalAuthenticated(win, comp, 'vergi', vergiStartUrl, !loadedInitial, myGen);
+      if (portals.vergi || cmd.identifyOnly) {
+        const authRes = await ensurePortalAuthenticated(win, comp, 'vergi', vergiStartUrl, !loadedInitial, myGen, {
+          preferManualPick: Boolean(cmd.identifyOnly),
+          identifyOnly: Boolean(cmd.identifyOnly),
+          initChoiceSeq: Number(ctrl0?.selectedChoice?.seq || 0),
+        });
         loadedInitial = true;
         if (authRes.superseded || myGen !== localSyncGen) return;
-        if (authRes.aborted) { await syncReport({ status: 'stopped', verificationCode: '' }); return; }
+        if (authRes.aborted) { await syncReport({ status: 'stopped', verificationCode: '', pickChoices: [], pickPortal: '' }); return; }
+        if (authRes.ok && (authRes.pickMode === 'pick_only' || (!authRes.pickMode && cmd.identifyOnly))) {
+          await dismissPortalModals(win, myGen);
+          await maybeResolvePendingCompanyIdentity(win, comp, 'vergi', myGen, { voen: authRes.pickedVoen, name: authRes.pickedName });
+          compOkPortals++; totalOkPortals++; pickedOnlyCount++;
+          const msgDone = `✓ Şirkət bazaya yazıldı: ${comp.name}${isPendingVoenStr(comp.voen) ? '' : ` (${comp.voen})`}. İndi «↻ Yenilə» ilə məlumatları oxuya bilərsiniz.`;
+          await syncReport({
+            companyId: comp.id,
+            companyName: comp.name,
+            voen: comp.voen,
+            pickChoices: [],
+            pickPortal: '',
+            steps: { auth: `✓ ${comp.name}`, vergi: 'Seçildi (yeniləmə gözləyir)' },
+            message: msgDone,
+            companyDone: { id: comp.id, summary: '✓ Şirkət seçildi — «↻ Yenilə» gözləyir' },
+            logLine: msgDone,
+          });
+          continue;
+        }
         if (authRes.ok) {
           await dismissPortalModals(win, myGen);
-          await maybeResolvePendingCompanyIdentity(win, comp, 'vergi', myGen);
+          await maybeResolvePendingCompanyIdentity(win, comp, 'vergi', myGen, { voen: authRes.pickedVoen, name: authRes.pickedName });
           const vergiPeriod = parsePeriodChoice(cmd);
           const curVergiUrl = win && !win.isDestroyed() ? (win.webContents.getURL() || '') : '';
           const skipToEdvOnly = cmd.docType === 'vergi_evezlesen';
@@ -7314,6 +7447,15 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         verificationCode: '',
         message: `⚠ Qismən yeniləndi (${totalOkPortals} uğurlu, ${totalFailPortals} xətalı)`,
         logLine: `Qismən bitdi: ${totalOkPortals} portal uğurlu, ${totalFailPortals} portalda xəta (${lastFailMessage}).`,
+      });
+    } else if (pickedOnlyCount > 0 && pickedOnlyCount === queue.length) {
+      await syncReport({
+        status: 'done',
+        verificationCode: '',
+        pickChoices: [],
+        pickPortal: '',
+        message: `Şirkət seçimi tamamlandı (${queue[0]?.name || ''}) — indi «↻ Yenilə» basın ✓`,
+        logLine: `Şirkət seçimi bazaya yazıldı (${queue.map((q) => q.name).join(', ')}).`,
       });
     } else {
       await syncReport({

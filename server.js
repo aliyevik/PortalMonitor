@@ -88,6 +88,9 @@ const extState = {
     verificationCode: '',
     message: '',
     steps: { auth: '—', vergi: '—', emas: '—', isb: '—', gomruk: '—' },
+    pickChoices: [],
+    pickPortal: '',
+    selectedChoice: null,
     windowVisible: false,
     desiredVisible: false,
     resumeSeq: 0,
@@ -672,8 +675,13 @@ const server = http.createServer(async (req, res) => {
         portal: '',
         verificationCode: '',
         periodLabel: syncPeriod?.azLabel || '',
-        message: `Başladılır (${targets.length} baza${periodNote})...`,
+        message: b.identifyOnly
+          ? `Şirkət seçimləri oxunur (${targets[0].name})...`
+          : `Başladılır (${targets.length} baza${periodNote})...`,
         steps: { auth: '—', vergi: '—', emas: '—', isb: '—', gomruk: '—' },
+        pickChoices: [],
+        pickPortal: '',
+        selectedChoice: null,
         windowVisible: showWindow,
         desiredVisible: showWindow,
         resumeSeq: extState.bgSync.resumeSeq || 0,
@@ -685,6 +693,7 @@ const server = http.createServer(async (req, res) => {
         companyIds: targets.map((c) => c.id),
         showWindow,
         freshLogin: Boolean(b.freshLogin),
+        identifyOnly: Boolean(b.identifyOnly),
         syncPeriod,
         dateFrom: b.dateFrom || syncPeriod?.dateFrom || null,
         dateTo: b.dateTo || syncPeriod?.dateTo || null,
@@ -708,8 +717,34 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && p === '/api/sync/resume') {
       extState.bgSync.resumeSeq = (extState.bgSync.resumeSeq || 0) + 1;
+      extState.bgSync.pickChoices = [];
+      extState.bgSync.pickPortal = '';
       extState.bgSync.status = 'running';
       extState.bgSync.message = 'İstifadəçi təsdiqindən sonra davam edilir...';
+      extState.bgSync.updatedAt = new Date().toISOString();
+      extState.seq++;
+      return sendJson(res, 200, { ok: true, bgSync: extState.bgSync });
+    }
+    if (req.method === 'POST' && p === '/api/sync/pick-company') {
+      const b = await readJsonBody(req);
+      const cleanVoen = String(b.voen || '').replace(/\D/g, '').trim();
+      if (cleanVoen.length !== 10) {
+        return sendJson(res, 400, { ok: false, error: 'Düzgün 10 rəqəmli VÖEN seçilməyib.' });
+      }
+      const cleanName = String(b.name || '').trim();
+      const mode = b.mode === 'pick_only' ? 'pick_only' : 'pick_and_sync';
+      extState.bgSync.selectedChoice = {
+        voen: cleanVoen,
+        name: cleanName,
+        portal: String(b.portal || extState.bgSync.portal || 'vergi'),
+        mode,
+        seq: Date.now(),
+      };
+      extState.bgSync.pickChoices = [];
+      extState.bgSync.pickPortal = '';
+      extState.bgSync.resumeSeq = (extState.bgSync.resumeSeq || 0) + 1;
+      extState.bgSync.status = 'running';
+      extState.bgSync.message = `Seçildi: ${cleanName || cleanVoen} (${cleanVoen}) — daxil olunur...`;
       extState.bgSync.updatedAt = new Date().toISOString();
       extState.seq++;
       return sendJson(res, 200, { ok: true, bgSync: extState.bgSync });
@@ -719,6 +754,8 @@ const server = http.createServer(async (req, res) => {
       extState.syncGeneration = (extState.syncGeneration || 0) + 1;
       extState.pendingCommand = null;
       extState.bgSync.status = 'stopped';
+      extState.bgSync.pickChoices = [];
+      extState.bgSync.pickPortal = '';
       extState.bgSync.message = 'İstifadəçi tərəfindən dayandırıldı.';
       extState.bgSync.updatedAt = new Date().toISOString();
       extState.seq++;
@@ -733,6 +770,7 @@ const server = http.createServer(async (req, res) => {
         syncGen: Number(extState.syncGeneration || 0),
         desiredVisible: Boolean(extState.bgSync.desiredVisible),
         resumeSeq: Number(extState.bgSync.resumeSeq || 0),
+        selectedChoice: extState.bgSync.selectedChoice || null,
       });
     }
     if (req.method === 'POST' && p === '/api/ext/sync-state') {
@@ -753,6 +791,9 @@ const server = http.createServer(async (req, res) => {
         ...(b.verificationCode !== undefined ? { verificationCode: b.verificationCode } : {}),
         ...(b.message !== undefined ? { message: b.message } : {}),
         ...(b.steps ? { steps: { ...extState.bgSync.steps, ...b.steps } } : {}),
+        ...(b.pickChoices !== undefined ? { pickChoices: Array.isArray(b.pickChoices) ? b.pickChoices : [] } : {}),
+        ...(b.pickPortal !== undefined ? { pickPortal: String(b.pickPortal || '') } : {}),
+        ...(b.selectedChoice !== undefined ? { selectedChoice: b.selectedChoice } : {}),
         ...(b.windowVisible !== undefined ? { windowVisible: Boolean(b.windowVisible) } : {}),
         logs: curLogs,
         updatedAt: new Date().toISOString(),

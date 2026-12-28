@@ -1858,3 +1858,99 @@ table.full-invoice-table tbody tr.full-totals-row td.sticky-act {
 .link-doc-btn:hover {
   color: var(--navy);
 }
+
+/* =========================================================
+   IN-APP COMPANY PICKER (#bgSyncPickBox)
+   ========================================================= */
+.sync-pick-card {
+  margin-top: 8px;
+  border: 1.5px solid var(--blue);
+  background: var(--blue-light);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.sync-pick-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.sync-pick-sub {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.sync-pick-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 250px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.sync-pick-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  background: var(--surface, #ffffff);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
+.sync-pick-item.is-disabled {
+  opacity: 0.65;
+}
+
+.sync-pick-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.sync-pick-name {
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.sync-pick-voen {
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.sync-pick-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.sync-pick-manual {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+
+.sync-pick-manual input {
+  flex: 1;
+  min-width: 0;
+  max-width: 280px;
+  padding: 5px 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--input-bg);
+  color: var(--text);
+  font-size: 12px;
+}
