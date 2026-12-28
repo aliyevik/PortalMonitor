@@ -557,6 +557,7 @@ let bgSyncTicker = null;
 let lastBgPickChoices = [];
 let lastBgPickKey = '';
 let lastBgPickPortal = 'vergi';
+let lastBgPickMode = 'pick_and_sync';
 let lastBgPickCompanyId = 0;
 let currentPlan = null;
 let currentModalInvoice = null;
@@ -1536,12 +1537,12 @@ function updateDownloadButtons(count, isUpToDate = false) {
   }
 }
 
-async function renderAnalysisSummary(s) {
+async function renderAnalysisSummary(s, skipCompanySwitch = false) {
   currentPlan = s;
   if (s.detectedPortal && $('#pilotPortal')) {
     $('#pilotPortal').value = s.detectedPortal;
   }
-  if (s.companyId && s.companyId !== activeCompanyId) {
+  if (!skipCompanySwitch && s.companyId && s.companyId !== activeCompanyId) {
     await persistActiveCompany(s.companyId);
     await loadCompanies();
     loadDashboard();
@@ -1807,7 +1808,7 @@ async function renderExtractResult(data) {
   }
 
   if (data.dbStats) {
-    if (data.companyId && data.companyId !== activeCompanyId) {
+    if (!renderExtractResult._skipSwitch && data.companyId && data.companyId !== activeCompanyId) {
       await persistActiveCompany(data.companyId);
     }
     await loadCompanies();
@@ -1890,7 +1891,7 @@ async function loadCompanies() {
       ? (c.lastSyncSummary.startsWith('⚠')
         ? `<span style="color:#d97706;">${esc(c.lastSyncSummary)}</span>${c.lastSyncAt ? ` (${esc(fmtAzDate(c.lastSyncAt))})` : ''}`
         : `<span style="color:var(--ok);">✓ ${esc(c.lastSyncSummary)}</span>${c.lastSyncAt ? ` (${esc(fmtAzDate(c.lastSyncAt))})` : ''}`)
-      : '<span style="color:var(--muted);">Hələ avto-yenilənməyib</span>';
+      : '<span style="color:var(--muted);">Hələ məlumat toplanmayıb</span>';
     const asanLabel = c.hasAsanCreds
       ? `🔐 ASAN İmza & Portallar (Saxlanılıb · ${esc(c.asanPhone || '')})`
       : '🔐 ASAN İmza & Portalları təyin et';
@@ -1910,7 +1911,7 @@ async function loadCompanies() {
           <div class="comp-v3-sync">Son yeniləmə: ${syncInfo}</div>
         </div>
         <div class="comp-v3-actions">
-          <button class="btn ok sm" data-sync-comp="${c.id}" type="button" title="Bu bazanı alt-fonda yenilə">↻ Yenilə</button>
+          <button class="btn ok sm" data-sync-comp="${c.id}" type="button" title="Bu bazanın portal məlumatlarını alt-fonda topla">📥 Məlumatı Topla</button>
           <button class="btn primary sm" data-switch-comp="${c.id}" ${isAct ? 'disabled' : ''}>${isAct ? 'Seçilib' : 'Keç'}</button>
         </div>
       </div>
@@ -2737,6 +2738,10 @@ function renderBgPickListUi() {
     const allowed = ch.allowed !== false;
     const safeName = String(ch.name || `VÖEN ${ch.voen}`);
     const safeVoen = String(ch.voen || '');
+    const isPickOnly = lastBgPickMode === 'pick_only';
+    const btnMode = isPickOnly ? 'pick_only' : 'pick_and_sync';
+    const btnLabel = isPickOnly ? '✓ Seç və Baza Yarat' : '✓ Seç və Məlumatı Topla';
+    const btnTitle = isPickOnly ? 'Bu şirkəti seç və bazasını yarat' : 'Şirkəti seç, bazaya yaz və dərhal məlumatları topla';
     return `<div class="sync-pick-item ${allowed ? '' : 'is-disabled'}" data-pick-item="${esc(safeVoen)}">
       <div class="sync-pick-meta">
         <div class="sync-pick-name">${esc(safeName)}</div>
@@ -2745,7 +2750,7 @@ function renderBgPickListUi() {
         }</div>
       </div>
       <div class="sync-pick-actions">
-        <button class="btn ok sm" type="button" data-pick-comp-choice="${esc(safeVoen)}" data-pick-name="${esc(safeName)}" data-pick-mode="pick_and_sync" ${allowed ? '' : 'disabled'} title="Şirkəti seç, bazaya yaz və dərhal məlumatları yüklə">✓ Seç və Yüklə</button>
+        <button class="btn ok sm" type="button" data-pick-comp-choice="${esc(safeVoen)}" data-pick-name="${esc(safeName)}" data-pick-mode="${btnMode}" ${allowed ? '' : 'disabled'} title="${btnTitle}">${btnLabel}</button>
       </div>
     </div>`;
   }).join('');
@@ -2834,7 +2839,7 @@ function renderBgSyncState(bg) {
     running: 'Proses gedir ⚡',
     waiting_pin1: 'PIN1 Gözlənilir 📱',
     paused_verify: hasPickNow ? 'Şirkət Seçin 🏢' : 'Təsdiq Gözləyir',
-    partial: 'Qismən Yeniləndi ⚠',
+    partial: 'Qismən Toplandı ⚠',
     done: 'Tamamlandı ✓',
     stopped: 'Dayandırıldı',
     error: 'Xəta ⚠',
@@ -2922,21 +2927,34 @@ function renderBgSyncState(bg) {
   const pickBox = $('#bgSyncPickBox');
   const choices = Array.isArray(bg.pickChoices) ? bg.pickChoices : [];
   const showPick = bg.status === 'paused_verify' && (choices.length > 0 || Boolean(bg.pickPortal));
+  const isPickOnlyFlow = Boolean(bg.identifyOnly || bg.pickMode === 'pick_only');
   if (pickBox) {
     pickBox.classList.toggle('hidden', !showPick);
     if (showPick) {
       const portalNames = { vergi: 'Vergi (e-taxes)', emas: 'ƏMAS', isb: 'İSB', gomruk: 'Gömrük' };
       const pLabel = portalNames[bg.pickPortal || bg.portal || 'vergi'] || (bg.pickPortal || 'Portal');
+      if ($('#bgSyncPickTitle')) {
+        $('#bgSyncPickTitle').textContent = isPickOnlyFlow
+          ? '🏢 Baza Yaratmaq Üçün Şirkət Seçin'
+          : '🏢 Portaldan Şirkət (VÖEN) Seçin';
+      }
       if ($('#bgSyncPickSub')) {
         $('#bgSyncPickSub').textContent = choices.length
-          ? `${pLabel} portalında ${choices.length} şirkət (VÖEN) tapıldı. İstədiyinizi seçin:`
+          ? (isPickOnlyFlow
+            ? `${pLabel} portalında ${choices.length} şirkət tapıldı — baza yaratmaq istədiyinizi seçin:`
+            : `${pLabel} portalında ${choices.length} şirkət (VÖEN) tapıldı. İstədiyinizi seçin:`)
           : `${pLabel} portalında seçim gözlənilir — siyahı görünmürsə VÖEN yazın:`;
       }
-      const nextKey = `${bg.companyId || 0}|${bg.pickPortal || ''}|${JSON.stringify(choices)}`;
+      if ($('#btnBgSyncPickManual')) {
+        $('#btnBgSyncPickManual').textContent = isPickOnlyFlow ? 'VÖEN ilə Baza Yarat' : 'VÖEN ilə Seç';
+      }
+      const nextPickMode = isPickOnlyFlow ? 'pick_only' : 'pick_and_sync';
+      const nextKey = `${bg.companyId || 0}|${bg.pickPortal || ''}|${nextPickMode}|${JSON.stringify(choices)}`;
       if (nextKey !== lastBgPickKey) {
         lastBgPickKey = nextKey;
         lastBgPickChoices = choices;
         lastBgPickPortal = bg.pickPortal || bg.portal || 'vergi';
+        lastBgPickMode = nextPickMode;
         lastBgPickCompanyId = Number(bg.companyId || 0);
         if ($('#bgSyncPickFilter')) $('#bgSyncPickFilter').value = '';
         renderBgPickListUi();
@@ -3036,6 +3054,13 @@ function renderBgSyncState(bg) {
   if (lastBgSyncStatus !== bg.status) {
     const prev = lastBgSyncStatus;
     lastBgSyncStatus = bg.status;
+    if (bg.status === 'done' && (bg.identifyOnly || bg.pickMode === 'pick_only') && bg.companyId) {
+      if (activeCompanyId !== Number(bg.companyId)) {
+        activeCompanyId = Number(bg.companyId);
+        localStorage.setItem('pm_active_company_id', String(activeCompanyId));
+      }
+      notice(`✓ Baza yaradıldı: ${bg.companyName || ''}. İndi «📥 Məlumatı Topla» düyməsini sıxın.`, 'ok');
+    }
     if (!promotedTriggeredRefresh && ['done', 'partial', 'error', 'stopped'].includes(bg.status) && ['running', 'waiting_pin1', 'paused_verify'].includes(prev)) {
       loadCompanies().then(() => {
         loadDashboard();
@@ -3088,13 +3113,19 @@ async function pollRpaStatus() {
     }
 
     if (extRes.seq && extRes.seq !== lastExtSeq) {
+      const isInitialPoll = lastExtSeq === 0;
       lastExtSeq = extRes.seq;
       if (extRes.lastError) {
         notice(extRes.lastError, 'err');
       } else if (extRes.lastExtract) {
-        await renderExtractResult(extRes.lastExtract);
+        renderExtractResult._skipSwitch = isInitialPoll;
+        try {
+          await renderExtractResult(extRes.lastExtract);
+        } finally {
+          renderExtractResult._skipSwitch = false;
+        }
       } else if (extRes.lastAnalysis) {
-        await renderAnalysisSummary(extRes.lastAnalysis);
+        await renderAnalysisSummary(extRes.lastAnalysis, isInitialPoll);
       } else if (extRes.lastInspect) {
         renderInspectResult(extRes.lastInspect);
       }
@@ -3675,7 +3706,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
     const btnAll = $('#btnSyncAllCompanies');
     if (btnAll) {
-      btnAll.textContent = (per && !per.invalid) ? `⚡ Hamısını Yenilə (${per.azLabel})` : '⚡ Hamısını Yenilə';
+      btnAll.textContent = (per && !per.invalid) ? `📥 Məlumatları Topla (${per.azLabel})` : '📥 Məlumatları Topla';
     }
   };
   try {
@@ -3860,7 +3891,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       const syncPeriod = identifyOnly
         ? ((rawPer && !rawPer.invalid) ? rawPer : { mode: 'year', year: new Date().getFullYear(), azLabel: `${new Date().getFullYear()} (şirkət seçimi)` })
         : requireSyncPeriodSelection();
-      if (!syncPeriod) return;
+      if (!syncPeriod) return false;
       for (const cid of companyIds) {
         if ($(`[data-comp-card="${cid}"]`)) {
           await api('/api/companies', { method: 'PATCH', body: JSON.stringify(readCardCredsPayload(cid)) });
@@ -3887,7 +3918,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (!ipcRes || (!ipcRes.ok && !ipcRes.deduped)) {
           if (ipcRes?.busy) {
             notice(ipcRes.error || 'Başqa əməliyyat hələ davam edir.', 'err');
-            return;
+            return false;
           }
           await api('/api/ext/command', { method: 'POST', body: JSON.stringify(res.command) });
         }
@@ -3895,11 +3926,12 @@ document.addEventListener('DOMContentLoaded', async () => {
       renderBgSyncState(res.bgSync);
       await loadCompanies();
       notice(identifyOnly
-        ? 'e-Taxes portalına alt-fonda daxil olunur — şirkət seçimi ekrana gətiriləcək...'
+        ? 'ASAN İmza ilə Vergi portalına daxil olunur — mövcud şirkət adları ekrana gətiriləcək...'
         : (freshLogin
           ? 'Portal pəncərəsi yenidən açılır və ASAN İmza ilə təmiz giriş başladıldı...'
-          : (showWindow ? 'Yeniləmə pəncərədə başladıldı.' : 'Alt-fonda avto-yeniləmə başladıldı...')), 'info');
-    } catch (e) { notice(e.message, 'err'); }
+          : (showWindow ? 'Məlumatlar pəncərədə toplanır...' : 'Alt-fonda məlumatlar toplanır...')), 'info');
+      return true;
+    } catch (e) { notice(e.message, 'err'); return false; }
   };
 
   $('#btnSyncAllCompanies')?.addEventListener('click', () => {
@@ -3957,14 +3989,17 @@ document.addEventListener('DOMContentLoaded', async () => {
       notice('10 rəqəmli VÖEN daxil edin.', 'err');
       return;
     }
+    const mode = lastBgPickMode === 'pick_only' ? 'pick_only' : 'pick_and_sync';
     try {
       const res = await api('/api/sync/pick-company', {
         method: 'POST',
-        body: JSON.stringify({ voen: cleanVoen, name: '', portal: lastBgPickPortal || 'vergi', mode: 'pick_and_sync' }),
+        body: JSON.stringify({ voen: cleanVoen, name: '', portal: lastBgPickPortal || 'vergi', mode }),
       });
       if ($('#bgSyncManualVoen')) $('#bgSyncManualVoen').value = '';
       renderBgSyncState(res.bgSync);
-      notice(`VÖEN ${cleanVoen} seçildi — davam edilir...`, 'info');
+      notice(mode === 'pick_only'
+        ? `VÖEN ${cleanVoen} seçildi — baza yaradılır...`
+        : `VÖEN ${cleanVoen} seçildi — məlumatlar toplanır...`, 'info');
     } catch (err) {
       notice(err.message, 'err');
     }
@@ -3982,14 +4017,12 @@ document.addEventListener('DOMContentLoaded', async () => {
       const rawUid = ($('#newCompAsanId')?.value || '').trim();
       const isDesktopAutoMode = Boolean(window.pmDesktop?.triggerCommand && !window.__PM_SKIP_AUTO_IDENTIFY);
       const hasAsanCreds = Boolean(rawPhone && rawUid);
-      const willAutoSync = Boolean(isDesktopAutoMode && hasAsanCreds);
+      const willAutoSync = Boolean(isDesktopAutoMode && hasAsanCreds && !rawVoen);
       if (willAutoSync) {
         if (rawPhone.replace(/\D/g, '').length < 9) {
           notice('ASAN İmza mobil nömrəsi ən azı 9 rəqəmdən ibarət olmalıdır.', 'err');
           return;
         }
-        const periodChk = requireSyncPeriodSelection();
-        if (!periodChk) return;
       }
       if (!rawVoen && rawPhone && !rawUid) {
         notice('ASAN İstifadəçi İD daxil edin.', 'err');
@@ -4013,8 +4046,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       if ($('#addCompanyBox')) $('#addCompanyBox').open = false;
 
       if (useDraft && res.company?.id) {
-        notice('ASAN İmza ilə portala daxil olunur — məlumatlar yükləndikdən sonra baza yaradılacaq...', 'info');
-        await startBgSync([res.company.id], { freshLogin: true, isDraftCreate: true });
+        notice('ASAN İmza ilə portala daxil olunur — Vergidəki şirkət adları ekrana gətiriləcək...', 'info');
+        const started = await startBgSync([res.company.id], { freshLogin: true, identifyOnly: true, isDraftCreate: true });
+        if (!started) {
+          await api(`/api/companies?id=${res.company.id}&draftOnly=1&keepBackup=0`, { method: 'DELETE' }).catch(() => {});
+        }
         return;
       }
 
@@ -4027,7 +4063,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       await loadBackups();
       notice(
         res.company?.isPendingVoen
-          ? `Müvəqqəti baza yaradıldı (${res.company.name}). İndi «↻ Yenilə» basaraq şirkəti seçib yükləyin.`
+          ? `Müvəqqəti baza yaradıldı (${res.company.name}). İndi «📥 Məlumatı Topla» basaraq şirkəti seçib yükləyin.`
           : `Yeni şirkət bazası yaradıldı: ${res.company?.db_dir || ''}`,
         'ok'
       );

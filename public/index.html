@@ -24,7 +24,7 @@
             </span>
             <span class="brand-meta">
               <span class="brand-title">PortalMonitor</span>
-              <span class="brand-sub">v3.4.7 · Desktop App</span>
+              <span class="brand-sub">v3.4.8 · Desktop App</span>
             </span>
           </button>
 
@@ -136,7 +136,7 @@
               <button class="btn sm nav-item" data-tab="docs" data-portal="" data-doctype="" data-title="Bütün sənədlər" type="button">
                 📁 Bütün sənədlər <span class="mini-count" id="badgeAllDocs">0</span>
               </button>
-              <button id="btnSyncAllCompanies" class="btn ok" type="button">⚡ Hamısını Yenilə</button>
+              <button id="btnSyncAllCompanies" class="btn ok" type="button">📥 Məlumatları Topla</button>
             </div>
           </div>
 
@@ -234,7 +234,7 @@
           <div id="bgSyncPickBox" class="sync-pick-card hidden">
             <div class="sync-pick-head">
               <div>
-                <strong>🏢 Portaldan Şirkət (VÖEN) Seçin</strong>
+                <strong id="bgSyncPickTitle">🏢 Portaldan Şirkət (VÖEN) Seçin</strong>
                 <div id="bgSyncPickSub" class="sync-pick-sub"></div>
               </div>
               <input id="bgSyncPickFilter" type="text" class="docs-search-input" style="min-width:190px; padding:4px 9px;" placeholder="Ad və ya VÖEN axtar..." />
@@ -271,13 +271,13 @@
               <span>Canlı Sinxronizasiya Jurnalı</span>
               <button id="btnCloseBgLogs" class="btn sm" data-go-back type="button" title="Log panelini bağla (ESC)">← Geri</button>
             </div>
-            <div id="bgSyncLogs" class="log-box" style="height:130px; font-size:11.5px;">Hər hansı bazanın yanında «↻ Yenilə» düyməsini sıxın.</div>
+            <div id="bgSyncLogs" class="log-box" style="height:130px; font-size:11.5px;">Hər hansı bazanın yanında «📥 Məlumatı Topla» düyməsini sıxın.</div>
           </div>
         </aside>
 
         <!-- 2. ORTA MODULAR PƏNCƏRƏLƏR (BAZALAR + VERGİ + ƏMAS + İSB + GÖMRÜK) -->
         <div id="hubColumnsGrid" class="hub-grid layout-bento">
-          <!-- PƏNCƏRƏ 1: BAZALAR VƏ YENİLƏMƏ -->
+          <!-- PƏNCƏRƏ 1: BAZALAR VƏ MƏLUMAT TOPLAMA -->
           <div class="portal-window win-bazalar">
             <div class="win-head">
               <div class="win-title-group">
@@ -285,8 +285,8 @@
                   <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4.03 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4.03 3 9 3s9-1.34 9-3"/></svg>
                 </span>
                 <div>
-                  <h2 class="win-title">Bazalar və Yeniləmə</h2>
-                  <div class="win-sub" id="companiesRootInfo">Şirkətlər · ASAN İmza · Avto-Yeniləmə</div>
+                  <h2 class="win-title">Bazalar və Məlumat Toplama</h2>
+                  <div class="win-sub" id="companiesRootInfo">Şirkətlər · ASAN İmza · Məlumat Toplama</div>
                 </div>
               </div>
               <span class="win-pill tint-primary" id="hubCompCountPill">0 baza</span>
@@ -298,7 +298,7 @@
               <details id="addCompanyBox" class="adv-details compact-details">
                 <summary>➕ Yeni Şirkət Bazası Əlavə Et</summary>
                 <div class="add-comp-form">
-                  <div class="add-comp-hint">Yalnız <strong>ASAN İmza</strong> daxil edin — ad və VÖEN daxil olduqdan sonra avtomatik yazılacaq.</div>
+                  <div class="add-comp-hint">Yalnız <strong>ASAN İmza</strong> daxil edin — Vergi portalındakı şirkət adları göstəriləcək, seçdiyiniz şirkət üzrə baza yaradılacaq.</div>
                   <div class="add-comp-row">
                     <div class="field">
                       <label for="newCompPhone">ASAN Mobil *</label>

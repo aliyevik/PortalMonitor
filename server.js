@@ -89,6 +89,8 @@ const extState = {
     message: '',
     steps: { auth: '—', vergi: '—', emas: '—', isb: '—', gomruk: '—' },
     notes: {},
+    identifyOnly: false,
+    pickMode: 'pick_and_sync',
     pickChoices: [],
     pickPortal: '',
     selectedChoice: null,
@@ -686,6 +688,8 @@ const server = http.createServer(async (req, res) => {
       const periodNote = syncPeriod?.azLabel ? ` · Dövr: ${syncPeriod.azLabel}` : '';
       extState.abortRequested = false;
       extState.lastError = null;
+      extState.lastAnalysis = null;
+      extState.lastExtract = null;
       extState.syncGeneration = (extState.syncGeneration || 0) + 1;
       extState.bgSync = {
         status: 'running',
@@ -697,10 +701,12 @@ const server = http.createServer(async (req, res) => {
         verificationCode: '',
         periodLabel: syncPeriod?.azLabel || '',
         message: b.identifyOnly
-          ? `Şirkət seçimləri oxunur (${targets[0].name})...`
-          : `Başladılır (${targets.length} baza${periodNote})...`,
+          ? `Vergi şirkət siyahısı oxunur (${targets[0].name})...`
+          : `Məlumat toplanır (${targets.length} baza${periodNote})...`,
         steps: { auth: '—', vergi: '—', emas: '—', isb: '—', gomruk: '—' },
         notes: {},
+        identifyOnly: Boolean(b.identifyOnly),
+        pickMode: b.identifyOnly ? 'pick_only' : 'pick_and_sync',
         pickChoices: [],
         pickPortal: '',
         selectedChoice: null,
@@ -723,8 +729,8 @@ const server = http.createServer(async (req, res) => {
           unchangedCount: 0,
           portalTotalFound: 0,
           detailText: b.identifyOnly
-            ? `e-Taxes girişi hazırlanır (${targets[0].name})...`
-            : `${targets[0].name}: giriş və yoxlama başladılır...`,
+            ? `ASAN İmza ilə Vergi portalına daxil olunur (${targets[0].name})...`
+            : `${targets[0].name}: giriş və məlumat toplama başladılır...`,
         },
         logs: [`[${new Date().toTimeString().slice(0, 8)}] Növbəyə alındı: ${targets.map((c) => c.name).join(', ')}${periodNote}`],
         updatedAt: new Date().toISOString(),
@@ -805,6 +811,8 @@ const server = http.createServer(async (req, res) => {
       extState.bgSync.status = 'stopped';
       extState.bgSync.verificationCode = '';
       extState.bgSync.notes = {};
+      extState.bgSync.identifyOnly = false;
+      extState.bgSync.pickMode = 'pick_and_sync';
       extState.bgSync.pickChoices = [];
       extState.bgSync.pickPortal = '';
       extState.bgSync.message = 'İstifadəçi tərəfindən dayandırıldı.';
@@ -867,6 +875,8 @@ const server = http.createServer(async (req, res) => {
                   : {},
             }
           : {}),
+        ...(b.identifyOnly !== undefined ? { identifyOnly: Boolean(b.identifyOnly) } : {}),
+        ...(b.pickMode !== undefined ? { pickMode: String(b.pickMode || 'pick_and_sync') } : {}),
         ...(b.pickChoices !== undefined ? { pickChoices: Array.isArray(b.pickChoices) ? b.pickChoices : [] } : {}),
         ...(b.pickPortal !== undefined ? { pickPortal: String(b.pickPortal || '') } : {}),
         ...(b.selectedChoice !== undefined ? { selectedChoice: b.selectedChoice } : {}),
@@ -892,7 +902,9 @@ const server = http.createServer(async (req, res) => {
       const b = await readJsonBody(req);
       extState.abortRequested = false;
       extState.lastError = null;
-      extState.syncGeneration = (extState.syncGeneration || 0) + 1;
+      if (!(b.syncGen && Number(b.syncGen) === Number(extState.syncGeneration))) {
+        extState.syncGeneration = (extState.syncGeneration || 0) + 1;
+      }
       extState.pendingCommand = b;
       rpa.log(`Komanda göndərildi: ${b.action}`);
       wakePollWaiters();

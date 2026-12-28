@@ -6001,7 +6001,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
 
       if (!isAuthHost && cfg.portalKey === 'vergi' && (host.includes('e-taxes.gov.az') || host === '127.0.0.1')) {
         const extractVergiChoices = () => {
-          const rawCerts = [...document.querySelectorAll('.certificate, .ant-list-item, [class*="taxpayer"], [class*="cert-card"]')].filter(vis);
+          const rawCerts = [...document.querySelectorAll('.certificate, .ant-list-item, .vis-list-item, .vis-card, [class*="certificate"], [class*="taxpayer"], [class*="cert-card"]')].filter(vis);
           let nodes = rawCerts;
           if (!nodes.length) {
             const raw = [...document.querySelectorAll('a, button, tr, li, [role="option"], [role="button"], .ant-card, .card, div')].filter((el) => {
@@ -6025,7 +6025,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             if (voenM) {
               const v = voenM[1];
               if (byVoen.has(v)) continue;
-              const nameLines = lines.filter((l) => !new RegExp('^\\\\s*(?:v[oö]en)?\\\\s*[:#-]?\\\\s*' + v + '\\\\s*$', 'i').test(foldAz(l)) && !/giriş icazəsi yoxdur/i.test(foldAz(l)));
+              const nameLines = lines.filter((l) => !new RegExp('^\\\\s*(?:v[oö]en)?\\\\s*[:#-]?\\\\s*' + v + '\\\\s*$', 'i').test(foldAz(l)) && !/giriş icazəsi yoxdur/i.test(foldAz(l)) && !/^(?:seç|sec|sech|daxil ol|aktiv|hüquqi şəxs|huquqi sexs|fiziki şəxs|fiziki sexs|vöen|voen)$/i.test(foldAz(l)));
               let name = nameLines[0] || lines.find((l) => !l.includes(v)) || rawText.replace(v, '').trim();
               name = name.replace(/^v[oö]en\\s*[:№#-]?\\s*\\d{10}\\s*[-–/|:]*\\s*/i, '').replace(/\\s*[-–/|:]?\\s*v[oö]en\\s*[:№#-]?\\s*\\d{10}$/i, '').trim();
               byVoen.set(v, {
@@ -7062,6 +7062,8 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         await syncReport({
           status: 'paused_verify',
           portal: portalKey,
+          identifyOnly: Boolean(authOpts.identifyOnly),
+          pickMode: userPickMode,
           pickChoices: res.state === 'need_company_pick' ? initChoices : [],
           pickPortal: res.state === 'need_company_pick' ? portalKey : '',
           steps: { auth: res.state === 'need_company_pick' ? 'Şirkət seçimi gözlənilir...' : '⚠ Təsdiq gözləyir' },
@@ -7101,7 +7103,12 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             break;
           }
           let chk = null;
-          try { chk = await win.webContents.executeJavaScript(buildProbeAndFillAsanScript(cred, portalKey, effectiveTargetVoen, false, false, effectiveTargetName, preferManualPick)); } catch (_) {}
+          for (const f of win.webContents.mainFrame.framesInSubtree) {
+            try {
+              const r = await f.executeJavaScript(buildProbeAndFillAsanScript(cred, portalKey, effectiveTargetVoen, false, false, effectiveTargetName, preferManualPick));
+              if (r && r.state && r.state !== 'pending') { chk = r; break; }
+            } catch (_) {}
+          }
           if (chk?.state === 'authenticated') {
             await syncReport({
               status: 'running',
@@ -7121,6 +7128,8 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
               await syncReport({
                 status: 'paused_verify',
                 portal: portalKey,
+                identifyOnly: Boolean(authOpts.identifyOnly),
+                pickMode: userPickMode,
                 pickChoices: chk.choices,
                 pickPortal: portalKey,
                 message: `${comp.name}: Portalda ${chk.choices.length} vergi ödəyicisi tapıldı — aşağıdan seçin.`,
@@ -7173,7 +7182,8 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         const tp = await f.executeJavaScript(DETECT_TAXPAYER_EXPR).catch(() => null);
         const voen10 = String(tp?.voen || '').replace(/\D/g, '');
         if (voen10.length === 10) {
-          const mergedTp = { ...tp, voen: voen10, name: tp.name || fbName };
+          const cleanTpName = tp?.name && !/^VÖEN\b|^Şirkət\b|^\+?\d{9,15}$/i.test(String(tp.name).trim()) ? String(tp.name).trim() : '';
+          const mergedTp = { ...tp, voen: voen10, name: cleanTpName || fbName || tp?.name || '' };
           if (await applyResolved(mergedTp)) return true;
         }
       }
@@ -7337,18 +7347,44 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         if (authRes.ok && (authRes.pickMode === 'pick_only' || (!authRes.pickMode && cmd.identifyOnly))) {
           await dismissPortalModals(win, myGen);
           await maybeResolvePendingCompanyIdentity(win, comp, 'vergi', myGen, { voen: authRes.pickedVoen, name: authRes.pickedName });
+          if (isPendingVoenStr(comp.voen)) {
+            compFailPortals++; totalFailPortals++;
+            lastFailMessage = 'Şirkətin VÖEN və adı portaldan oxunmadı.';
+            await syncReport({
+              identifyOnly: true,
+              pickMode: 'pick_only',
+              pickChoices: [],
+              pickPortal: '',
+              steps: { auth: '⚠ Şirkət oxunmadı', vergi: '⚠ Xəta' },
+              message: lastFailMessage,
+              logLine: lastFailMessage,
+            });
+            continue;
+          }
           await promoteActiveDraftIfNeeded();
+          try {
+            if (win && !win.isDestroyed()) {
+              await win.webContents.session.clearStorageData().catch(() => {});
+              await win.webContents.session.clearCache().catch(() => {});
+              if (!wantShow) {
+                try { win.destroy(); } catch (_) {}
+                if (portalWin === win) portalWin = null;
+              }
+            }
+          } catch (_) {}
           compOkPortals++; totalOkPortals++; pickedOnlyCount++;
-          const msgDone = `✓ Şirkət bazaya yazıldı: ${comp.name}${isPendingVoenStr(comp.voen) ? '' : ` (${comp.voen})`}. İndi «↻ Yenilə» ilə məlumatları oxuya bilərsiniz.`;
+          const msgDone = `✓ Baza yaradıldı: ${comp.name} (VÖEN ${comp.voen}). İndi «📥 Məlumatı Topla» düyməsini sıxın.`;
           await syncReport({
+            identifyOnly: true,
+            pickMode: 'pick_only',
             companyId: comp.id,
             companyName: comp.name,
             voen: comp.voen,
             pickChoices: [],
             pickPortal: '',
-            steps: { auth: `✓ ${comp.name}`, vergi: 'Seçildi (yeniləmə gözləyir)' },
+            steps: { auth: `✓ ${comp.name}`, vergi: 'Baza hazırdır — Məlumat toplama gözləyir' },
             message: msgDone,
-            companyDone: { id: comp.id, summary: '✓ Şirkət seçildi — «↻ Yenilə» gözləyir' },
+            companyDone: { id: comp.id, summary: '✓ Baza yaradıldı — «📥 Məlumatı Topla» gözləyir' },
             logLine: msgDone,
           });
           continue;
@@ -8443,11 +8479,13 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       await syncReport({
         status: 'done',
         verificationCode: '',
+        identifyOnly: true,
+        pickMode: 'pick_only',
         pickChoices: [],
         pickPortal: '',
-        progress: { phase: 'done', percent: 100, detailText: `Şirkət bazaya yazıldı — «↻ Yenilə» gözləyir` },
-        message: `Şirkət seçimi tamamlandı (${queue[0]?.name || ''}) — indi «↻ Yenilə» basın ✓`,
-        logLine: `Şirkət seçimi bazaya yazıldı (${queue.map((q) => q.name).join(', ')}).`,
+        progress: { phase: 'done', percent: 100, detailText: `✓ Baza yaradıldı: ${queue[0]?.name || ''} — indi «📥 Məlumatı Topla» sıxın` },
+        message: `✓ Baza yaradıldı (${queue[0]?.name || ''}) — indi «📥 Məlumatı Topla» düyməsini sıxın ✓`,
+        logLine: `Baza yaradıldı və saxlanıldı (${queue.map((q) => `${q.name} (${q.voen})`).join(', ')}).`,
       });
     } else {
       await syncReport({
