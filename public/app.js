@@ -1896,22 +1896,21 @@ async function loadCompanies() {
       : '🔐 ASAN İmza & Portalları təyin et';
     html += `<div class="comp-v3-card ${isAct ? 'active-card' : ''}" data-comp-card="${c.id}">
       <div class="comp-v3-head">
-        <div style="min-width:0;flex:1;">
-          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-            <strong style="font-size:13.5px;">${esc(c.name)}</strong>
-            ${isAct ? '<span class="pill" style="background:var(--ok-bg);color:var(--ok);border-color:var(--ok-border);padding:1px 7px;font-size:10.5px;">Aktiv</span>' : ''}
+        <div class="comp-v3-info">
+          <div class="comp-v3-name-row">
+            <strong class="comp-v3-name">${esc(c.name)}</strong>
+            ${isAct ? '<span class="pill comp-v3-pill comp-pill-active">Aktiv</span>' : ''}
             ${c.isPendingVoen
-              ? '<span class="pill" style="background:var(--warn-bg,#fff7ed);color:#c2410c;border-color:#fdba74;padding:1px 7px;font-size:10.5px;">VÖEN: Avtomatik gözlənilir</span>'
-              : `<span class="pill" style="padding:1px 7px;font-size:10.5px;">VÖEN: <code>${esc(c.voen)}</code></span>`}
+              ? '<span class="pill comp-v3-pill comp-pill-pending">VÖEN: Avtomatik gözlənilir</span>'
+              : `<span class="pill comp-v3-pill">VÖEN: <code>${esc(c.voen)}</code></span>`}
           </div>
-          <div style="font-size:11.5px;color:var(--muted);margin-top:4px;">
+          <div class="comp-v3-meta">
             <strong>${c.docCount || 0}</strong> sənəd${breakdown.length ? ` (${esc(breakdown.join(' · '))})` : ''} · ${kb} KB · ${c.backupCount || 0} backup
           </div>
-          <div style="font-size:11.5px;margin-top:2px;">Son yeniləmə: ${syncInfo}</div>
+          <div class="comp-v3-sync">Son yeniləmə: ${syncInfo}</div>
         </div>
-        <div class="row" style="gap:5px;align-items:center;">
+        <div class="comp-v3-actions">
           <button class="btn ok sm" data-sync-comp="${c.id}" type="button" title="Bu bazanı alt-fonda yenilə">↻ Yenilə</button>
-          ${c.isPendingVoen ? `<button class="btn primary sm" data-identify-comp="${c.id}" type="button" title="e-Taxes portalına daxil olub şirkət seçimlərini ekrana gətir">🔍 Şirkət Seç</button>` : ''}
           <button class="btn primary sm" data-switch-comp="${c.id}" ${isAct ? 'disabled' : ''}>${isAct ? 'Seçilib' : 'Keç'}</button>
         </div>
       </div>
@@ -2746,8 +2745,7 @@ function renderBgPickListUi() {
         }</div>
       </div>
       <div class="sync-pick-actions">
-        <button class="btn sm" type="button" data-pick-comp-choice="${esc(safeVoen)}" data-pick-name="${esc(safeName)}" data-pick-mode="pick_only" ${allowed ? '' : 'disabled'} title="Şirkətin adını və VÖEN-ni bazaya yaz, sonra Yenilə basın">💾 Seç (Bazaya yaz)</button>
-        <button class="btn ok sm" type="button" data-pick-comp-choice="${esc(safeVoen)}" data-pick-name="${esc(safeName)}" data-pick-mode="pick_and_sync" ${allowed ? '' : 'disabled'} title="Seç və dərhal məlumatları yenilə">⚡ Seç və Yenilə</button>
+        <button class="btn ok sm" type="button" data-pick-comp-choice="${esc(safeVoen)}" data-pick-name="${esc(safeName)}" data-pick-mode="pick_and_sync" ${allowed ? '' : 'disabled'} title="Şirkəti seç, bazaya yaz və dərhal məlumatları yüklə">✓ Seç və Yüklə</button>
       </div>
     </div>`;
   }).join('');
@@ -3009,18 +3007,27 @@ function renderBgSyncState(bg) {
   if ($('#bgSyncLogs') && Array.isArray(bg.logs) && bg.logs.length) {
     $('#bgSyncLogs').innerHTML = bg.logs.map((l) => `<div>${esc(l)}</div>`).join('');
   }
+  let promotedTriggeredRefresh = false;
+  if (bg.promotedDraftId && Number(bg.promotedDraftId) && Number(bg.promotedDraftId) !== Number(window.__pmLastPromotedHandledId || 0)) {
+    window.__pmLastPromotedHandledId = Number(bg.promotedDraftId);
+    activeCompanyId = Number(bg.promotedDraftId);
+    localStorage.setItem('pm_active_company_id', String(activeCompanyId));
+    promotedTriggeredRefresh = true;
+    loadCompanies().then(() => { loadDashboard(); loadDocuments(); loadBackups(); });
+  }
   const trackedComp = bg.companyId ? companies.find((c) => c.id === Number(bg.companyId)) : null;
-  if (trackedComp && bg.voen && !/^PENDING_/i.test(String(bg.voen)) && (trackedComp.isPendingVoen || trackedComp.voen !== bg.voen || trackedComp.name !== bg.companyName)) {
+  if (!promotedTriggeredRefresh && trackedComp && bg.voen && !/^PENDING_/i.test(String(bg.voen)) && (trackedComp.isPendingVoen || trackedComp.voen !== bg.voen || trackedComp.name !== bg.companyName)) {
     loadCompanies().then(() => { loadDashboard(); });
   }
   if (lastBgSyncStatus !== bg.status) {
     const prev = lastBgSyncStatus;
     lastBgSyncStatus = bg.status;
-    if ((bg.status === 'done' || bg.status === 'partial') && ['running', 'waiting_pin1', 'paused_verify'].includes(prev)) {
-      loadCompanies();
-      loadDashboard();
-      loadDocuments();
-      loadBackups();
+    if (!promotedTriggeredRefresh && ['done', 'partial', 'error', 'stopped'].includes(bg.status) && ['running', 'waiting_pin1', 'paused_verify'].includes(prev)) {
+      loadCompanies().then(() => {
+        loadDashboard();
+        loadDocuments();
+        loadBackups();
+      });
     }
   }
 }
@@ -3767,7 +3774,7 @@ document.addEventListener('DOMContentLoaded', async () => {
           await api('/api/companies', { method: 'PATCH', body: JSON.stringify(readCardCredsPayload(cid)) });
         }
       }
-      if (companyIds.length === 1) await persistActiveCompany(companyIds[0]);
+      if (companyIds.length === 1 && !opts.isDraftCreate) await persistActiveCompany(companyIds[0]);
       const hasIpcTrigger = Boolean(window.pmDesktop?.triggerCommand);
       const res = await api('/api/sync/start', {
         method: 'POST',
@@ -3877,13 +3884,34 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   $('#btnAddCompany').addEventListener('click', async () => {
     try {
+      const rawName = ($('#newCompName')?.value || '').trim();
+      const rawVoen = ($('#newCompVoen')?.value || '').trim();
+      const rawPhone = ($('#newCompPhone')?.value || '').trim();
+      const rawUid = ($('#newCompAsanId')?.value || '').trim();
+      const isDesktopAutoMode = Boolean(window.pmDesktop?.triggerCommand && !window.__PM_SKIP_AUTO_IDENTIFY);
+      const hasAsanCreds = Boolean(rawPhone && rawUid);
+      const willAutoSync = Boolean(isDesktopAutoMode && hasAsanCreds);
+      if (willAutoSync) {
+        if (rawPhone.replace(/\D/g, '').length < 9) {
+          notice('ASAN İmza mobil nömrəsi ən azı 9 rəqəmdən ibarət olmalıdır.', 'err');
+          return;
+        }
+        const periodChk = requireSyncPeriodSelection();
+        if (!periodChk) return;
+      }
+      if (!rawVoen && rawPhone && !rawUid) {
+        notice('ASAN İstifadəçi İD daxil edin.', 'err');
+        return;
+      }
+      const useDraft = Boolean(willAutoSync);
       const res = await api('/api/companies', {
         method: 'POST',
         body: JSON.stringify({
-          name: $('#newCompName').value,
-          voen: $('#newCompVoen').value,
-          asanPhone: $('#newCompPhone')?.value || '',
-          asanUserId: $('#newCompAsanId')?.value || '',
+          name: rawName,
+          voen: rawVoen,
+          asanPhone: rawPhone,
+          asanUserId: rawUid,
+          draft: useDraft,
         }),
       });
       $('#newCompName').value = '';
@@ -3891,6 +3919,13 @@ document.addEventListener('DOMContentLoaded', async () => {
       if ($('#newCompPhone')) $('#newCompPhone').value = '';
       if ($('#newCompAsanId')) $('#newCompAsanId').value = '';
       if ($('#addCompanyBox')) $('#addCompanyBox').open = false;
+
+      if (useDraft && res.company?.id) {
+        notice('ASAN İmza ilə portala daxil olunur — məlumatlar yükləndikdən sonra baza yaradılacaq...', 'info');
+        await startBgSync([res.company.id], { freshLogin: true, isDraftCreate: true });
+        return;
+      }
+
       if (res.company?.id) {
         await persistActiveCompany(res.company.id);
       }
@@ -3898,26 +3933,12 @@ document.addEventListener('DOMContentLoaded', async () => {
       await loadDashboard();
       await loadDocuments();
       await loadBackups();
-      if (res.company?.isPendingVoen) {
-        const autoTrigger = Boolean(
-          res.company.hasAsanCreds &&
-          res.company.asanPhone &&
-          res.company.asanUserId &&
-          window.pmDesktop?.triggerCommand &&
-          !window.__PM_SKIP_AUTO_IDENTIFY
-        );
-        notice(
-          autoTrigger
-            ? `Müvəqqəti baza yaradıldı (${res.company.name}). e-Taxes seçimləri üçün alt-fonda giriş başladılır...`
-            : `Müvəqqəti baza yaradıldı (${res.company.name}). İndi «🔍 Şirkət Seç» (və ya «↻ Yenilə») basaraq e-Taxes seçimini edin.`,
-          'ok'
-        );
-        if (autoTrigger) {
-          await startBgSync([res.company.id], { freshLogin: true, identifyOnly: true });
-        }
-      } else {
-        notice(`Yeni şirkət bazası yaradıldı: ${res.company?.db_dir || ''}`, 'ok');
-      }
+      notice(
+        res.company?.isPendingVoen
+          ? `Müvəqqəti baza yaradıldı (${res.company.name}). İndi «↻ Yenilə» basaraq şirkəti seçib yükləyin.`
+          : `Yeni şirkət bazası yaradıldı: ${res.company?.db_dir || ''}`,
+        'ok'
+      );
     } catch (e) { notice(e.message, 'err'); }
   });
 
@@ -4302,12 +4323,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     const syncCompBtn = e.target.closest('[data-sync-comp]');
     if (syncCompBtn) {
       await startBgSync([Number(syncCompBtn.dataset.syncComp)]);
-      return;
-    }
-
-    const identifyCompBtn = e.target.closest('[data-identify-comp]');
-    if (identifyCompBtn) {
-      await startBgSync([Number(identifyCompBtn.dataset.identifyComp)], { freshLogin: true, identifyOnly: true });
       return;
     }
 

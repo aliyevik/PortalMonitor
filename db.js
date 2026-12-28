@@ -156,6 +156,7 @@ const COMPANY_EXTRA_COLS = [
   ['sync_portals_json', 'TEXT NOT NULL DEFAULT \'{"vergi":true,"emas":true,"isb":false}\''],
   ['last_sync_at', "TEXT NOT NULL DEFAULT ''"],
   ['last_sync_summary', "TEXT NOT NULL DEFAULT ''"],
+  ['is_draft', 'INTEGER NOT NULL DEFAULT 0'],
 ];
 const existingCompanyCols = new Set(regDb.prepare('PRAGMA table_info(companies)').all().map((r) => r.name));
 for (const [col, def] of COMPANY_EXTRA_COLS) {
@@ -325,6 +326,7 @@ function getCompanyRow(companyId) {
     folder_name: paths.folderName,
     db_dir: paths.companyDir,
     isPendingVoen: isPendingVoen(row.voen),
+    isDraft: Boolean(row.is_draft),
     asanPhone,
     asanUserId,
     hasAsanCreds: Boolean(normDigits && cleanUid),
@@ -625,12 +627,15 @@ migrateLegacyDbIfNeeded();
 
 // ---------------- Companies
 
-function listCompanies() {
-  return regDb.prepare('SELECT * FROM companies ORDER BY id ASC').all().map((row) => getCompanyRow(row.id));
+function listCompanies(opts = {}) {
+  const sql = opts.includeDrafts
+    ? 'SELECT * FROM companies ORDER BY id ASC'
+    : 'SELECT * FROM companies WHERE COALESCE(is_draft, 0) = 0 ORDER BY id ASC';
+  return regDb.prepare(sql).all().map((row) => getCompanyRow(row.id));
 }
 
-function listCompaniesWithStats() {
-  return listCompanies().map((comp) => {
+function listCompaniesWithStats(opts = {}) {
+  return listCompanies(opts).map((comp) => {
     const ctx = getCompanyCtx(comp.id);
     const rows = ctx.db.prepare('SELECT portal, COUNT(*) AS cnt FROM documents GROUP BY portal').all();
     const byPortal = { vergi: 0, emas: 0, isb: 0, gomruk: 0 };
@@ -668,12 +673,20 @@ function addCompany(name, voen, opts = {}) {
   const rawName = String(name || '').trim();
   const rawVoen = String(voen || '').trim();
   const cleanPhone = String(opts.asanPhone || '').trim();
+  const cleanUid = String(opts.asanUserId || '').trim();
+  const isDraft = opts.draft ? 1 : 0;
 
   let cleanVoen = '';
   if (rawVoen) {
     cleanVoen = normalizeEntityId(rawVoen);
   } else if (cleanPhone) {
     const phoneDigits = cleanPhone.replace(/\D/g, '') || 'ASAN';
+    if (isDraft && phoneDigits.length < 9) {
+      throw new Error('ASAN İmza mobil nömrəsi ən azı 9 rəqəmdən ibarət olmalıdır.');
+    }
+    if (isDraft && !cleanUid) {
+      throw new Error('ASAN İstifadəçi İD daxil edilməlidir.');
+    }
     const salt = Date.now().toString(36).slice(-4) + Math.random().toString(36).slice(2, 5);
     cleanVoen = `PENDING_${phoneDigits}_${salt}`;
   } else {
@@ -683,20 +696,37 @@ function addCompany(name, voen, opts = {}) {
   const cleanName = rawName || (cleanVoen.startsWith('PENDING_') ? cleanPhone : `Şirkət ${cleanVoen}`);
 
   const existing = regDb.prepare('SELECT * FROM companies WHERE voen = ?').get(cleanVoen);
-  if (existing) throw new Error(`Bu VÖEN (${cleanVoen}) artıq bazada mövcuddur.`);
+  if (existing && existing.is_draft) {
+    deleteCompany(existing.id, { mode: 'delete_all', keepBackup: false });
+  } else if (existing) {
+    throw new Error(`Bu VÖEN (${cleanVoen}) artıq bazada mövcuddur.`);
+  }
 
   const paths = storagePaths.ensureCompanyFolders(cleanVoen, cleanName);
   const phoneEnc = encryptSecret(cleanPhone);
-  const uidEnc = encryptSecret(opts.asanUserId || '');
+  const uidEnc = encryptSecret(cleanUid);
   const portalsJson = JSON.stringify(normalizeSyncPortals(opts.syncPortals));
   const info = regDb.prepare(
-    'INSERT INTO companies (name, voen, folder_name, db_dir, created_at, asan_phone_enc, asan_user_id_enc, sync_portals_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-  ).run(cleanName, cleanVoen, paths.folderName, paths.companyDir, nowIso(), phoneEnc, uidEnc, portalsJson);
+    'INSERT INTO companies (name, voen, folder_name, db_dir, created_at, asan_phone_enc, asan_user_id_enc, sync_portals_json, is_draft) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  ).run(cleanName, cleanVoen, paths.folderName, paths.companyDir, nowIso(), phoneEnc, uidEnc, portalsJson, isDraft);
 
   const id = Number(info.lastInsertRowid);
   const ctx = getCompanyCtx(id);
-  saveAppConfig({ activeCompanyId: id });
+  if (!isDraft) saveAppConfig({ activeCompanyId: id });
   return ctx.company;
+}
+
+function promoteDraftCompany(companyId) {
+  const id = Number(companyId || 0);
+  if (!id) return null;
+  const row = regDb.prepare('SELECT * FROM companies WHERE id = ?').get(id);
+  if (!row) return null;
+  if (row.is_draft) {
+    regDb.prepare('UPDATE companies SET is_draft = 0 WHERE id = ?').run(id);
+    openCompanyDbs.delete(id);
+  }
+  saveAppConfig({ activeCompanyId: id });
+  return getCompanyRow(id);
 }
 
 function isTempCompanyName(name, asanPhone = '') {
@@ -718,7 +748,9 @@ function finalizeCompanyIdentity(companyId, { voen, name } = {}) {
 
   if (cleanVoen.length === 10) {
     const other = regDb.prepare('SELECT * FROM companies WHERE voen = ? AND id != ?').get(cleanVoen, id);
-    if (other) {
+    if (other && other.is_draft) {
+      deleteCompany(other.id, { mode: 'delete_all', keepBackup: false });
+    } else if (other) {
       const ctxCur = getCompanyCtx(id);
       const curDocCount = ctxCur.db.prepare('SELECT COUNT(*) AS c FROM documents').get().c;
       if (curDocCount === 0 && isPendingVoen(cur.voen)) {
@@ -851,6 +883,14 @@ function deleteCompany(companyId, { mode = 'delete_all', keepBackup = true } = {
   }
   return { ok: true, mode: 'delete_all', company: comp, backupFile };
 }
+
+function cleanupDraftCompanies() {
+  const drafts = regDb.prepare('SELECT id FROM companies WHERE COALESCE(is_draft, 0) = 1').all();
+  for (const d of drafts) {
+    try { deleteCompany(d.id, { mode: 'delete_all', keepBackup: false }); } catch (_) {}
+  }
+}
+cleanupDraftCompanies();
 
 // ---------------- Learned Flows & Logs
 
@@ -1359,6 +1399,7 @@ module.exports = {
   listCompanies,
   listCompaniesWithStats,
   addCompany,
+  promoteDraftCompany,
   updateCompany,
   updateCompanyCredentials,
   deleteCompany,

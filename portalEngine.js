@@ -6935,7 +6935,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
   }
 
   async function runAutoSyncCompanies(cmd) {
-    const compData = await apiReq('GET', '/api/companies').catch(() => null);
+    const compData = await apiReq('GET', '/api/companies?includeDrafts=1').catch(() => null);
     const allComps = compData?.companies || [];
     const targetIds = Array.isArray(cmd.companyIds) && cmd.companyIds.length ? cmd.companyIds.map(Number) : [];
     const queue = targetIds.length ? targetIds.map((id) => allComps.find((c) => c.id === id)).filter(Boolean) : allComps;
@@ -6957,15 +6957,20 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     let totalFailPortals = 0;
     let pickedOnlyCount = 0;
     let lastFailMessage = '';
+    let rolledBackAnyDraft = false;
 
     try {
       for (let ci = 0; ci < queue.length; ci++) {
       const comp = queue[ci];
-      activeSyncQueueMeta = { companyIndex: ci + 1, companyTotal: queue.length };
+      let trackDraft = Boolean(comp.isDraft);
       const ctrl0 = await pullSyncControl(myGen);
-      if (ctrl0?.superseded || myGen !== localSyncGen) return;
+      if (ctrl0?.superseded || myGen !== localSyncGen) {
+        if (trackDraft) await apiReq('DELETE', `/api/companies?id=${comp.id}&draftOnly=1&keepBackup=0`).catch(() => {});
+        return;
+      }
       if (ctrl0?.abort || stopped) {
-        await syncReport({ status: 'stopped', verificationCode: '', message: 'Yeniləmə dayandırıldı.' });
+        if (trackDraft) await apiReq('DELETE', `/api/companies?id=${comp.id}&draftOnly=1&keepBackup=0`).catch(() => {});
+        await syncReport({ status: 'stopped', companyId: 0, companyName: '', voen: '', verificationCode: '', message: 'Yeniləmə dayandırıldı.' });
         return;
       }
 
@@ -6973,6 +6978,36 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       const wantShow = ctrl0 ? Boolean(ctrl0.desiredVisible) : initShow;
       const portals = cmd.portals || comp.syncPortals || { vergi: true, emas: true, isb: false, gomruk: false };
       const needFreshLogin = cmd.freshLogin !== false;
+      const promoteActiveDraftIfNeeded = async () => {
+        if (!trackDraft || comp.isDraft === false) {
+          trackDraft = false;
+          return;
+        }
+        const pRes = await apiReq('POST', '/api/companies/promote-draft', { id: comp.id }).catch(() => null);
+        if (pRes?.ok && pRes.company) {
+          Object.assign(comp, pRes.company, { isDraft: false });
+          trackDraft = false;
+          await syncReport({
+            promotedDraftId: comp.id,
+            companyId: comp.id,
+            companyName: comp.name,
+            voen: comp.voen,
+          });
+        }
+      };
+      const cleanupUnpromotedDraft = async () => {
+        if (!trackDraft || comp.isDraft === false) return;
+        const deadId = comp.id;
+        trackDraft = false;
+        rolledBackAnyDraft = true;
+        await apiReq('DELETE', `/api/companies?id=${deadId}&draftOnly=1&keepBackup=0`).catch(() => {});
+        if (!wantShow && portalWin && !portalWin.isDestroyed()) {
+          try { portalWin.destroy(); } catch (_) {}
+          portalWin = null;
+        }
+      };
+
+      activeSyncQueueMeta = { companyIndex: ci + 1, companyTotal: queue.length };
 
       await syncReport({
         status: 'running',
@@ -7035,6 +7070,8 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       let compOkPortals = 0;
       let compFailPortals = 0;
 
+      try {
+
       // 1. VERGI (Qaimələr + ƏDV Bəyannamə Əlavə 1 Əvəzləşmə Excel)
       if (portals.vergi || cmd.identifyOnly) {
         const authRes = await ensurePortalAuthenticated(win, comp, 'vergi', vergiStartUrl, !loadedInitial, myGen, {
@@ -7048,6 +7085,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         if (authRes.ok && (authRes.pickMode === 'pick_only' || (!authRes.pickMode && cmd.identifyOnly))) {
           await dismissPortalModals(win, myGen);
           await maybeResolvePendingCompanyIdentity(win, comp, 'vergi', myGen, { voen: authRes.pickedVoen, name: authRes.pickedName });
+          await promoteActiveDraftIfNeeded();
           compOkPortals++; totalOkPortals++; pickedOnlyCount++;
           const msgDone = `✓ Şirkət bazaya yazıldı: ${comp.name}${isPendingVoenStr(comp.voen) ? '' : ` (${comp.voen})`}. İndi «↻ Yenilə» ilə məlumatları oxuya bilərsiniz.`;
           await syncReport({
@@ -7203,6 +7241,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           if (edvWarn) vParts.push(`⚠ ƏDV: ${edvWarn}`);
           const vMsg = vParts.join(' · ') || 'məlumat oxunmadı';
           if (vOk) {
+            await promoteActiveDraftIfNeeded();
             compOkPortals++; totalOkPortals++;
             await syncReport({
               steps: { vergi: `✓ ${vMsg}` },
@@ -7211,6 +7250,9 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             });
             compNotes.push(`Vergi: ${vMsg}`);
           } else {
+            if (invOk && !skipToEdvOnly && !isPendingVoenStr(comp.voen)) {
+              await promoteActiveDraftIfNeeded();
+            }
             compFailPortals++; totalFailPortals++;
             lastFailMessage = vMsg;
             await syncReport({
@@ -7578,6 +7620,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           }
 
           if (emasSectionsOk > 0) {
+            await promoteActiveDraftIfNeeded();
             compOkPortals++; totalOkPortals++;
             const eMsg = (emasNewTotal > 0 || emasUpdTotal > 0)
               ? `+${emasNewTotal} yeni, ${emasUpdTotal} yenilənən (${emasSectionsOk}/${emasSectionsTried} bölmə)`
@@ -8011,6 +8054,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             ? (isbTotalRows > 0 ? `+${isbNew} yeni, ${isbUpd} yenilənən (${isbTotalRows} işçi/sətir)` : 'aktual (0 işçi)')
             : (isbNotes[0] || 'məlumat tapılmadı');
           if (ran > 0) {
+            await promoteActiveDraftIfNeeded();
             compOkPortals++; totalOkPortals++;
             await syncReport({
               steps: { isb: `✓ ${iMsg}` },
@@ -8074,6 +8118,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           }
           const gMsg = ran ? `${ran} cədvəl yeniləndi` : 'yol yoxdur';
           if (ran > 0) {
+            await promoteActiveDraftIfNeeded();
             compOkPortals++; totalOkPortals++;
             await syncReport({ steps: { gomruk: `✓ ${gMsg}` }, logLine: `Gömrük: ${gMsg}` });
             compNotes.push(`Gömrük: ${gMsg}`);
@@ -8101,6 +8146,9 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         const prefix = compFailPortals > 0 ? '⚠ Qismən: ' : '';
         await syncReport({ companyDone: { id: comp.id, summary: prefix + compNotes.join(' · ') } });
       }
+      } finally {
+        await cleanupUnpromotedDraft();
+      }
       }
     } finally {
       activeSyncQueueMeta = null;
@@ -8109,6 +8157,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     if (totalOkPortals === 0 && totalFailPortals === 0) {
       await syncReport({
         status: 'error',
+        ...(rolledBackAnyDraft ? { companyId: 0, companyName: '', voen: '' } : {}),
         verificationCode: '',
         progress: { phase: 'error', percent: null, detailText: 'Heç bir portal seçilməyib.' },
         message: 'Heç bir portal (Vergi / ƏMAS / İSB / Gömrük) seçilməyib.',
@@ -8117,6 +8166,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
     } else if (totalOkPortals === 0 && totalFailPortals > 0) {
       await syncReport({
         status: 'error',
+        ...(rolledBackAnyDraft ? { companyId: 0, companyName: '', voen: '' } : {}),
         verificationCode: '',
         progress: { phase: 'error', detailText: lastFailMessage || 'Giriş və ya oxuma xətası baş verdi.' },
         message: lastFailMessage || 'Heç bir portaldan giriş/məlumat alınmadı — ASAN nömrə və İD-ni yoxlayın.',

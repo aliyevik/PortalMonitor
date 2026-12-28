@@ -746,12 +746,18 @@ html, body {
   justify-content: space-between;
   align-items: center;
   gap: 8px;
+  min-width: 0;
   padding: 6px 10px;
   border-radius: 9px;
   background: var(--bg-subtle);
   border: 1px solid var(--border);
   font-size: 12px;
   transition: background-color 0.2s ease, border-color 0.2s ease;
+}
+
+.bg-step-item span {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .bg-step-item strong {
@@ -874,6 +880,7 @@ html, body {
   border: 1px solid var(--border);
   border-radius: 16px;
   padding: 14px 15px;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -1078,10 +1085,70 @@ html, body {
 
 .comp-v3-head {
   display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: flex-start;
+  flex-direction: column;
+  align-items: stretch;
   gap: 8px;
+}
+
+.comp-v3-info {
+  min-width: 0;
+  width: 100%;
+}
+
+.comp-v3-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.comp-v3-name {
+  font-size: 13.5px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.comp-v3-pill {
+  padding: 1px 7px;
+  font-size: 10.5px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.comp-pill-active {
+  background: var(--ok-bg);
+  color: var(--ok);
+  border-color: var(--ok-border);
+}
+
+.comp-pill-pending {
+  background: var(--warn-bg, #fff7ed);
+  color: #c2410c;
+  border-color: #fdba74;
+}
+
+.comp-v3-meta {
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-top: 4px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.comp-v3-sync {
+  font-size: 11.5px;
+  margin-top: 2px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.comp-v3-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  width: 100%;
 }
 
 .comp-creds-details {

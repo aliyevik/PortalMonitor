@@ -170,9 +170,10 @@ function resolveOrCreateCompany(rawCompanyId, activeTaxpayer) {
   const tpFin = /^(?=.*\d)[A-Z0-9]{7}$/.test(tpFinRaw) ? tpFinRaw : '';
   const tpName = String(tp.name || '').trim();
   const all = db.listCompanies();
+  const explicitTarget = companyId ? db.getCompanyRow(companyId) : null;
 
   if (tpVoen.length === 10) {
-    const selPending = companyId ? all.find((c) => c.id === companyId && db.isPendingVoen(c.voen)) : null;
+    const selPending = explicitTarget && db.isPendingVoen(explicitTarget.voen) ? explicitTarget : null;
     if (selPending) {
       const finRes = db.finalizeCompanyIdentity(selPending.id, { voen: tpVoen, name: tpName });
       if (finRes?.company) {
@@ -186,7 +187,7 @@ function resolveOrCreateCompany(rawCompanyId, activeTaxpayer) {
         if (tpName && /^(?:Şirkət|Baza)\s+/i.test(existing.name || '')) {
           db.updateCompanyCredentials(existing.id, { name: tpName });
         }
-      } else {
+      } else if (!(explicitTarget && explicitTarget.isDraft)) {
         const created = db.addCompany(tpName || `Şirkət ${tpVoen}`, tpVoen);
         companyId = created.id;
         rpa.log(`Yeni şirkət bazası yaradıldı: ${created.name} (${created.voen}) → ${created.db_dir}`);
@@ -197,26 +198,26 @@ function resolveOrCreateCompany(rawCompanyId, activeTaxpayer) {
       || (tpName ? all.find((c) => !db.isPendingVoen(c.voen) && azNamesMatch(c.name, tpName)) : null);
     if (matched) {
       companyId = matched.id;
-    } else if (tpFin) {
+    } else if (tpFin && !(explicitTarget && explicitTarget.isDraft)) {
       const created = db.addCompany(tpName || `Şəxs ${tpFin}`, tpFin);
       companyId = created.id;
       rpa.log(`Yeni şəxs/şirkət bazası yaradıldı: ${created.name} (${created.voen}) → ${created.db_dir}`);
     } else {
-      const selComp = all.find((c) => c.id === companyId);
+      const selComp = explicitTarget || all.find((c) => c.id === companyId);
       if (selComp && !db.isPendingVoen(selComp.voen) && !azNamesMatch(selComp.name, tpName)) {
         throw new Error(`Diqqət! Portalda «${tpName}» hesabı açıqdır, seçilmiş baza isə «${selComp.name}»-dır. Məlumatın qarışmaması üçün əməliyyat dayandırıldı.`);
       }
     }
   }
 
-  const latestAll = db.listCompanies();
+  const latestAll = db.listCompanies({ includeDrafts: Boolean(explicitTarget && explicitTarget.isDraft) });
   if (!companyId || !latestAll.some((c) => c.id === companyId)) {
     companyId = latestAll[0]?.id || 0;
   }
   if (!companyId) {
     throw new Error('Heç bir şirkət bazası yoxdur. Portala daxil olub «1. Tanıt / Analiz et» basın və ya «Şirkətlər» bölməsindən şirkət əlavə edin.');
   }
-  const company = latestAll.find((c) => c.id === companyId) || null;
+  const company = latestAll.find((c) => c.id === companyId) || db.getCompanyRow(companyId) || null;
   const voen = company ? String(company.voen) : (tpVoen || tpFin);
   return { company, companyId, voen };
 }
@@ -414,9 +415,10 @@ const server = http.createServer(async (req, res) => {
 
     // ---- Companies
     if (req.method === 'GET' && p === '/api/companies') {
+      const includeDrafts = u.searchParams.get('includeDrafts') === '1';
       return sendJson(res, 200, {
         ok: true,
-        companies: db.listCompaniesWithStats(),
+        companies: db.listCompaniesWithStats({ includeDrafts }),
         dataRoot: db.DATA_ROOT,
         companiesDir: db.COMPANIES_DIR,
         driveLabel: db.DRIVE_LABEL,
@@ -430,8 +432,16 @@ const server = http.createServer(async (req, res) => {
           asanPhone: b.asanPhone,
           asanUserId: b.asanUserId,
           syncPortals: b.syncPortals,
+          draft: Boolean(b.draft),
         }),
       });
+    }
+    if (req.method === 'POST' && p === '/api/companies/promote-draft') {
+      const b = await readJsonBody(req);
+      const promoted = db.promoteDraftCompany(b.id || b.companyId);
+      if (!promoted) return sendJson(res, 404, { ok: false, error: 'Müvəqqəti baza tapılmadı.' });
+      rpa.log(`Yeni şirkət bazası təsdiqləndi: ${promoted.name} (${promoted.voen})`);
+      return sendJson(res, 200, { ok: true, company: promoted });
     }
     if ((req.method === 'PATCH' && p === '/api/companies') || (req.method === 'POST' && p === '/api/companies/credentials')) {
       const b = await readJsonBody(req);
@@ -461,6 +471,12 @@ const server = http.createServer(async (req, res) => {
       const id = Number(u.searchParams.get('id'));
       const mode = u.searchParams.get('mode') || 'delete_all';
       const keepBackup = u.searchParams.get('keepBackup') !== '0';
+      const draftOnly = u.searchParams.get('draftOnly') === '1';
+      if (draftOnly) {
+        const cur = db.getCompanyRow(id);
+        if (!cur) return sendJson(res, 200, { ok: true, alreadyDeleted: true });
+        if (!cur.isDraft) return sendJson(res, 200, { ok: true, skippedNonDraft: true });
+      }
       const result = db.deleteCompany(id, { mode, keepBackup });
       if (extState.lastAnalysis?.companyId === id) extState.lastAnalysis = null;
       if (extState.lastExtract?.companyId === id) extState.lastExtract = null;
@@ -675,6 +691,7 @@ const server = http.createServer(async (req, res) => {
         companyId: targets[0].id,
         companyName: targets[0].name,
         voen: targets[0].voen,
+        promotedDraftId: 0,
         portal: '',
         verificationCode: '',
         periodLabel: syncPeriod?.azLabel || '',
@@ -775,7 +792,16 @@ const server = http.createServer(async (req, res) => {
       extState.abortRequested = true;
       extState.syncGeneration = (extState.syncGeneration || 0) + 1;
       extState.pendingCommand = null;
+      const stoppingCompId = Number(extState.bgSync.companyId || 0);
+      const stoppingComp = stoppingCompId ? db.getCompanyRow(stoppingCompId) : null;
+      if (stoppingComp && stoppingComp.isDraft) {
+        try { db.deleteCompany(stoppingComp.id, { mode: 'delete_all', keepBackup: false }); } catch (_) {}
+        extState.bgSync.companyId = 0;
+        extState.bgSync.companyName = '';
+        extState.bgSync.voen = '';
+      }
       extState.bgSync.status = 'stopped';
+      extState.bgSync.verificationCode = '';
       extState.bgSync.pickChoices = [];
       extState.bgSync.pickPortal = '';
       extState.bgSync.message = 'İstifadəçi tərəfindən dayandırıldı.';
@@ -825,6 +851,7 @@ const server = http.createServer(async (req, res) => {
         ...(b.companyId !== undefined ? { companyId: Number(b.companyId) } : {}),
         ...(b.companyName !== undefined ? { companyName: b.companyName } : {}),
         ...(b.voen !== undefined ? { voen: b.voen } : {}),
+        ...(b.promotedDraftId !== undefined ? { promotedDraftId: Number(b.promotedDraftId || 0) } : {}),
         ...(b.portal !== undefined ? { portal: b.portal } : {}),
         ...(b.verificationCode !== undefined ? { verificationCode: b.verificationCode } : {}),
         ...(b.message !== undefined ? { message: b.message } : {}),
