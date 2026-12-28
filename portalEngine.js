@@ -2914,7 +2914,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         if (hasVatLink || /beyanname\s*-\s*edv\b/.test(lowTitle) || /elave\s*deyer\s*vergisi|evezlesdirme\s*ucun\s*elektron\s*qaimeler/.test(lowAll)) {
           return { state: 'vat', reason: '' };
         }
-        if (/\/declaration\/type\/vat\b/i.test(winUrl) && !hasSpinner && Date.now() - checkStart >= 1200) {
+        if (/\/declaration\/type\/vat\b/i.test(winUrl) && !hasSpinner && Date.now() - checkStart >= 2500) {
           return { state: 'vat', reason: '' };
         }
         await sleepInterruptible(450, expectedGen);
@@ -3189,7 +3189,8 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         } catch (_) {}
       }
       const isDlKind = wantKind === 'download_excel' || wantKind === 'download_xml';
-      const isDisabledBtn = (b) => Boolean(b.disabled || b.getAttribute('aria-disabled') === 'true' || /\\bdisabled\\b/i.test(b.className || ''));
+      const isDisabledBtn = (b) => Boolean(b.disabled || b.getAttribute('aria-disabled') === 'true' || /\\bdisabled\\b|vis-btn-disabled|ant-btn-disabled/i.test(b.className || ''));
+      const visMenuOrSelf = (n) => Boolean(vis(n) || vis(n.closest('li, [role="menuitem"], .vis-menu-item, .ant-menu-item, span.vis-menu-title-content')));
       const btnMeta = (b) => clean((b.innerText || '') + ' ' + (b.title || '') + ' ' + (b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('data-testid') || '') + ' ' + (b.className || ''));
       const matchDlBtn = (b) => wantKind === 'download_xml'
         ? /\\bxml\\b|xml\\s*(?:endir|yukle)/i.test(fold(btnMeta(b)))
@@ -3211,20 +3212,29 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         }
       }
       if (!el && !disabledCandidate && isDlKind && /\\/declaration\\/type\\/vat\\//i.test(location.href) && !/appendix-1-electronic-invoice/i.test(location.href)) {
-        const app1 = [...document.querySelectorAll('a[data-testid="link-appendix1ElectronicInvoice"], a[href*="appendix-1-electronic-invoice"]')].find(vis);
+        const app1 = [...document.querySelectorAll('a[data-testid="link-appendix1ElectronicInvoice"], a[href*="appendix-1-electronic-invoice"]')].find(visMenuOrSelf);
         if (app1) {
           app1.click();
           return { found: false, recoveredNav: true };
         }
       }
       if (!el && (/appendix-1-electronic-invoice/i.test(wantHref) || /evezles|elave\\s*1/.test(wantTxt) || sels.some((s) => /appendix-1-electronic-invoice|appendix1ElectronicInvoice/i.test(s)))) {
-        const allA = [...document.querySelectorAll('a[href]')].filter(vis);
+        const allA = [...document.querySelectorAll('a[href], a[data-testid*="appendix" i]')].filter(visMenuOrSelf);
         el = allA.find((a) => /link-appendix1ElectronicInvoice/i.test(a.getAttribute('data-testid') || '') || /appendix-1-electronic-invoice/i.test(a.getAttribute('href') || ''));
+        if (!el && /\\/declaration\\/type\\/vat\\//i.test(location.href) && !/appendix-1-electronic-invoice/i.test(location.href)) {
+          const siderToggle = [...document.querySelectorAll('.vis-layout-sider-trigger, .ant-layout-sider-trigger, [data-testid*="sider" i], button[class*="collapse"]')].find(vis);
+          if (siderToggle && document.querySelector('.vis-layout-sider-collapsed, .ant-layout-sider-collapsed')) {
+            siderToggle.click();
+            return { found: false, recoveredNav: true };
+          }
+          el = [...document.querySelectorAll('button, a, [role="button"]')].filter((b) => vis(b) && !isDisabledBtn(b))
+            .find((b) => /^irəli$|^ireli$|^növbəti$|^next$/i.test(fold(b.innerText || ''))) || null;
+        }
       }
       if (!el && wantHref && wantHref !== '#') {
         let p = wantHref;
         try { p = new URL(wantHref, location.href).pathname; } catch (_) {}
-        const allA = [...document.querySelectorAll('a[href]')].filter(vis);
+        const allA = [...document.querySelectorAll('a[href]')].filter(visMenuOrSelf);
         el = allA.find((a) => (a.getAttribute('href') || '').includes(p));
         if (!el && /appendix-1-electronic-invoice/i.test(p)) {
           el = allA.find((a) => /appendix-1-electronic-invoice/i.test(a.getAttribute('href') || ''));
@@ -3242,7 +3252,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         }
       }
       if (!el && isDlKind && disabledCandidate) {
-        const spinners = [...document.querySelectorAll('.ant-spin-spinning, [class*="loading"]:not(html):not(body), [role="progressbar"], .spinner-border')].filter(vis);
+        const spinners = [...document.querySelectorAll('.ant-spin-spinning, .vis-spin-spinning, .ant-btn-loading, [role="progressbar"], [aria-busy="true"], .spinner-border')].filter(vis);
         if (spinners.length === 0) {
           const tbls = [...document.querySelectorAll('table')].filter(vis);
           let dataRowCount = 0;
@@ -3263,8 +3273,9 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       if (!el) return null;
       document.querySelectorAll('[data-pm-rec-click]').forEach((n) => n.removeAttribute('data-pm-rec-click'));
       el.setAttribute('data-pm-rec-click', '1');
-      el.scrollIntoView({ block: 'center', inline: 'nearest' });
-      const r = el.getBoundingClientRect();
+      const scrollTgt = vis(el) ? el : (el.closest('li, [role="menuitem"], span.vis-menu-title-content') || el);
+      scrollTgt.scrollIntoView({ block: 'center', inline: 'nearest' });
+      const r = scrollTgt.getBoundingClientRect();
       return {
         found: true,
         tag: el.tagName.toLowerCase(),
@@ -3442,13 +3453,23 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       };
     }
     try {
-      const topW = [...[...childWins].reverse(), win].find((w) => w && !w.isDestroyed());
-      if (topW) {
-        const snap = await topW.webContents.executeJavaScript(`({
-          url: location.href,
-          btns: [...document.querySelectorAll('a,button,[role="button"]')].slice(0, 12).map((b) => String(b.innerText || b.getAttribute('data-testid') || '').replace(/\\s+/g, ' ').trim() + (b.disabled ? '[disabled]' : '')).filter(Boolean),
+      const openWins = [...[...childWins].reverse(), win].filter((w) => w && !w.isDestroyed());
+      const diagParts = [];
+      for (const dw of openWins.slice(0, 3)) {
+        const snap = await dw.webContents.executeJavaScript(`({
+          path: location.pathname,
+          title: document.title,
+          btns: [...document.querySelectorAll('a,button,[role="button"]')].slice(0, 14).map((b) => {
+            const t = String(b.innerText || b.getAttribute('data-testid') || '').replace(/\\s+/g, ' ').trim().slice(0, 32);
+            return t ? (t + (b.disabled ? '[dis]' : '')) : '';
+          }).filter(Boolean),
         })`).catch(() => null);
-        if (snap) console.warn('[PortalMonitor Macro Miss]', step.text || kind, 'URL=', snap.url, 'btns=', JSON.stringify(snap.btns));
+        if (snap) diagParts.push(`${snap.path} (${snap.title}) btns=${JSON.stringify(snap.btns)}`);
+      }
+      if (diagParts.length) {
+        const diagLine = `Diaqnostika [${step.text || kind}]: ${diagParts.join(' || ')}`;
+        console.warn('[PortalMonitor Macro Miss]', diagLine);
+        await syncReport({ logLine: diagLine }).catch(() => {});
       }
     } catch (_) {}
     return { ok: false, error: `Addım tapılmadı: ${step.text || step.selectors?.[0] || kind}` };
@@ -3542,7 +3563,8 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         }
         const optional = isOptionalUiStep(st);
         const isDlStep = st.kind === 'download_xml' || st.kind === 'download_excel';
-        const res = await findAndExecuteMacroStep(win, st, { periodOpt: actPeriod, rules, docType, timeoutMs: optional ? 1800 : (isDlStep ? 18000 : 10000) }, expectedGen);
+        const stepTimeoutMs = optional ? 1800 : (isDlStep ? 18000 : (docType === 'vergi_evezlesen' ? 14000 : 10000));
+        const res = await findAndExecuteMacroStep(win, st, { periodOpt: actPeriod, rules, docType, timeoutMs: stepTimeoutMs }, expectedGen);
         if (!res.ok) {
           if (optional) continue;
           if (res.xmlButtonDisabledWithRows && (docType === 'vergi_evezlesen' || st.kind === 'download_xml')) {
