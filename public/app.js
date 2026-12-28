@@ -2988,6 +2988,21 @@ function renderBgSyncState(bg) {
     applyBgStep('#bgStepEmas', bg.steps.emas);
     applyBgStep('#bgStepIsb', bg.steps.isb);
     applyBgStep('#bgStepGomruk', bg.steps.gomruk);
+
+    const warnBox = $('#bgSyncWarningsBox');
+    if (warnBox) {
+      const warnItems = [
+        ['1. ASAN İmza', bg.steps.auth],
+        ['2. Vergi', bg.steps.vergi],
+        ['3. ƏMAS', bg.steps.emas],
+        ['4. İSB', bg.steps.isb],
+        ['5. Gömrük', bg.steps.gomruk],
+      ].filter(([, val]) => /⚠|xəta|tapılmadı|açılmadı|uğursuz|keçilmədi/i.test(String(val || '')));
+      warnBox.classList.toggle('hidden', warnItems.length === 0);
+      warnBox.innerHTML = warnItems
+        .map(([lbl, val]) => `<div><strong>${esc(lbl)}:</strong> ${esc(val)}</div>`)
+        .join('');
+    }
   }
   const togBtn = $('#btnToggleBgWindowInline');
   if (togBtn) togBtn.textContent = bg.windowVisible ? '🙈 Pəncərəni Gizlət' : '👁️ Pəncərəni Göstər';

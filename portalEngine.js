@@ -2641,14 +2641,17 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       }
     };
 
+    await dismissPortalModals(win, expectedGen).catch(() => {});
     await tryFilterDeclarationsToVat();
+    await dismissPortalModals(win, expectedGen).catch(() => {});
 
     const scanTableAcrossPages = async (stopEarlyFn, jumpPage = 0) => {
       let targetWin = win;
       let targetFrame = win.webContents.mainFrame;
       let bestRowsCount = -1;
       let firstRes = null;
-      const scanWaitDeadline = Date.now() + 9500;
+      const scanStartAt = Date.now();
+      const scanWaitDeadline = scanStartAt + 16000;
       while (Date.now() < scanWaitDeadline) {
         if (expectedGen !== localSyncGen) return { ok: false, aborted: true };
         const wins = [win, ...childWins].filter((w) => w && !w.isDestroyed());
@@ -2666,7 +2669,10 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             }
           }
         }
-        if (bestRowsCount > 0) break;
+        const spinning = Boolean(firstRes?.isSpinning);
+        const hasExplicitVat = Boolean(firstRes?.scopeHeadVat || firstRes?.rows?.some((r) => !r.excluded && r.isExplicitVat));
+        const inNonVatGrace = wantVat && !hasExplicitVat && (Date.now() - scanStartAt < 4500);
+        if (bestRowsCount > 0 && !spinning && !inNonVatGrace) break;
         await sleepInterruptible(450, expectedGen);
       }
       if (!targetFrame || bestRowsCount <= 0) return { ok: false, error: 'Sənəd / bəyannamə cədvəli tapılmadı.' };
@@ -2864,7 +2870,8 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         .replace(/ə/g, 'e').replace(/ü/g, 'u').replace(/ö/g, 'o')
         .replace(/ğ/g, 'g').replace(/ş/g, 's').replace(/ç/g, 'c')
         .replace(/ı/g, 'i').replace(/\u0307/g, '').replace(/\s+/g, ' ').trim();
-      const deadline = Date.now() + 2800;
+      const checkStart = Date.now();
+      const deadline = checkStart + 8000;
       while (Date.now() < deadline) {
         if (expectedGen !== localSyncGen || checkWin.isDestroyed()) return { state: 'unknown', reason: 'cancelled' };
         const winUrl = checkWin.webContents.getURL() || '';
@@ -2872,6 +2879,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         let pageText = '';
         let headerText = '';
         let hasVatLink = false;
+        let hasSpinner = false;
         try {
           for (const f of checkWin.webContents.mainFrame.framesInSubtree || []) {
             const info = await f.executeJavaScript(`(() => {
@@ -2882,12 +2890,14 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
                 txt: String(document.body?.innerText || '').slice(0, 3500),
                 hdrs: hdrs.slice(0, 600),
                 hasVatLink: Boolean(document.querySelector('a[data-testid="link-appendix1ElectronicInvoice"], a[href*="appendix-1-electronic-invoice"]')),
+                hasSpinner: Boolean(document.querySelector('.ant-spin-spinning, .vis-spin-spinning')),
               };
             })()`).catch(() => null);
             if (info) {
               pageText += ' ' + info.txt;
               headerText += ' ' + info.hdrs;
               if (info.hasVatLink) hasVatLink = true;
+              if (info.hasSpinner) hasSpinner = true;
             }
           }
         } catch (_) {}
@@ -2904,7 +2914,13 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         if (hasVatLink || /beyanname\s*-\s*edv\b/.test(lowTitle) || /elave\s*deyer\s*vergisi|evezlesdirme\s*ucun\s*elektron\s*qaimeler/.test(lowAll)) {
           return { state: 'vat', reason: '' };
         }
+        if (/\/declaration\/type\/vat\b/i.test(winUrl) && !hasSpinner && Date.now() - checkStart >= 1200) {
+          return { state: 'vat', reason: '' };
+        }
         await sleepInterruptible(450, expectedGen);
+      }
+      if (/\/declaration\/type\/vat\b/i.test(checkWin.webContents.getURL() || '')) {
+        return { state: 'vat', reason: '' };
       }
       return { state: 'unknown', reason: 'ƏDV başlığı təsdiqlənmədi' };
     };
@@ -3184,6 +3200,10 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         if (!el) {
           el = btns.find((b) => /xml|excel|\\.xlsx|xls|ixrac|export|yüklə|yukle|endir/i.test(clean(b.innerText + ' ' + (b.title || '') + ' ' + (b.getAttribute('aria-label') || '') + ' ' + (b.className || ''))));
         }
+      }
+      if (!el && (/appendix-1-electronic-invoice/i.test(wantHref) || /evezles|elave\s*1/.test(wantTxt) || sels.some((s) => /appendix-1-electronic-invoice|appendix1ElectronicInvoice/i.test(s)))) {
+        const allA = [...document.querySelectorAll('a[href]')].filter(vis);
+        el = allA.find((a) => /link-appendix1ElectronicInvoice/i.test(a.getAttribute('data-testid') || '') || /appendix-1-electronic-invoice/i.test(a.getAttribute('href') || ''));
       }
       if (!el && wantHref && wantHref !== '#') {
         let p = wantHref;
@@ -3723,12 +3743,13 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           if (firstProbe.ok) {
             return await _runFromIdx(firstNonModalIdx + 1, null, firstProbe);
           }
-          await loadAndWait(win, effectiveStartUrl, 9000).catch(() => {});
-          await sleepInterruptible(600, expectedGen);
+          await loadAndWait(win, effectiveStartUrl, 12000).catch(() => {});
+          await sleepInterruptible(750, expectedGen);
           await dismissPortalModals(win, expectedGen).catch(() => {});
         } else if (curU.origin !== startU.origin && /^https?:\/\/127\.0\.0\.1[:/]/i.test(effectiveStartUrl)) {
-          await loadAndWait(win, effectiveStartUrl, 9000).catch(() => {});
-          await sleepInterruptible(600, expectedGen);
+          await loadAndWait(win, effectiveStartUrl, 12000).catch(() => {});
+          await sleepInterruptible(750, expectedGen);
+          await dismissPortalModals(win, expectedGen).catch(() => {});
         }
       } catch (_) {}
     }
