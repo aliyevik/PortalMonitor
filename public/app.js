@@ -3685,11 +3685,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
-  // Default Bento grid layout
+  // Default 5-column side-by-side portal layout
   const hubGrid = $('#hubColumnsGrid');
   if (hubGrid) {
-    hubGrid.classList.add('layout-bento');
-    hubGrid.classList.remove('layout-columns');
+    hubGrid.classList.add('layout-columns');
+    hubGrid.classList.remove('layout-bento');
   }
 
   // Theme switcher (Light / Dark)

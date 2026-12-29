@@ -4019,12 +4019,9 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         if (!wantMultiPeriodRange) {
           return { ok: false, notFoundForPeriod: true, error: `Seçilmiş dövr (${periodOpt.azLabel}) üzrə bəyannamə / sənəd tapılmadı.` };
         }
-        const missLbl = expectedMonths.length ? formatCompactMonthsAz(expectedMonths) : (periodOpt.azLabel || '—');
-        const noVatNote = disc.allTablesNonVat
-          ? 'ƏDV bəyannaməsi yoxdur (ƏDV ödəyicisi olmaya bilər)'
-          : (disc.emptyVatTable
-            ? `ƏDV bəyannaməsi tapılmadı (${periodOpt.azLabel || 'seçilmiş dövr'})`
-            : `ƏDV bəyannaməsi tapılmadı (${periodOpt.azLabel || 'seçilmiş dövr'}): ${missLbl}`);
+        const noVatNote = (disc.allTablesNonVat || disc.emptyVatTable)
+          ? 'ƏDV bəyannaməsi yoxdur'
+          : `ƏDV bəyannaməsi yoxdur (${periodOpt.azLabel || missLbl || 'seçilmiş dövr'})`;
         return {
           ok: true,
           mode: 'no_vat_in_range',
@@ -6200,10 +6197,23 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         const hasMagus = typeof window.magus?.callApi === 'function' || Boolean(document.querySelector('#documentListTable, .magus-sidebar'));
         const isEroomApp = host.includes('eroom') && !document.querySelector('a.login-button');
         const hesabCandidates = [...document.querySelectorAll('button, a, li, div, span')]
-          .filter((el) => vis(el) && el.getBoundingClientRect().left < 460 && /^hesabı\\s*dəyiş$/.test(foldAz(el.innerText || '')))
-          .sort((a, b) => (a.children.length - b.children.length) || ((a.innerText || '').length - (b.innerText || '').length));
+          .filter((el) => vis(el) && /^hesabı\\s*dəyiş$/.test(foldAz(el.innerText || '')))
+          .sort((a, b) => {
+            const aLeft = a.getBoundingClientRect().left < 460 ? 0 : 1;
+            const bLeft = b.getBoundingClientRect().left < 460 ? 0 : 1;
+            if (aLeft !== bLeft) return aLeft - bLeft;
+            return (a.children.length - b.children.length) || ((a.innerText || '').length - (b.innerText || '').length);
+          });
         const hesabBtn = hesabCandidates[0] || null;
-        const isLoggedIn = hasMagus || Boolean(hesabBtn) || (isEroomApp && Boolean(document.querySelector('[href*="logout"], .user-profile, .contracts-list')));
+        const topRightHesabBtn = hesabCandidates.find((el) => el.getBoundingClientRect().left >= 460 && el.getBoundingClientRect().top < 140)
+          || [...document.querySelectorAll('button, a, [role="button"], div, span')].find((el) => {
+            if (!vis(el) || el.closest('#__pmFloatingBar')) return false;
+            const r = el.getBoundingClientRect();
+            if (r.top > 110 || r.left < (window.innerWidth * 0.55) || r.width > 260) return false;
+            const meta = foldAz([el.innerText, el.getAttribute('title'), el.getAttribute('aria-label'), el.className].filter(Boolean).join(' '));
+            return /hesabı\\s*dəyiş|hesab.*dəyiş|account.*switch|user-profile|account-menu|mdi-account-switch/.test(meta);
+          }) || null;
+        const isLoggedIn = hasMagus || Boolean(hesabBtn || topRightHesabBtn) || (isEroomApp && Boolean(document.querySelector('[href*="logout"], .user-profile, .contracts-list')));
 
         if (isLoggedIn) {
           if (cfg.allowPreloginLogout) {
@@ -6234,17 +6244,19 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             const searchInp = [...document.querySelectorAll('input')].find((el) => {
               if (!vis(el) || el.type === 'hidden' || el.type === 'checkbox' || el.type === 'radio') return false;
               const r = el.getBoundingClientRect();
-              if (r.left > 480) return false;
               const meta = foldAz([el.placeholder, el.getAttribute('aria-label'), el.name, el.id].filter(Boolean).join(' '));
-              return /hesab\\s*üzrə\\s*axtar|axtar|search/.test(meta);
+              const inAccBox = r.left < 480 || Boolean(el.closest('.modal, [role="dialog"], .dropdown-menu, .popover, .v-menu__content, .ant-dropdown, .ant-popover, header, nav, [class*="sidebar"], [class*="account"], [class*="hesab"]'));
+              if (!inAccBox || el.closest('#documentListTable, main table')) return false;
+              return /hesab\\s*üzrə\\s*axtar|hesab\\s*axtar|vöen|voen|axtar|search/.test(meta);
             });
-            const listOpen = Boolean(searchInp) || /fiziki\\s*\\/\\s*hüquqi\\s*şəxs\\s*hesablar/.test(txt);
+            const listOpen = Boolean(searchInp) || /fiziki\\s*\\/\\s*hüquqi\\s*şəxs\\s*hesablar|hesablar[ıi]n\\s*s[ıi]yah[ıi]s[ıi]/.test(txt);
 
-            if (!listOpen) {
-              if (hesabBtn) {
+            if (!listOpen && !window.__pmEmasTriedTopRight) {
+              const firstBtn = hesabBtn || topRightHesabBtn;
+              if (firstBtn) {
                 if (Date.now() - (window.__pmEmasOpenedMenuAt || 0) > 1400) {
                   window.__pmEmasOpenedMenuAt = Date.now();
-                  const clickTarget = hesabBtn.closest('button, a, li, [role="button"]') || hesabBtn;
+                  const clickTarget = firstBtn.closest('button, a, li, [role="button"]') || firstBtn;
                   clickTarget.click();
                 }
                 return { state: 'opening_account_menu', voen };
@@ -6265,9 +6277,10 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
               return { state: 'opening_account_menu', voen };
             }
 
-            const minTop = searchInp
-              ? searchInp.getBoundingClientRect().bottom - 2
-              : (hesabBtn ? hesabBtn.getBoundingClientRect().bottom : 80);
+            const refEl = (window.__pmEmasTriedTopRight && topRightHesabBtn) ? topRightHesabBtn : (searchInp || hesabBtn);
+            const refRect = refEl ? refEl.getBoundingClientRect() : null;
+            const sRect = searchInp ? searchInp.getBoundingClientRect() : null;
+            const minTop = refRect ? refRect.bottom - 2 : 80;
 
             if (!window.__pmEmasListOpenAt) window.__pmEmasListOpenAt = Date.now();
 
@@ -6281,9 +6294,11 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             const extractEmasRows = () => {
               const raw = [...document.querySelectorAll('li, a, button, [role="option"], [role="button"], .v-list-item, .list-group-item, div, span')]
                 .filter((el) => {
-                  if (!vis(el) || el.tagName === 'INPUT' || el.closest('#__pmFloatingBar')) return false;
+                  if (!vis(el) || el.tagName === 'INPUT' || el.closest('#__pmFloatingBar, #documentListTable, main table')) return false;
                   const r = el.getBoundingClientRect();
-                  if (r.left > 820 || r.top < minTop - 10) return false;
+                  const sameColAsRef = !refRect || Math.abs(r.left - refRect.left) < 420;
+                  if (sameColAsRef && r.top < minTop - 10) return false;
+                  if (!sameColAsRef && r.top < 40) return false;
                   const t = (el.innerText || '').trim();
                   if (!t || t.length > 260) return false;
                   const f = foldAz(t);
@@ -6326,7 +6341,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
               return { state: 'selecting_company', voen };
             }
 
-            if (searchInp) {
+            if (searchInp && (!window.__pmEmasTriedTopRight || (sRect && refRect && Math.abs(sRect.left - refRect.left) < 420))) {
               const curValDigits = String(searchInp.value || '').replace(/\\D/g, '');
               const listWaitElapsed = Date.now() - (window.__pmEmasListOpenAt || 0);
               if (!window.__pmEmasSearchedVoen && listWaitElapsed < 2200) {
@@ -6354,6 +6369,15 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
               if (Date.now() - (window.__pmEmasClearedSearchAt || 0) < 2200) {
                 return { state: 'searching_voen', voen };
               }
+              if (!window.__pmEmasTriedTopRight && topRightHesabBtn && topRightHesabBtn !== hesabBtn) {
+                window.__pmEmasTriedTopRight = Date.now();
+                delete window.__pmEmasListOpenAt;
+                delete window.__pmEmasSearchedVoen;
+                delete window.__pmEmasSearchedAt;
+                delete window.__pmEmasClearedSearchAt;
+                (topRightHesabBtn.closest('button, a, [role="button"]') || topRightHesabBtn).click();
+                return { state: 'opening_account_menu', voen };
+              }
               const fallbackChoices = [];
               const seenV = new Set();
               for (const el of visibleAccRows) {
@@ -6371,6 +6395,11 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
                 if (sidebarHdrHasVoen) return { state: 'authenticated' };
               }
               return { state: 'need_company_pick', voen, choices: fallbackChoices };
+            }
+            if (!window.__pmEmasTriedTopRight && topRightHesabBtn) {
+              window.__pmEmasTriedTopRight = Date.now();
+              (topRightHesabBtn.closest('button, a, [role="button"]') || topRightHesabBtn).click();
+              return { state: 'opening_account_menu', voen };
             }
             return { state: 'need_company_pick', voen, choices: [] };
           }
@@ -6973,6 +7002,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           delete window.__pmEmasSearchedVoen;
           delete window.__pmEmasSearchedAt;
           delete window.__pmEmasClearedSearchAt;
+          delete window.__pmEmasTriedTopRight;
             delete window.__pmEmasOpenedMenuAt;
             delete window.__pmEmasOpenedSidebarAt;
             delete window.__pmIsbPlatformAt;
@@ -7643,7 +7673,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
               if (edvRes?.ok) {
                 const rCnt = Number(edvRes.rowCount || 0);
                 const pLbl = edvRes.periodLabel || vergiPeriod.azLabel || 'sonuncu';
-                edvMsg = `Əvəzləşmə (${pLbl}): ${rCnt}`;
+                edvMsg = edvRes.mode === 'no_vat_in_range' ? 'ƏDV bəyannaməsi yoxdur' : `Əvəzləşmə (${pLbl}): ${rCnt}`;
                 if (edvRes.noteSummary) edvNote = edvRes.noteSummary;
                 if (edvRes.warnSummary) edvWarn = edvRes.warnSummary;
               } else if (edvRes?.error) {
