@@ -5964,6 +5964,20 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         const r = el.getBoundingClientRect();
         return r.width > 0 && r.height > 0;
       };
+      const visStrict = (el) => {
+        if (!vis(el)) return false;
+        let cur = el;
+        for (let d = 0; cur && cur.nodeType === 1 && cur !== document.documentElement && d < 14; d++, cur = cur.parentElement) {
+          const cs = getComputedStyle(cur);
+          if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) return false;
+          const cr = cur.getBoundingClientRect();
+          if ((cs.overflow === 'hidden' || cs.overflowY === 'hidden' || cs.overflowX === 'hidden') && (cr.height <= 4 || cr.width <= 4)) return false;
+          if (cs.maxHeight === '0px' && cr.height <= 4) return false;
+        }
+        const r = el.getBoundingClientRect();
+        return r.right > 2 && r.bottom > 2 && r.left < (window.innerWidth - 2);
+      };
+      const cleanMenuLabel = (s) => foldAz(s).replace(/[<>‹›«»⇄→←↓↑•·]+/g, ' ').replace(/\\s+/g, ' ').trim();
       const extractPin1Code = () => {
         const isWaitingScreen = /yoxlama\\s*kodu|təsdiq\\s*kodu|təsdiqləmə\\s*kodu|verification\\s*code|təhlükəsizlik\\s*kodu|pin1|sorğunu\\s*təsdiqlə/.test(txt);
         const explicitEls = [...document.querySelectorAll('.four-digit-info, [class*="four-digit"], [class*="verification-code"], [class*="verify-code"], [class*="check-code"], [class*="pin-code"], [data-testid*="code"]')].filter(vis);
@@ -6196,22 +6210,41 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       if (!isAuthHost && cfg.portalKey === 'emas' && (host.includes('e-social.gov.az') || host.includes('sosial.gov.az') || host === '127.0.0.1')) {
         const hasMagus = typeof window.magus?.callApi === 'function' || Boolean(document.querySelector('#documentListTable, .magus-sidebar'));
         const isEroomApp = host.includes('eroom') && !document.querySelector('a.login-button');
-        const hesabCandidates = [...document.querySelectorAll('button, a, li, div, span')]
-          .filter((el) => vis(el) && /^hesabı\\s*dəyiş$/.test(foldAz(el.innerText || '')))
+        const hesabCandidates = [...document.querySelectorAll('button, a, li, div, span, [role="button"], [tabindex]')]
+          .filter((el) => visStrict(el) && !el.closest('#__pmFloatingBar') && /^hesab[ıi]\\s*dəyiş$/.test(cleanMenuLabel(el.innerText || '')))
           .sort((a, b) => {
             const aLeft = a.getBoundingClientRect().left < 460 ? 0 : 1;
             const bLeft = b.getBoundingClientRect().left < 460 ? 0 : 1;
             if (aLeft !== bLeft) return aLeft - bLeft;
+            const aAct = (/^(A|BUTTON)$/.test(a.tagName) || a.getAttribute('role') === 'button') ? 0 : 1;
+            const bAct = (/^(A|BUTTON)$/.test(b.tagName) || b.getAttribute('role') === 'button') ? 0 : 1;
+            if (aAct !== bAct) return aAct - bAct;
             return (a.children.length - b.children.length) || ((a.innerText || '').length - (b.innerText || '').length);
           });
+        const resolveHesabClickTarget = (btn) => {
+          if (!btn) return null;
+          const act = btn.closest('a, button, [role="button"]');
+          if (act && visStrict(act) && !act.querySelector('input')) return act;
+          let cur = btn;
+          while (cur && cur.parentElement && cur.parentElement !== document.body) {
+            const p = cur.parentElement;
+            const pf = cleanMenuLabel(p.innerText || '');
+            if (/^hesab[ıi]\\s*dəyiş$/.test(pf) && visStrict(p) && p.getBoundingClientRect().height <= 76 && !p.querySelector('input')) {
+              cur = p;
+            } else {
+              break;
+            }
+          }
+          return cur;
+        };
         const hesabBtn = hesabCandidates[0] || null;
         const topRightHesabBtn = hesabCandidates.find((el) => el.getBoundingClientRect().left >= 460 && el.getBoundingClientRect().top < 140)
           || [...document.querySelectorAll('button, a, [role="button"], div, span')].find((el) => {
-            if (!vis(el) || el.closest('#__pmFloatingBar')) return false;
+            if (!visStrict(el) || el.closest('#__pmFloatingBar')) return false;
             const r = el.getBoundingClientRect();
             if (r.top > 110 || r.left < (window.innerWidth * 0.55) || r.width > 260) return false;
             const meta = foldAz([el.innerText, el.getAttribute('title'), el.getAttribute('aria-label'), el.className].filter(Boolean).join(' '));
-            return /hesabı\\s*dəyiş|hesab.*dəyiş|account.*switch|user-profile|account-menu|mdi-account-switch/.test(meta);
+            return /hesab[ıi]\\s*dəyiş|hesab.*dəyiş|account.*switch|user-profile|account-menu|mdi-account-switch/.test(meta);
           }) || null;
         const isLoggedIn = hasMagus || Boolean(hesabBtn || topRightHesabBtn) || (isEroomApp && Boolean(document.querySelector('[href*="logout"], .user-profile, .contracts-list')));
 
@@ -6230,7 +6263,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
               const hesabTop = hesabBtn.getBoundingClientRect().top;
               const headerHasVoen = [...document.querySelectorAll('div, span, p, h1, h2, h3, h4, h5, a')]
                 .some((el) => {
-                  if (!vis(el)) return false;
+                  if (!visStrict(el)) return false;
                   const r = el.getBoundingClientRect();
                   return r.left < 460 && r.bottom <= hesabTop + 8 && String(el.innerText || '').includes(voen);
                 });
@@ -6241,28 +6274,58 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
               return { state: 'selecting_company', voen };
             }
 
-            const searchInp = [...document.querySelectorAll('input')].find((el) => {
-              if (!vis(el) || el.type === 'hidden' || el.type === 'checkbox' || el.type === 'radio') return false;
-              const r = el.getBoundingClientRect();
-              const meta = foldAz([el.placeholder, el.getAttribute('aria-label'), el.name, el.id].filter(Boolean).join(' '));
-              const inAccBox = r.left < 480 || Boolean(el.closest('.modal, [role="dialog"], .dropdown-menu, .popover, .v-menu__content, .ant-dropdown, .ant-popover, header, nav, [class*="sidebar"], [class*="account"], [class*="hesab"]'));
-              if (!inAccBox || el.closest('#documentListTable, main table')) return false;
-              return /hesab\\s*üzrə\\s*axtar|hesab\\s*axtar|vöen|voen|axtar|search/.test(meta);
-            });
-            const listOpen = Boolean(searchInp) || /fiziki\\s*\\/\\s*hüquqi\\s*şəxs\\s*hesablar|hesablar[ıi]n\\s*s[ıi]yah[ıi]s[ıi]/.test(txt);
+            const findAccSearchInput = () => {
+              const cands = [...document.querySelectorAll('input')].filter((el) => {
+                if (!visStrict(el) || el.type === 'hidden' || el.type === 'checkbox' || el.type === 'radio') return false;
+                if (el.closest('#__pmFloatingBar, #documentListTable, main table')) return false;
+                const meta = foldAz([el.placeholder, el.getAttribute('aria-label'), el.name, el.id].filter(Boolean).join(' '));
+                const isAccLabel = /hesab\\s*üzrə\\s*axtar|hesab\\s*axtar|hesab.*axtar|vöen|voen|qurum|müəssisə|şirkət/.test(meta);
+                if (isAccLabel) return true;
+                const isGenericSearch = /\\baxtar\\b|\\bsearch\\b/.test(meta) && !/xidmət|xidmet|menyu|menu|sənəd|sened|qaimə|qaime|işçi|isci/.test(meta);
+                if (!isGenericSearch) return false;
+                const accScope = el.closest('.modal, [role="dialog"], .dropdown-menu, .popover, .v-menu__content, .ant-dropdown, .ant-popover, .ant-drawer, .kt-menu__submenu, [class*="submenu"], [class*="account-list"], [class*="hesab-"]');
+                if (!accScope || accScope.matches('header, nav')) return false;
+                const scopeTxt = foldAz(accScope.innerText || '');
+                return /fiziki|hüquqi|hesab|vöen|voen/.test(scopeTxt) || /\\b\\d{10}\\b/.test(accScope.innerText || '');
+              });
+              return cands[0] || null;
+            };
+            const searchInp = findAccSearchInput();
+            const hesabActEl = resolveHesabClickTarget(hesabBtn);
+            const hesabExpanded = Boolean(hesabActEl && (hesabActEl.getAttribute('aria-expanded') === 'true' || /\\bopen\\b|\\bactive\\b|\\bexpanded\\b/i.test(String(hesabActEl.closest('li, [class*="menu"]')?.className || ''))));
+            const openHeaderVisible = [...document.querySelectorAll('div, span, h1, h2, h3, h4, p, li')]
+              .some((el) => visStrict(el) && !el.closest('#__pmFloatingBar') && (el.innerText || '').length < 180 && /fiziki\\s*\\/\\s*hüquqi\\s*şəxs\\s*hesablar|hesablar[ıi]n\\s*s[ıi]yah[ıi]s[ıi]/.test(foldAz(el.innerText || '')));
+            const listOpen = Boolean(searchInp) || openHeaderVisible || (Boolean(window.__pmEmasOpenedMenuAt) && hesabExpanded);
 
             if (!listOpen && !window.__pmEmasTriedTopRight) {
-              const firstBtn = hesabBtn || topRightHesabBtn;
+              const firstBtn = resolveHesabClickTarget(hesabBtn) || resolveHesabClickTarget(topRightHesabBtn);
               if (firstBtn) {
-                if (Date.now() - (window.__pmEmasOpenedMenuAt || 0) > 1400) {
+                const elapsedSinceTry = Date.now() - (window.__pmEmasOpenedMenuAt || 0);
+                if (elapsedSinceTry > 1400) {
                   window.__pmEmasOpenedMenuAt = Date.now();
-                  const clickTarget = firstBtn.closest('button, a, li, [role="button"]') || firstBtn;
-                  clickTarget.click();
+                  const attemptNo = Number(window.__pmEmasOpenAttempt || 0) + 1;
+                  window.__pmEmasOpenAttempt = attemptNo;
+                  try { firstBtn.scrollIntoView({ block: 'center' }); } catch (_) {}
+                  if (attemptNo >= 2) {
+                    const br = firstBtn.getBoundingClientRect();
+                    if (br.width > 4 && br.height > 4) {
+                      return {
+                        state: 'emas_hardware_click',
+                        voen,
+                        point: { x: Math.round(br.left + br.width / 2), y: Math.round(br.top + br.height / 2) },
+                      };
+                    }
+                  }
+                  try {
+                    firstBtn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+                    firstBtn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+                  } catch (_) {}
+                  firstBtn.click();
                 }
                 return { state: 'opening_account_menu', voen };
               }
               const burger = [...document.querySelectorAll('button, a, [role="button"], i, svg')].find((el) => {
-                if (!vis(el)) return false;
+                if (!visStrict(el)) return false;
                 const r = el.getBoundingClientRect();
                 if (r.top > 95 || r.left > 420 || r.width > 64 || r.height > 64) return false;
                 const t = (el.innerText || '').trim();
@@ -6281,6 +6344,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             const refRect = refEl ? refEl.getBoundingClientRect() : null;
             const sRect = searchInp ? searchInp.getBoundingClientRect() : null;
             const minTop = refRect ? refRect.bottom - 2 : 80;
+            const hesabRect = hesabBtn && visStrict(hesabBtn) ? hesabBtn.getBoundingClientRect() : null;
 
             if (!window.__pmEmasListOpenAt) window.__pmEmasListOpenAt = Date.now();
 
@@ -6292,13 +6356,18 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             const targetNameTokens = foldAccName(cfg.targetCompanyName || '').split(' ').filter((w) => w.length >= 3);
 
             const extractEmasRows = () => {
-              const raw = [...document.querySelectorAll('li, a, button, [role="option"], [role="button"], .v-list-item, .list-group-item, div, span')]
+              const modalOrOverlay = [...document.querySelectorAll('.modal.show, .modal[style*="block"], [role="dialog"], .ant-modal, .ant-drawer, .v-dialog, .dropdown-menu.show, .popover, .kt-menu__submenu')]
+                .find((ov) => visStrict(ov) && /\\b\\d{10}\\b/.test(ov.innerText || '')) || null;
+              const raw = [...document.querySelectorAll('li, a, button, [role="option"], [role="button"], .v-list-item, .list-group-item, [class*="account"], [class*="company"], div, span')]
                 .filter((el) => {
-                  if (!vis(el) || el.tagName === 'INPUT' || el.closest('#__pmFloatingBar, #documentListTable, main table')) return false;
+                  if (!visStrict(el) || el.tagName === 'INPUT' || el.closest('#__pmFloatingBar, #documentListTable, main table')) return false;
                   const r = el.getBoundingClientRect();
-                  const sameColAsRef = !refRect || Math.abs(r.left - refRect.left) < 420;
-                  if (sameColAsRef && r.top < minTop - 10) return false;
-                  if (!sameColAsRef && r.top < 40) return false;
+                  const elInOverlay = Boolean(modalOrOverlay && modalOrOverlay.contains(el));
+                  if (!elInOverlay) {
+                    const aboveHesabHeader = Boolean(hesabRect && Math.abs(r.left - hesabRect.left) < 160 && r.bottom <= hesabRect.top + 4);
+                    if (aboveHesabHeader) return false;
+                    if (r.top < 40) return false;
+                  }
                   const t = (el.innerText || '').trim();
                   if (!t || t.length > 260) return false;
                   const f = foldAz(t);
@@ -6332,11 +6401,15 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             const pick = pickByVoen || (window.__pmEmasClearedSearchAt ? pickByName : null);
 
             if (pick) {
-              const parentClick = pick.closest('a, button, li, [role="option"], [role="button"]');
+              const parentClick = pick.closest('a, button, li, [role="option"], [role="button"], .v-list-item, .list-group-item, [class*="account"], [class*="company"]');
               const clickEl = (parentClick && (parentClick.innerText || '').trim().length < 280) ? parentClick : pick;
               window.__pmEmasPickedVoen = voen;
               window.__pmEmasPickedAt = Date.now();
-              clickEl.scrollIntoView({ block: 'center' });
+              try { clickEl.scrollIntoView({ block: 'center' }); } catch (_) {}
+              try {
+                clickEl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+                clickEl.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+              } catch (_) {}
               clickEl.click();
               return { state: 'selecting_company', voen };
             }
@@ -6375,7 +6448,8 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
                 delete window.__pmEmasSearchedVoen;
                 delete window.__pmEmasSearchedAt;
                 delete window.__pmEmasClearedSearchAt;
-                (topRightHesabBtn.closest('button, a, [role="button"]') || topRightHesabBtn).click();
+                delete window.__pmEmasOpenAttempt;
+                (resolveHesabClickTarget(topRightHesabBtn) || topRightHesabBtn).click();
                 return { state: 'opening_account_menu', voen };
               }
               const fallbackChoices = [];
@@ -6391,14 +6465,18 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
               }
               if (!fallbackChoices.length && cfg.allowPreloginLogout !== true) {
                 const sidebarHdrHasVoen = hesabBtn && [...document.querySelectorAll('div, span, p, h1, h2, h3, h4, h5, a')]
-                  .some((el) => vis(el) && el.getBoundingClientRect().left < 540 && el.getBoundingClientRect().bottom <= hesabBtn.getBoundingClientRect().top + 95 && String(el.innerText || '').includes(voen));
+                  .some((el) => visStrict(el) && el.getBoundingClientRect().left < 540 && el.getBoundingClientRect().bottom <= hesabBtn.getBoundingClientRect().top + 95 && String(el.innerText || '').includes(voen));
                 if (sidebarHdrHasVoen) return { state: 'authenticated' };
               }
               return { state: 'need_company_pick', voen, choices: fallbackChoices };
             }
-            if (!window.__pmEmasTriedTopRight && topRightHesabBtn) {
+            if (Date.now() - (window.__pmEmasListOpenAt || 0) < 3500) {
+              return { state: 'selecting_company', voen };
+            }
+            if (!window.__pmEmasTriedTopRight && topRightHesabBtn && topRightHesabBtn !== hesabBtn) {
               window.__pmEmasTriedTopRight = Date.now();
-              (topRightHesabBtn.closest('button, a, [role="button"]') || topRightHesabBtn).click();
+              delete window.__pmEmasListOpenAt;
+              (resolveHesabClickTarget(topRightHesabBtn) || topRightHesabBtn).click();
               return { state: 'opening_account_menu', voen };
             }
             return { state: 'need_company_pick', voen, choices: [] };
@@ -7004,6 +7082,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           delete window.__pmEmasClearedSearchAt;
           delete window.__pmEmasTriedTopRight;
             delete window.__pmEmasOpenedMenuAt;
+            delete window.__pmEmasOpenAttempt;
             delete window.__pmEmasOpenedSidebarAt;
             delete window.__pmIsbPlatformAt;
             delete window.__pmIsbPlatformEntryAt;
@@ -7080,14 +7159,20 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             delete window.__pmAsanFilledKey;
             delete window.__pmAsanSubmitAt;
             delete window.__pmAsanSubmitRetries;
+            delete window.__pmAuthHttpSentAt;
+            window.__pmAuthPendingReqs = 0;
             delete window.__pmPickedVoenKey;
             delete window.__pmPickedVoenAt;
             delete window.__pmVoenSearched;
             delete window.__pmEmasPickedVoen;
             delete window.__pmEmasPickedAt;
+            delete window.__pmEmasListOpenAt;
             delete window.__pmEmasSearchedVoen;
             delete window.__pmEmasSearchedAt;
+            delete window.__pmEmasClearedSearchAt;
+            delete window.__pmEmasTriedTopRight;
             delete window.__pmEmasOpenedMenuAt;
+            delete window.__pmEmasOpenAttempt;
             delete window.__pmEmasOpenedSidebarAt;
             delete window.__pmIsbPlatformAt;
             delete window.__pmIsbPlatformEntryAt;
@@ -7104,19 +7189,21 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         continue;
       }
 
-      if (res?.state === 'isb_hardware_click' && res.point) {
-        const stepMsg = `VÖEN (${comp.voen}) seçilir...`;
-        if (lastStepNote !== 'selecting_company') {
-          lastStepNote = 'selecting_company';
+      if ((res?.state === 'isb_hardware_click' || res?.state === 'emas_hardware_click') && res.point) {
+        const isMenuOpen = res.state === 'emas_hardware_click';
+        const stepMsg = isMenuOpen ? '«Hesabı dəyiş» açılır...' : `VÖEN (${comp.voen}) seçilir...`;
+        const noteKey = isMenuOpen ? 'opening_account_menu' : 'selecting_company';
+        if (lastStepNote !== noteKey) {
+          lastStepNote = noteKey;
           await syncReport({ status: 'running', verificationCode: '', steps: { auth: stepMsg }, message: `${comp.name}: ${stepMsg}`, logLine: `${portalKey.toUpperCase()}: ${stepMsg}` });
         }
         try {
-          win.webContents.focus();
+          if (win.isVisible()) win.webContents.focus();
           const x = Math.max(4, Math.round(Number(res.point.x || 0)));
           const y = Math.max(4, Math.round(Number(res.point.y || 0)));
           win.webContents.sendInputEvent({ type: 'mouseMove', x, y });
           win.webContents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
-          await sleepInterruptible(50, expectedLocalGen);
+          await sleepInterruptible(60, expectedLocalGen);
           if (win && !win.isDestroyed()) {
             win.webContents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
           }
@@ -7124,7 +7211,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             await win.webContents.executeJavaScript(`try { const jq = window.jQuery || window.$; if (jq && jq('.select2-hidden-accessible').length) jq('.select2-hidden-accessible').select2('open'); } catch (_) {}`).catch(() => {});
           }
         } catch (_) {}
-        if (!(await sleepInterruptible(800, expectedLocalGen))) {
+        if (!(await sleepInterruptible(850, expectedLocalGen))) {
           return { ok: false, aborted: expectedLocalGen === localSyncGen, superseded: expectedLocalGen !== localSyncGen };
         }
         continue;
