@@ -2000,7 +2000,7 @@ async function loadCompanies() {
           <div class="row" style="gap:5px;justify-content:flex-end;grid-column:1 / -1;">
             <button class="btn sm" data-close-cred-details type="button" style="margin-right:auto;" title="Bağla (ESC)">← Geri</button>
             <button class="btn primary sm" data-save-creds="${c.id}" type="button" title="ASAN məlumatlarını şifrəli saxla">💾 Saxla</button>
-            <button class="btn sm" data-open-folder="${c.id}" type="button">📁 Papka</button>
+            <button class="btn sm" data-open-folder="${c.id}" type="button" title="Bu şirkətin baza (.db), backup və yüklənmiş portal sənədləri saxlanan qovluğunu aç">📁 Baza və Sənəd Qovluğu</button>
             <button class="btn warn sm" data-del-comp="${c.id}" type="button">🗑 Sil</button>
           </div>
         </div>
@@ -4418,7 +4418,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         html: `
           <div class="card" style="background:#FFF8E6; border-color:#E6C980;">
             <div><strong>Şirkət:</strong> ${esc(comp.name)} (VÖEN: <code>${esc(comp.voen)}</code>)</div>
-            <div style="margin-top:4px;"><strong>Papka:</strong> <code>${esc(comp.db_dir)}</code></div>
+            <div style="margin-top:4px;"><strong>Baza və Sənəd Qovluğu:</strong> <code>${esc(comp.db_dir)}</code></div>
             <div style="margin-top:4px;"><strong>Məlumat sayı:</strong> ${comp.docCount || 0} sənəd</div>
           </div>
           <label style="display:flex;align-items:center;gap:8px;margin-bottom:14px;cursor:pointer;">

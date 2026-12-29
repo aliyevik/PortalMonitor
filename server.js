@@ -493,7 +493,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && p === '/api/companies/open-folder') {
       const b = await readJsonBody(req);
       const comp = db.getCompanyRow(b.companyId);
-      if (!comp || !fs.existsSync(comp.db_dir)) throw new Error('Şirkət papkası tapılmadı.');
+      if (!comp || !fs.existsSync(comp.db_dir)) throw new Error('Şirkətin baza və sənəd qovluğu tapılmadı.');
       execFile('explorer.exe', [comp.db_dir], () => {});
       return sendJson(res, 200, { ok: true, dir: comp.db_dir });
     }
