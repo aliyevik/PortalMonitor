@@ -3675,21 +3675,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
-  // Layout switcher (Bento vs 5-Sütun)
-  const applyLayoutMode = (mode) => {
-    const grid = $('#hubColumnsGrid');
-    const clean = mode === 'columns' ? 'columns' : 'bento';
-    if (grid) {
-      grid.classList.toggle('layout-bento', clean === 'bento');
-      grid.classList.toggle('layout-columns', clean === 'columns');
-    }
-    $$('.layout-toggle-btn').forEach((b) => b.classList.toggle('active', b.dataset.layout === clean));
-    localStorage.setItem('pm_layout_mode', clean);
-  };
-  applyLayoutMode(localStorage.getItem('pm_layout_mode') || 'bento');
-  $$('.layout-toggle-btn').forEach((btn) => {
-    btn.addEventListener('click', () => applyLayoutMode(btn.dataset.layout));
-  });
+  // Default Bento grid layout
+  const hubGrid = $('#hubColumnsGrid');
+  if (hubGrid) {
+    hubGrid.classList.add('layout-bento');
+    hubGrid.classList.remove('layout-columns');
+  }
 
   // Theme switcher (Light / Dark)
   const applyTheme = (theme) => {
