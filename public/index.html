@@ -24,14 +24,11 @@
             </span>
             <span class="brand-meta">
               <span class="brand-title">PortalMonitor</span>
-              <span class="brand-sub">v3.4.8 · Desktop App</span>
+              <span class="brand-sub">v3.4.9 · Desktop App</span>
             </span>
           </button>
 
           <button id="btnBackToHub" class="btn sm back-hub-btn hidden" type="button" title="Əvvəlki açılmış hissəyə qayıt (ESC)">← Geri</button>
-          <span class="topbar-divider"></span>
-          <span class="topbar-page-title" id="topbarTitle">Komanda Mərkəzi</span>
-          <span id="rpaStagePill" class="pill stage-pill">Hazır</span>
         </div>
 
         <div class="cmd-right">
@@ -128,10 +125,6 @@
                 <input id="syncDateTo" type="date" aria-label="Son tarix" title="Müstəqil son tarix" />
                 <button id="btnClearSyncDates" class="period-clear-btn hidden" type="button" title="Tarix aralığını təmizlə (İl seçiminə qayıt)">✕</button>
               </div>
-              <label class="bg-mode-pill" title="Yeniləmə zamanı portal pəncərəsi gizli işləsin">
-                <input id="chkBgSyncMode" type="checkbox" checked />
-                <span>🔇 Alt fonda gizli</span>
-              </label>
               <button class="btn sm nav-item" data-tab="dashboard" data-title="Detallı Dashboard" type="button">📊 Tarixçə</button>
               <button class="btn sm nav-item" data-tab="docs" data-portal="" data-doctype="" data-title="Bütün sənədlər" type="button">
                 📁 Bütün sənədlər <span class="mini-count" id="badgeAllDocs">0</span>
@@ -189,12 +182,12 @@
           </div>
         </div>
 
-        <!-- CANLI ALT-FON SİNXRONİZASİYA ZOLAĞI -->
+        <!-- CANLI SİNXRONİZASİYA ZOLAĞI -->
         <aside id="bgSyncPanel" class="sync-strip-card">
           <div class="sync-strip-top">
             <div class="sync-strip-title-row">
               <span id="bgSyncIndicator" class="sync-live-indicator is-idle"></span>
-              <strong class="sync-strip-heading">Alt-Fon Sinxronizasiya</strong>
+              <strong class="sync-strip-heading">Sinxronizasiya</strong>
               <span id="bgSyncBadge" class="pill">Hazır</span>
               <span id="bgSyncTimerPill" class="pill sync-timer-pill hidden" title="Prosesin keçən vaxtı">⏱ 00:00</span>
               <div id="bgSyncActiveInfo" class="hidden sync-active-inline">

@@ -77,6 +77,165 @@
     { key: 'advanceAmount', title: 'Avans Məbləği', align: 'right', type: 'optNum' },
   ];
 
+  const EVEZ_INVOICE_COLUMNS = [
+    { key: 'evezOffsetAmount', title: 'Əvəzləşən məbləğ', align: 'right', type: 'optNum' },
+    { key: 'evezOffsetStatus', title: 'Əvəzləşmə statusu', align: 'center', type: 'select' },
+  ];
+
+  function normEvezInvoiceNo(raw) {
+    return String(raw || '')
+      .trim()
+      .replace(/İ/g, 'I')
+      .replace(/ı/g, 'I')
+      .toUpperCase()
+      .replace(/[\s\-_]+/g, '');
+  }
+
+  function firstPresentNum(...vals) {
+    for (const v of vals) {
+      if (v === null || v === undefined || v === '') continue;
+      const n = toNum(v, NaN);
+      if (Number.isFinite(n)) return n;
+    }
+    return null;
+  }
+
+  function buildEvezlesmeIndex(evezDocs = []) {
+    const byDocNo = new Map();
+    const seenRowKeys = new Set();
+    const periods = new Set();
+    let total = 0;
+
+    for (const d of evezDocs) {
+      if (!d || d.portal !== 'vergi' || d.doc_type !== 'vergi_evezlesen') continue;
+      let pld = {};
+      try {
+        pld = typeof d.payload_json === 'string' ? JSON.parse(d.payload_json || '{}') : (d.payload_json || {});
+      } catch (_) {}
+
+      const serialPart = String(pld['Qaimənin seriyası'] || pld.seriya || '').trim();
+      const numPart = String(pld['Qaimənin nömrəsi'] || pld.nomre || '').trim();
+      const rawNo = serialPart || numPart ? `${serialPart}${numPart}` : String(d.doc_no || '').trim();
+      const key = normEvezInvoiceNo(rawNo);
+      const docKey = normEvezInvoiceNo(d.doc_no);
+      const matchKey = key || docKey;
+      if (!matchKey) continue;
+
+      const period = String(pld['ƏDV dövrü'] || d.doc_date || '').trim();
+      const dedupId = d.id ? `id:${d.id}` : `${matchKey}::${period}`;
+      if (seenRowKeys.has(dedupId)) continue;
+      seenRowKeys.add(dedupId);
+
+      total++;
+      if (pld['ƏDV dövrü']) periods.add(String(pld['ƏDV dövrü']).trim());
+
+      const paidVat = firstPresentNum(
+        pld['Ödənilmiş ƏDV məbləği,manatla'],
+        pld['Ödənilmiş ƏDV məbləği, manatla'],
+        pld['Ödənilmiş ƏDV məbləği'],
+        pld.paidVat
+      );
+      const evVat = firstPresentNum(
+        pld['ƏDV məbləği,manatla'],
+        pld['ƏDV məbləği, manatla'],
+        pld['ƏDV məbləği'],
+        pld.vat
+      );
+      const paidTot = firstPresentNum(
+        pld['Ödənilmiş ümumi məbləğ,manatla'],
+        pld['Ödənilmiş ümumi məbləğ, manatla'],
+        pld['Ödənilmiş ümumi məbləğ'],
+        pld.paidTotal
+      );
+      const evTot = firstPresentNum(
+        pld['Ümumi məbləğ,manatla'],
+        pld['Ümumi məbləğ, manatla'],
+        pld['Ümumi məbləğ'],
+        pld.totalAmount
+      );
+
+      let entry = byDocNo.get(matchKey);
+      if (!entry) {
+        entry = { paidVat: 0, evVat: 0, paidTot: 0, evTot: 0, periods: [], count: 0 };
+        byDocNo.set(matchKey, entry);
+      }
+      entry.paidVat += paidVat != null ? paidVat : 0;
+      entry.evVat = Math.max(entry.evVat, evVat != null ? evVat : 0);
+      entry.paidTot += paidTot != null ? paidTot : 0;
+      entry.evTot = Math.max(entry.evTot, evTot != null ? evTot : 0);
+      if (period && !entry.periods.includes(period)) entry.periods.push(period);
+      entry.count++;
+
+      if (docKey && docKey !== matchKey && !byDocNo.has(docKey)) {
+        byDocNo.set(docKey, entry);
+      }
+    }
+
+    return { byDocNo, total, periods: [...periods] };
+  }
+
+  function getInvoiceEvezlesmeState(doc, invRec = null, evezIndex = null) {
+    if (!doc || doc.doc_type !== 'gelen_qaime') return null;
+    const round4 = (n) => (Number.isFinite(n) ? Math.round(n * 10000) / 10000 : 0);
+    const invVatRaw = toNum(invRec?.vat, 0);
+
+    if (!evezIndex || !evezIndex.total) {
+      return {
+        ready: false,
+        statusKey: 'uncollected',
+        statusLabel: '',
+        offsetAmount: null,
+        invoiceVat: round4(invVatRaw),
+        targetVat: round4(invVatRaw),
+        evVat: 0,
+        periods: [],
+        tooltip: 'Əvəzləşmə sənədləri hələ yığılmayıb',
+      };
+    }
+
+    const k1 = normEvezInvoiceNo(invRec?.fullSerial || doc.doc_no);
+    const k2 = normEvezInvoiceNo(`${invRec?.serialPrefix || ''}${invRec?.invoiceNumber || ''}`);
+    const k3 = normEvezInvoiceNo(doc.doc_no);
+    const entry = (k1 && evezIndex.byDocNo.get(k1))
+      || (k2 && evezIndex.byDocNo.get(k2))
+      || (k3 && evezIndex.byDocNo.get(k3))
+      || null;
+
+    const paidVat = entry ? round4(entry.paidVat) : 0;
+    const evVat = entry ? round4(entry.evVat) : 0;
+    const targetVat = invVatRaw > 0 ? invVatRaw : evVat;
+    const targetRounded = Math.round(targetVat * 100) / 100;
+
+    let statusKey = 'none';
+    let statusLabel = 'Əvəzləşməyib';
+    if (entry && paidVat > 0) {
+      if (targetRounded <= 0 || paidVat >= targetRounded - 0.025) {
+        statusKey = 'full';
+        statusLabel = 'Əvəzləşib';
+      } else {
+        statusKey = 'partial';
+        statusLabel = 'Qismən Əvəzləşib';
+      }
+    }
+
+    const perText = entry?.periods?.length ? ` · Dövr: ${entry.periods.join(', ')}` : '';
+    const tooltip = entry && paidVat > 0
+      ? `${statusLabel}: ${paidVat.toFixed(2)} ₼${targetVat > 0 ? ` / Qaimə ƏDV: ${targetVat.toFixed(2)} ₼` : ''}${perText}`
+      : `Əvəzləşməyib${invVatRaw > 0 ? ` (Qaimə ƏDV: ${invVatRaw.toFixed(2)} ₼)` : ''}`;
+
+    return {
+      ready: true,
+      statusKey,
+      statusLabel,
+      offsetAmount: paidVat,
+      invoiceVat: round4(invVatRaw),
+      targetVat: round4(targetVat),
+      evVat,
+      periods: entry?.periods || [],
+      tooltip,
+    };
+  }
+
   function toNum(v, fallback = 0) {
     if (v == null || v === '') return fallback;
     if (typeof v === 'number') return Number.isFinite(v) ? v : fallback;
@@ -276,6 +435,7 @@
     INVOICE_STATUS_LABELS,
     INVOICE_KIND_LABELS,
     FULL_INVOICE_COLUMNS,
+    EVEZ_INVOICE_COLUMNS,
     toNum,
     fmtInvoiceDateDash,
     splitSerialNumber,
@@ -283,5 +443,8 @@
     fmtInvoiceTypeAz,
     fmtInvoiceKindAz,
     extractFullInvoiceRecord,
+    normEvezInvoiceNo,
+    buildEvezlesmeIndex,
+    getInvoiceEvezlesmeState,
   };
 }));

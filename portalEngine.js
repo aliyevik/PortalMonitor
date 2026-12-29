@@ -7051,7 +7051,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         const initChoices = Array.isArray(res.choices) ? res.choices : [];
         let lastPickKey = initChoices.map((c) => c.voen).join(',');
         const msg = res.state === 'captcha'
-          ? `${comp.name}: Portal CAPTCHA / əlavə təsdiq tələb edir — alt-fonda gözlənilir.`
+          ? `${comp.name}: Portal CAPTCHA / əlavə təsdiq tələb edir — cavab gözlənilir.`
           : (res.state === 'missing_creds'
             ? `${comp.name}: ASAN İmza nömrəsi və ya İD saxlanmayıb — «Pəncərəni göstər» ilə daxil olun.`
             : (initChoices.length

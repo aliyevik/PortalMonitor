@@ -507,7 +507,8 @@ const server = http.createServer(async (req, res) => {
       const companyId = Number(u.searchParams.get('companyId') || 0);
       const portal = u.searchParams.get('portal') || null;
       const docType = u.searchParams.get('docType') || null;
-      return sendJson(res, 200, { ok: true, documents: db.listDocuments(companyId, portal, docType) });
+      const limit = Math.min(10000, Math.max(100, Number(u.searchParams.get('limit') || 5000)));
+      return sendJson(res, 200, { ok: true, documents: db.listDocuments(companyId, portal, docType, limit) });
     }
     if (req.method === 'DELETE' && p === '/api/documents') {
       const companyId = Number(u.searchParams.get('companyId') || 0);
@@ -1750,9 +1751,13 @@ const server = http.createServer(async (req, res) => {
       const isbRefDocs = companyId && (!portal || portal === 'emas' || String(docType || '').startsWith('emas_'))
         ? db.listDocuments(companyId, 'isb', 'isb_isciler', 5000)
         : [];
+      const evezRefDocs = companyId && (!portal || portal === 'vergi') && (!docType || docType === 'gelen_qaime')
+        ? db.listDocuments(companyId, 'vergi', 'vergi_evezlesen', 5000)
+        : [];
       const buf = await excelExporter.generateExcelBuffer({
         docs,
         isbRefDocs,
+        evezRefDocs,
         portal,
         docType,
         company,

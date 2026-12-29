@@ -642,6 +642,18 @@ function fmtStatus(s) {
 }
 
 let companyIsbInsuranceIndex = { byContract: new Map(), byPin: new Map(), byName: new Map(), total: 0 };
+let companyEvezlesmeIndex = { byDocNo: new Map(), total: 0, periods: [] };
+
+function renderEvezBadgeHtml(evezState) {
+  if (!evezState || !evezState.ready) {
+    const ttl = evezState?.tooltip || 'Əvəzləşmə sənədləri hələ yığılmayıb';
+    return `<span class="evez-pill evez-pending" title="${esc(ttl)}">—</span>`;
+  }
+  const cls = evezState.statusKey === 'full'
+    ? 'evez-full'
+    : (evezState.statusKey === 'partial' ? 'evez-partial' : 'evez-none');
+  return `<span class="evez-pill ${cls}" title="${esc(evezState.tooltip || evezState.statusLabel)}">${esc(evezState.statusLabel)}</span>`;
+}
 
 function foldAzLowerStr(s) {
   return String(s || '').replace(/İ/g, 'i').toLowerCase().replace(/\u0307/g, '').trim();
@@ -1194,11 +1206,24 @@ function summarizeFilteredTotals(items) {
   let isbIscilerCount = 0;
   let isbUninsuredCount = 0;
   let emasUninsuredCount = 0;
+  let evezReadyCount = 0;
+  let evezFullCount = 0;
+  let evezPartialCount = 0;
+  let evezNoneCount = 0;
+  let evezOffsetSum = 0;
 
   for (const it of items) {
     const pld = it.pld || {};
     const meta = it.meta || getGenericDocMeta(it.doc, pld);
     const insState = it.insState ?? getEmployeeInsuranceState(it.doc, pld);
+    const evezState = it.evezState;
+    if (evezState?.ready) {
+      evezReadyCount++;
+      evezOffsetSum += Number(evezState.offsetAmount || 0);
+      if (evezState.statusKey === 'full') evezFullCount++;
+      else if (evezState.statusKey === 'partial') evezPartialCount++;
+      else evezNoneCount++;
+    }
     if (it.doc?.portal === 'isb' && it.doc?.doc_type === 'isb_isciler') {
       isbIscilerCount++;
       if (insState === 'uninsured') isbUninsuredCount++;
@@ -1228,6 +1253,11 @@ function summarizeFilteredTotals(items) {
     isbUninsuredCount,
     isbInsuredCount: Math.max(0, isbIscilerCount - isbUninsuredCount),
     emasUninsuredCount,
+    evezReadyCount,
+    evezFullCount,
+    evezPartialCount,
+    evezNoneCount,
+    evezOffsetSum,
   };
 }
 
@@ -1293,6 +1323,11 @@ function buildPrintableDocsListHtml(items, heading, pdfMode = false, opts = {}) 
   if (tot.invCount > 0) {
     totParts.push(`Qaimələr — ƏDV-siz: <strong>${tot.sumCost.toFixed(2)} ₼</strong>`, `ƏDV: <strong>${tot.sumVat.toFixed(2)} ₼</strong>`, `Yekun: <strong>${tot.sumTot.toFixed(2)} ₼</strong>`);
   }
+  if (tot.evezReadyCount > 0) {
+    totParts.push(
+      `Əvəzləşmə — <span style="color:#166534;font-weight:700;">Əvəzləşib: ${tot.evezFullCount}</span>, <span style="color:#854D0E;font-weight:700;">Qismən: ${tot.evezPartialCount}</span>, <span style="color:#991B1B;font-weight:700;">Əvəzləşməyib: ${tot.evezNoneCount}</span> (Cəmi: <strong>${tot.evezOffsetSum.toFixed(2)} ₼</strong>)`
+    );
+  }
   if (tot.emasSalCount > 0) totParts.push(`ƏMAS aylıq əməkhaqqı cəmi (${tot.emasSalCount}): <strong>${tot.emasSalSum.toFixed(2)} ₼</strong>`);
   if (tot.emasUninsuredCount > 0) totParts.push(`ƏMAS sığortasız işçi: <strong style="color:#DC2626;">${tot.emasUninsuredCount}</strong>`);
   if (tot.isbIscilerCount > 0) {
@@ -1300,14 +1335,27 @@ function buildPrintableDocsListHtml(items, heading, pdfMode = false, opts = {}) 
   }
   if (tot.genNumCount > 0) totParts.push(`Digər sənədlər cəmi (${tot.genNumCount}): <strong>${tot.genNumSum.toFixed(2)} ₼</strong>`);
 
+  const showIncomingEvezCompact = items.some((it) => it.doc?.doc_type === 'gelen_qaime') && items.every((it) => it.doc?.doc_type === 'gelen_qaime');
+  const printEvezBadge = (evezState) => {
+    if (!evezState || !evezState.ready) return '—';
+    const stMap = {
+      full: 'background:#DCFCE7;color:#166534;border:1px solid #86EFAC;',
+      partial: 'background:#FEF9C3;color:#854D0E;border:1px solid #FDE047;',
+      none: 'background:#FEE2E2;color:#991B1B;border:1px solid #FCA5A5;',
+    };
+    return `<span style="${stMap[evezState.statusKey] || ''}padding:2px 7px;border-radius:999px;font-weight:700;white-space:nowrap;">${esc(evezState.statusLabel)}</span>`;
+  };
+
   let theadHtml = `<tr>
-        <th style="text-align:right;">№</th><th>Portal</th><th>Növ</th><th>Sənəd №</th><th>Tarix</th><th>Qarşı tərəf</th><th>Məbləğ / Tərkib</th><th>Status</th>
+        <th style="text-align:right;">№</th><th>Portal</th><th>Növ</th><th>Sənəd №</th><th>Tarix</th><th>Qarşı tərəf</th><th>Məbləğ / Tərkib</th><th>Status</th>${showIncomingEvezCompact ? '<th>Əvəzləşən məbləğ</th><th>Əvəzləşmə statusu</th>' : ''}
       </tr>`;
   let rowsHtml = '';
   if (fullMode) {
-    const cols = window.PMInvoiceFields.FULL_INVOICE_COLUMNS;
+    const baseCols = window.PMInvoiceFields.FULL_INVOICE_COLUMNS;
+    const hasIncomingFull = items.some((it) => it.doc?.doc_type === 'gelen_qaime');
+    const cols = hasIncomingFull ? [...baseCols, ...(window.PMInvoiceFields.EVEZ_INVOICE_COLUMNS || [])] : baseCols;
     theadHtml = `<tr>${cols.map((c) => `<th>${esc(c.title)}</th>`).join('')}</tr>`;
-    const sums = { excise: 0, costWithoutVat: 0, vat: 0, vat18: 0, withoutVat: 0, vatFree: 0, zeroVat: 0, roadTax: 0, amount: 0, advanceAmount: 0 };
+    const sums = { excise: 0, costWithoutVat: 0, vat: 0, vat18: 0, withoutVat: 0, vatFree: 0, zeroVat: 0, roadTax: 0, amount: 0, advanceAmount: 0, evezOffsetAmount: 0 };
     const invItems = items.filter((it) => it.invRec);
     rowsHtml = invItems.length
       ? invItems.map((it, idx) => {
@@ -1315,6 +1363,7 @@ function buildPrintableDocsListHtml(items, heading, pdfMode = false, opts = {}) 
         for (const k of Object.keys(sums)) sums[k] += Number(rec[k] || 0);
         return `<tr>${cols.map((c) => {
           if (c.key === 'rowNo') return `<td style="text-align:center;">${idx + 1}</td>`;
+          if (c.key === 'evezOffsetStatus') return `<td style="text-align:center;white-space:nowrap;">${printEvezBadge(it.evezState)}</td>`;
           if (c.type === 'num') return `<td style="text-align:right;white-space:nowrap;">${esc(fmtInvoiceNumUI(rec[c.key]))}</td>`;
           if (c.type === 'optNum') return `<td style="text-align:right;white-space:nowrap;">${rec[c.key] != null ? esc(fmtInvoiceNumUI(rec[c.key])) : ''}</td>`;
           const alignStyle = c.align === 'center' ? 'text-align:center;white-space:nowrap;' : '';
@@ -1323,6 +1372,7 @@ function buildPrintableDocsListHtml(items, heading, pdfMode = false, opts = {}) 
       }).join('')
         + `<tr style="background:#E2ECF8;font-weight:700;">${cols.map((c) => {
           if (c.key === 'name') return `<td>CƏMİ (${invItems.length} qaimə)</td>`;
+          if (c.key === 'evezOffsetAmount' && companyEvezlesmeIndex.total <= 0) return '<td></td>';
           if (c.type === 'num' || c.type === 'optNum') return `<td style="text-align:right;white-space:nowrap;">${esc(fmtInvoiceNumUI(sums[c.key]))}</td>`;
           return '<td></td>';
         }).join('')}</tr>`
@@ -1335,11 +1385,17 @@ function buildPrintableDocsListHtml(items, heading, pdfMode = false, opts = {}) 
         const insState = it.insState ?? getEmployeeInsuranceState(d, it.pld || {});
         const isUnins = insState === 'uninsured';
         const rowStyle = isUnins ? ' style="background:#FEE2E2;color:#7F1D1D;"' : '';
-        const statusCell = isUnins
+        let statusCell = isUnins
           ? (d.portal === 'isb'
             ? `<span style="background:#DC2626;color:#FFFFFF;padding:2px 7px;border-radius:999px;font-weight:700;">${esc(fmtStatus(d.status))}</span>`
             : `${esc(fmtStatus(d.status))} <span style="background:#DC2626;color:#FFFFFF;padding:2px 7px;border-radius:999px;font-weight:700;">Sığortasız</span>`)
           : esc(fmtStatus(d.status));
+        if (!showIncomingEvezCompact && it.evezState?.ready) {
+          statusCell += ` ${printEvezBadge(it.evezState)}`;
+        }
+        const evezCells = showIncomingEvezCompact
+          ? `<td style="text-align:right;white-space:nowrap;">${it.evezState?.ready ? `${fmtInvoiceNumUI(it.evezState.offsetAmount)} ₼` : '—'}</td><td style="text-align:center;white-space:nowrap;">${printEvezBadge(it.evezState)}</td>`
+          : '';
         return `<tr${rowStyle}>
           <td style="text-align:right;white-space:nowrap;${isUnins ? 'border-left:4px solid #DC2626;' : ''}">${idx + 1}</td>
           <td>${esc(String(d.portal || '').toUpperCase())}</td>
@@ -1349,9 +1405,10 @@ function buildPrintableDocsListHtml(items, heading, pdfMode = false, opts = {}) 
           <td>${esc(getDocCounterpartyDisplay(d, it.pld || {}))}</td>
           <td>${esc(meta.infoText || '')}</td>
           <td>${statusCell}</td>
+          ${evezCells}
         </tr>`;
       }).join('')
-      : '<tr><td colspan="8" style="text-align:center;color:#666;">Siyahıda sənəd yoxdur</td></tr>';
+      : `<tr><td colspan="${showIncomingEvezCompact ? 10 : 8}" style="text-align:center;color:#666;">Siyahıda sənəd yoxdur</td></tr>`;
   }
 
   return `<!DOCTYPE html>
@@ -1372,6 +1429,7 @@ function buildPrintableDocsListHtml(items, heading, pdfMode = false, opts = {}) 
     th, td { border: 1px solid #B8C9DE; padding: ${fullMode ? '3px 4px' : '5px 7px'}; text-align: left; vertical-align: top; }
     th { background: ${fullMode ? '#2F6396' : '#0B2E59'}; color: #fff; font-weight: 600; }
     tr:nth-child(even) td { background: #F6F9FD; }
+    * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
     @media print { .no-print { display: none !important; } body { padding: 0; } }
   </style>
 </head>
@@ -1911,7 +1969,7 @@ async function loadCompanies() {
           <div class="comp-v3-sync">Son yeniləmə: ${syncInfo}</div>
         </div>
         <div class="comp-v3-actions">
-          <button class="btn ok sm" data-sync-comp="${c.id}" type="button" title="Bu bazanın portal məlumatlarını alt-fonda topla">📥 Məlumatı Topla</button>
+          <button class="btn ok sm" data-sync-comp="${c.id}" type="button" title="Bu bazanın portal məlumatlarını topla">📥 Məlumatı Topla</button>
           <button class="btn primary sm" data-switch-comp="${c.id}" ${isAct ? 'disabled' : ''}>${isAct ? 'Seçilib' : 'Keç'}</button>
         </div>
       </div>
@@ -2071,6 +2129,8 @@ let colFilters = {
   counterparty: '',
   amount: '',
   status: '',
+  evezOffsetAmount: '',
+  evezOffsetStatus: '',
 };
 function createEmptyFullColFilters() {
   return {
@@ -2079,6 +2139,7 @@ function createEmptyFullColFilters() {
     excise: '', costWithoutVat: '', vat: '', vat18: '', withoutVat: '',
     vatFree: '', zeroVat: '', roadTax: '', amount: '', reason: '',
     advanceSerial: '', advanceNumber: '', advanceAmount: '',
+    evezOffsetAmount: '', evezOffsetStatus: '',
   };
 }
 let fullColFilters = createEmptyFullColFilters();
@@ -2088,6 +2149,26 @@ const EXCLUDED_DOC_STATUS_SET = new Set(['deleted', 'canceled', 'deletedBySystem
 
 function isInvoiceDocRow(doc, pld) {
   return Boolean(doc && (doc.doc_type === 'gelen_qaime' || doc.doc_type === 'geden_qaime' || pld?.fullInvoice));
+}
+
+function hasIncomingDocsInCurrentView() {
+  const dt = $('#filterDocType')?.value || '';
+  if (dt === 'gelen_qaime') return true;
+  if (dt && dt !== 'gelen_qaime') return false;
+  return loadedDocsCache.some((d) => d.doc_type === 'gelen_qaime');
+}
+
+function isIncomingEvezColsActive(fullMode = false) {
+  const dt = $('#filterDocType')?.value || '';
+  if (dt === 'gelen_qaime') return true;
+  if (fullMode) return loadedDocsCache.some((d) => d.doc_type === 'gelen_qaime');
+  return loadedDocsCache.length > 0 && loadedDocsCache.every((d) => d.doc_type === 'gelen_qaime');
+}
+
+function getActiveFullInvoiceCols() {
+  const baseCols = window.PMInvoiceFields?.FULL_INVOICE_COLUMNS || [];
+  if (!isIncomingEvezColsActive(true)) return baseCols;
+  return [...baseCols, ...(window.PMInvoiceFields?.EVEZ_INVOICE_COLUMNS || [])];
 }
 
 function hasInvoiceDocsInCurrentView() {
@@ -2106,6 +2187,10 @@ function syncInvoiceViewSwitchUi() {
   if (!wrap) return;
   const show = hasInvoiceDocsInCurrentView() && Boolean(window.PMInvoiceFields);
   wrap.classList.toggle('hidden', !show);
+  const fullBtn = $('#btnViewFull');
+  if (fullBtn) {
+    fullBtn.textContent = hasIncomingDocsInCurrentView() ? 'Tam (26 sütun)' : 'Tam (24 sütun)';
+  }
   $$('[data-doc-view-mode]').forEach((b) => {
     b.classList.toggle('active', b.dataset.docViewMode === invoiceViewMode);
   });
@@ -2163,8 +2248,20 @@ function getParsedDocRows() {
     const invRec = isInvoiceDocRow(d, pld) && window.PMInvoiceFields
       ? window.PMInvoiceFields.extractFullInvoiceRecord(d, pld, idx)
       : null;
+    const evezState = d.doc_type === 'gelen_qaime' && window.PMInvoiceFields
+      ? window.PMInvoiceFields.getInvoiceEvezlesmeState(d, invRec, companyEvezlesmeIndex)
+      : null;
     if (invRec) {
-      meta.searchText = `${meta.searchText} ${invRec.voen} ${invRec.name} ${invRec.invType} ${invRec.statusLabel} ${invRec.invDate} ${invRec.serialPrefix} ${invRec.invoiceNumber} ${invRec.kindLabel} ${invRec.mainNote} ${invRec.extraNote} ${invRec.reason} ${invRec.advanceSerial} ${invRec.advanceNumber}`.toLowerCase();
+      if (evezState) {
+        invRec.evezOffsetAmount = evezState.ready ? evezState.offsetAmount : null;
+        invRec.evezOffsetStatus = evezState.ready ? evezState.statusLabel : '—';
+      } else {
+        invRec.evezOffsetAmount = null;
+        invRec.evezOffsetStatus = '—';
+      }
+      meta.searchText = `${meta.searchText} ${invRec.voen} ${invRec.name} ${invRec.invType} ${invRec.statusLabel} ${invRec.invDate} ${invRec.serialPrefix} ${invRec.invoiceNumber} ${invRec.kindLabel} ${invRec.mainNote} ${invRec.extraNote} ${invRec.reason} ${invRec.advanceSerial} ${invRec.advanceNumber} ${invRec.evezOffsetStatus || ''}`.toLowerCase();
+    } else if (evezState?.ready) {
+      meta.searchText = `${meta.searchText} ${evezState.statusLabel}`.toLowerCase();
     }
     const insState = getEmployeeInsuranceState(d, pld);
     if (d.portal === 'emas' && insState === 'uninsured') {
@@ -2172,7 +2269,7 @@ function getParsedDocRows() {
     } else if (d.portal === 'emas' && insState === 'insured') {
       meta.searchText = `${meta.searchText} sığortalı sigortali isb sığortalı`.trim();
     }
-    return { doc: d, pld, meta, insState, invRec };
+    return { doc: d, pld, meta, insState, invRec, evezState };
   });
 }
 
@@ -2186,8 +2283,10 @@ function getFilteredDocItems() {
   const cCp = colFilters.counterparty.trim().toLowerCase();
   const cAmt = colFilters.amount.trim();
   const cStatus = colFilters.status;
+  const cEvezAmt = String(colFilters.evezOffsetAmount || '').trim();
+  const cEvezSt = colFilters.evezOffsetStatus || '';
 
-  return getParsedDocRows().filter(({ doc: d, pld, meta, invRec }) => {
+  return getParsedDocRows().filter(({ doc: d, pld, meta, invRec, evezState }) => {
     if (hideOldExcludedDocs && EXCLUDED_DOC_STATUS_SET.has(String(d.status || ''))) return false;
     if (fullMode && !invRec) return false;
     const cpVal = getDocCounterpartyDisplay(d, pld || {}).toLowerCase();
@@ -2201,7 +2300,7 @@ function getFilteredDocItems() {
       if (!hit) return false;
     }
     if (fullMode && invRec) {
-      for (const col of window.PMInvoiceFields.FULL_INVOICE_COLUMNS) {
+      for (const col of getActiveFullInvoiceCols()) {
         if (col.key === 'rowNo') continue;
         const fVal = String(fullColFilters[col.key] || '').trim();
         if (!fVal) continue;
@@ -2226,6 +2325,12 @@ function getFilteredDocItems() {
     if (cCp && !cpVal.includes(cCp)) return false;
     if (cAmt && !matchAmountExpr(cAmt, pld, d, meta)) return false;
     if (cStatus && String(d.status || '') !== cStatus) return false;
+    if (cEvezAmt) {
+      if (!evezState?.ready || !matchScalarNumericExpr(cEvezAmt, evezState.offsetAmount)) return false;
+    }
+    if (cEvezSt) {
+      if (!evezState?.ready || evezState.statusLabel !== cEvezSt) return false;
+    }
     return true;
   });
 }
@@ -2281,6 +2386,14 @@ function updateDocsTbodyAndTotals() {
           `Yekun: <strong style="color:var(--navy);">${tot.sumTot.toFixed(2)} ₼</strong>`
         );
       }
+      if (tot.evezReadyCount > 0) {
+        totSegs.push(
+          `<span class="evez-stat-chip"><span class="evez-dot full"></span>Əvəzləşib: <strong>${tot.evezFullCount}</strong></span>`,
+          `<span class="evez-stat-chip"><span class="evez-dot partial"></span>Qismən: <strong>${tot.evezPartialCount}</strong></span>`,
+          `<span class="evez-stat-chip"><span class="evez-dot none"></span>Əvəzləşməyib: <strong>${tot.evezNoneCount}</strong></span>`,
+          `Əvəzləşən cəmi: <strong style="color:var(--navy);">${tot.evezOffsetSum.toFixed(2)} ₼</strong>`
+        );
+      }
       if (tot.emasSalCount > 0) {
         totSegs.push(`Aylıq əməkhaqqı cəmi (${tot.emasSalCount}): <strong style="color:var(--navy);">${tot.emasSalSum.toFixed(2)} ₼</strong>`);
       }
@@ -2320,23 +2433,27 @@ function updateDocsTbodyAndTotals() {
   const tbody = $('#docsTbody');
   if (!tbody) return;
   const fullMode = isFullInvoiceViewActive();
-  const fullCols = window.PMInvoiceFields?.FULL_INVOICE_COLUMNS || [];
+  const fullCols = getActiveFullInvoiceCols();
+  const showCompactEvezCols = !fullMode && isIncomingEvezColsActive(false);
   if (!items.length) {
     const actBtn = !hasActiveColumnFilters() ? buildEmptyDocsActionHtml() : '';
-    const span = fullMode ? fullCols.length + 1 : 8;
+    const span = fullMode ? fullCols.length + 1 : (showCompactEvezCols ? 10 : 8);
     tbody.innerHTML = `<tr><td colspan="${span}" style="text-align:center; padding:18px; color:var(--muted);">Bu filtr üzrə sənəd tapılmadı.${actBtn}</td></tr>`;
     return;
   }
 
   if (fullMode) {
-    const sums = { excise: 0, costWithoutVat: 0, vat: 0, vat18: 0, withoutVat: 0, vatFree: 0, zeroVat: 0, roadTax: 0, amount: 0, advanceAmount: 0 };
-    const rowsHtml = items.map(({ doc: d, invRec }, idx) => {
+    const sums = { excise: 0, costWithoutVat: 0, vat: 0, vat18: 0, withoutVat: 0, vatFree: 0, zeroVat: 0, roadTax: 0, amount: 0, advanceAmount: 0, evezOffsetAmount: 0 };
+    const rowsHtml = items.map(({ doc: d, invRec, evezState }, idx) => {
       if (!invRec) return '';
       for (const k of Object.keys(sums)) sums[k] += Number(invRec[k] || 0);
       const tds = fullCols.map((col) => {
         if (col.key === 'rowNo') return `<td class="center-cell">${idx + 1}</td>`;
         if (col.key === 'invoiceNumber') {
           return `<td class="center-cell"><button class="link-doc-btn" type="button" data-view-invoice="${d.id}" title="Qaimə tərkibinə bax">${esc(invRec.invoiceNumber || d.doc_no || '')}</button></td>`;
+        }
+        if (col.key === 'evezOffsetStatus') {
+          return `<td class="center-cell">${renderEvezBadgeHtml(evezState)}</td>`;
         }
         if (col.type === 'num') {
           const boldCls = col.key === 'amount' ? ' style="font-weight:700;color:var(--navy);"' : '';
@@ -2363,8 +2480,9 @@ function updateDocsTbodyAndTotals() {
     const totCells = fullCols.map((col) => {
       if (col.key === 'rowNo') return '<td class="center-cell">Σ</td>';
       if (col.key === 'name') return `<td>CƏMİ (${items.length} qaimə)</td>`;
+      if (col.key === 'evezOffsetAmount' && companyEvezlesmeIndex.total <= 0) return '<td class="num-cell"></td>';
       if (col.type === 'num' || col.type === 'optNum') {
-        const showBlank = col.type === 'optNum' && Math.abs(sums[col.key]) < 0.0001;
+        const showBlank = col.type === 'optNum' && col.key !== 'evezOffsetAmount' && Math.abs(sums[col.key]) < 0.0001;
         return `<td class="num-cell">${showBlank ? '' : esc(fmtInvoiceNumUI(sums[col.key]))}</td>`;
       }
       return '<td></td>';
@@ -2373,7 +2491,7 @@ function updateDocsTbodyAndTotals() {
     return;
   }
 
-  tbody.innerHTML = items.map(({ doc: d, pld, meta, insState }) => {
+  tbody.innerHTML = items.map(({ doc: d, pld, meta, insState, evezState }) => {
     const m = meta || getGenericDocMeta(d, pld);
     const infoCol = m.infoHtml;
     let actionCol;
@@ -2381,20 +2499,20 @@ function updateDocsTbodyAndTotals() {
       actionCol = `
         <button class="btn primary sm" data-view-invoice="${d.id}" title="Qaiməyə bax">Qaimə</button>
         <button class="btn sm" data-print-invoice="${d.id}" title="Çap et / PDF al">🖨️/PDF</button>
-        <button class="btn ok sm" data-excel-invoice="${d.id}" title="Tək qaiməni Excel (CSV) yüklə">Excel</button>
+        <button class="btn ok sm" data-excel-invoice="${d.id}" title="Tək qaiməni Excel yüklə">Excel</button>
       `;
     } else if (d.portal === 'emas' || pld.fullEmas) {
       actionCol = `
         <button class="btn primary sm" data-view-emas="${d.id}" title="ƏMAS sənədinin tam içərisinə bax">Sənəd</button>
         <button class="btn sm" data-print-invoice="${d.id}" title="Çap et / PDF al">🖨️/PDF</button>
-        <button class="btn ok sm" data-excel-invoice="${d.id}" title="Excel (CSV) yüklə">Excel</button>
+        <button class="btn ok sm" data-excel-invoice="${d.id}" title="Excel yüklə">Excel</button>
         <button class="btn warn sm" data-del-doc="${d.id}" title="Sənədi bazadan sil">🗑</button>
       `;
     } else {
       actionCol = `
         <button class="btn primary sm" data-view-doc="${d.id}" title="Sənədin tam məlumatlarına bax">Bax</button>
         <button class="btn sm" data-print-invoice="${d.id}" title="Çap et / PDF al">🖨️/PDF</button>
-        <button class="btn ok sm" data-excel-invoice="${d.id}" title="Excel (CSV) yüklə">Excel</button>
+        <button class="btn ok sm" data-excel-invoice="${d.id}" title="Excel yüklə">Excel</button>
         <button class="btn warn sm" data-del-doc="${d.id}" title="Sənədi bazadan sil">🗑</button>
       `;
     }
@@ -2408,6 +2526,13 @@ function updateDocsTbodyAndTotals() {
     } else if (d.portal === 'emas' && rowInsState === 'insured') {
       statusHtml = `${esc(fmtStatus(d.status))} <span class="badge ok" style="margin-left:4px;font-size:10.5px;padding:1px 6px;">İSB: Sığortalı</span>`;
     }
+    if (!showCompactEvezCols && evezState?.ready) {
+      statusHtml += ` ${renderEvezBadgeHtml(evezState)}`;
+    }
+    const evezCellsHtml = showCompactEvezCols
+      ? `<td class="num-cell" style="white-space:nowrap;font-weight:700;">${evezState?.ready ? `${esc(fmtInvoiceNumUI(evezState.offsetAmount))} ₼` : '<span style="color:var(--muted);">—</span>'}</td>
+         <td class="center-cell" style="white-space:nowrap;">${renderEvezBadgeHtml(evezState)}</td>`
+      : '';
     const docNoRaw = String(d.doc_no || '');
     const docNoMatch = docNoRaw.length > 60 ? docNoRaw.match(/seriya\s*(?:və\s*nömrə)?\s*[:№-]?\s*([A-Z0-9\-\/]{5,30})/i) : null;
     const docNoShown = docNoMatch ? docNoMatch[1].trim() : (docNoRaw.length > 72 ? `${docNoRaw.slice(0, 68)}...` : docNoRaw);
@@ -2419,6 +2544,7 @@ function updateDocsTbodyAndTotals() {
       <td class="cell-cp">${esc(getDocCounterpartyDisplay(d, pld || {}))}</td>
       <td>${infoCol}</td>
       <td>${statusHtml}</td>
+      ${evezCellsHtml}
       <td style="white-space:nowrap;">${actionCol}</td>
     </tr>`;
   }).join('');
@@ -2459,14 +2585,19 @@ function renderDocumentsTable() {
     const invTypes = [...new Set(allInvRecs.map((r) => r.invType).filter(Boolean))];
     const invStatuses = [...new Set(allInvRecs.map((r) => r.statusLabel).filter(Boolean))];
     const invKinds = [...new Set(allInvRecs.map((r) => r.kindLabel).filter(Boolean))];
-    const fullCols = window.PMInvoiceFields.FULL_INVOICE_COLUMNS;
+    const evezStatuses = ['Əvəzləşib', 'Qismən Əvəzləşib', 'Əvəzləşməyib'];
+    const fullCols = getActiveFullInvoiceCols();
 
     const hdrCells = fullCols.map((c) => `<th>${esc(c.title)}</th>`).join('')
       + '<th class="sticky-act">Əməliyyat</th>';
     const filterCells = fullCols.map((c) => {
       if (c.key === 'rowNo') return '<th style="text-align:center;font-size:11px;color:var(--muted);">#</th>';
       if (c.type === 'select') {
-        const opts = c.key === 'invType' ? invTypes : (c.key === 'statusLabel' ? invStatuses : invKinds);
+        const opts = c.key === 'invType'
+          ? invTypes
+          : (c.key === 'statusLabel'
+            ? invStatuses
+            : (c.key === 'evezOffsetStatus' ? evezStatuses : invKinds));
         const cur = fullColFilters[c.key] || '';
         return `<th><select class="col-filter-select" data-col-filter="${esc(c.key)}"><option value="">Hamısı</option>${opts.map((o) => `<option value="${esc(o)}" ${cur === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select></th>`;
       }
@@ -2491,6 +2622,7 @@ function renderDocumentsTable() {
   const portals = [...new Set(loadedDocsCache.map((d) => String(d.portal || '').toLowerCase()).filter(Boolean))];
   const docTypes = [...new Set(loadedDocsCache.map((d) => String(d.doc_type || '')).filter(Boolean))];
   const statuses = [...new Set(loadedDocsCache.map((d) => String(d.status || '')).filter(Boolean))];
+  const showCompactEvezCols = isIncomingEvezColsActive(false);
 
   const html = `<table>
     <thead>
@@ -2502,6 +2634,7 @@ function renderDocumentsTable() {
         <th>Qarşı tərəf</th>
         <th>Məbləğ / Tərkib</th>
         <th>Status</th>
+        ${showCompactEvezCols ? '<th>Əvəzləşən məbləğ</th><th>Əvəzləşmə statusu</th>' : ''}
         <th>Əməliyyat</th>
       </tr>
       <tr class="col-filter-row">
@@ -2527,6 +2660,14 @@ function renderDocumentsTable() {
             ${statuses.map((st) => `<option value="${esc(st)}" ${colFilters.status === st ? 'selected' : ''}>${esc(fmtStatus(st))}</option>`).join('')}
           </select>
         </th>
+        ${showCompactEvezCols ? `
+        <th><input class="col-filter-input" data-col-filter="evezOffsetAmount" value="${esc(colFilters.evezOffsetAmount || '')}" placeholder=">100..." title="Əvəzləşən məbləğ və ya >100 yazın" /></th>
+        <th>
+          <select class="col-filter-select" data-col-filter="evezOffsetStatus">
+            <option value="">Hamısı</option>
+            ${['Əvəzləşib', 'Qismən Əvəzləşib', 'Əvəzləşməyib'].map((st) => `<option value="${esc(st)}" ${colFilters.evezOffsetStatus === st ? 'selected' : ''}>${esc(st)}</option>`).join('')}
+          </select>
+        </th>` : ''}
         <th style="text-align:center;">
           <button id="btnClearColFilters" class="btn sm" type="button" title="Bütün sütun filtrlərini sıfırla">✕ Təmizlə</button>
         </th>
@@ -2634,14 +2775,22 @@ async function loadDocuments(portalFilter = null, docTypeFilter = null) {
   if (portal) url += `&portal=${encodeURIComponent(portal)}`;
   if (docType) url += `&docType=${encodeURIComponent(docType)}`;
   const needSeparateIsb = Boolean(activeCompanyId) && (portal === 'emas' || (portal === '' && docType.startsWith('emas_')) || (portal === 'isb' && docType && docType !== 'isb_isciler'));
-  const [data, isbRes] = await Promise.all([
+  const needSeparateEvez = Boolean(activeCompanyId) && (!portal || portal === 'vergi') && (!docType || docType === 'gelen_qaime');
+  const [data, isbRes, evezRes] = await Promise.all([
     api(url),
     needSeparateIsb ? api(`/api/documents?companyId=${activeCompanyId}&portal=isb&docType=isb_isciler`).catch(() => ({ documents: [] })) : Promise.resolve(null),
+    needSeparateEvez ? api(`/api/documents?companyId=${activeCompanyId}&portal=vergi&docType=vergi_evezlesen`).catch(() => ({ documents: [] })) : Promise.resolve(null),
   ]);
   loadedDocsCache = data.documents || [];
   const isbRefSource = isbRes?.documents?.length ? isbRes.documents : loadedDocsCache;
   companyIsbInsuranceIndex = buildIsbInsuranceIndex(isbRefSource);
-  colFilters = { portal: '', docType: '', docNo: '', date: '', counterparty: '', amount: '', status: '' };
+  const evezRefSource = evezRes?.documents?.length
+    ? evezRes.documents
+    : loadedDocsCache.filter((d) => d.portal === 'vergi' && d.doc_type === 'vergi_evezlesen');
+  companyEvezlesmeIndex = window.PMInvoiceFields
+    ? window.PMInvoiceFields.buildEvezlesmeIndex(evezRefSource)
+    : { byDocNo: new Map(), total: 0, periods: [] };
+  colFilters = { portal: '', docType: '', docNo: '', date: '', counterparty: '', amount: '', status: '', evezOffsetAmount: '', evezOffsetStatus: '' };
   fullColFilters = createEmptyFullColFilters();
   renderDocumentsTable();
 }
@@ -2970,7 +3119,7 @@ function renderBgSyncState(bg) {
     const showPause = bg.status === 'paused_verify' && !showPick;
     pauseBox.classList.toggle('hidden', !showPause);
     if (showPause && $('#bgSyncPausedMsg')) {
-      $('#bgSyncPausedMsg').textContent = bg.message || 'Portal əlavə təsdiq tələb edir — alt-fonda gözlənilir.';
+      $('#bgSyncPausedMsg').textContent = bg.message || 'Portal əlavə təsdiq tələb edir — cavab gözlənilir.';
     }
   }
 
@@ -3093,14 +3242,12 @@ async function pollRpaStatus() {
           : 'Chrome Bağlayıcı Qoşulub';
       }
       setupCard?.classList.add('hidden');
-      $('#rpaStagePill').textContent = isDesktop ? 'Müstəqil proqram hazırdır' : 'Chrome Bağlayıcı hazırdır';
     } else {
       badge?.classList.remove('online');
       badge?.classList.add('offline');
       if (extTxt) extTxt.textContent = isDesktop ? 'Daxili Brauzer Qoşulur...' : 'Chrome Bağlayıcı Qoşulmayıb';
       if (isDesktop) setupCard?.classList.add('hidden');
       else setupCard?.classList.remove('hidden');
-      $('#rpaStagePill').textContent = status.stage;
     }
 
     const logs = extRes.logs?.length ? extRes.logs : status.logs;
@@ -3343,8 +3490,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   const currentNavSnapshot = () => (
     activeTabName === 'docs'
-      ? { tab: 'docs', portal: activeDocsState.portal, docType: activeDocsState.docType, title: $('#topbarTitle')?.textContent || activeDocsState.title || 'Bütün sənədlər' }
-      : { tab: activeTabName, portal: '', docType: '', title: $('#topbarTitle')?.textContent || TAB_TITLES[activeTabName] || 'PortalMonitor' }
+      ? { tab: 'docs', portal: activeDocsState.portal, docType: activeDocsState.docType, title: activeDocsState.title || 'Bütün sənədlər' }
+      : { tab: activeTabName, portal: '', docType: '', title: TAB_TITLES[activeTabName] || 'PortalMonitor' }
   );
 
   const hasOpenOverlayOrDetails = () => Boolean(
@@ -3382,8 +3529,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     const activeBtn = customBtn || $$('.nav-item').find((b) => b.dataset.tab === tab);
     $$('.nav-item').forEach((b) => b.classList.toggle('active', b === activeBtn));
     $$('.tab-panel').forEach((p) => p.classList.toggle('hidden', p.id !== `tab-${tab}`));
-    const ttl = customTitle || activeBtn?.dataset?.title || TAB_TITLES[tab] || 'PortalMonitor';
-    if ($('#topbarTitle')) $('#topbarTitle').textContent = ttl;
     syncBackBtnState();
   };
 
@@ -3884,7 +4029,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   const startBgSync = async (companyIds, opts = {}) => {
     try {
-      const showWindow = !($('#chkBgSyncMode')?.checked !== false);
+      const showWindow = false;
       const freshLogin = Boolean(opts.freshLogin);
       const identifyOnly = Boolean(opts.identifyOnly);
       const rawPer = identifyOnly ? getSelectedSyncPeriod() : null;
@@ -3929,7 +4074,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         ? 'ASAN İmza ilə Vergi portalına daxil olunur — mövcud şirkət adları ekrana gətiriləcək...'
         : (freshLogin
           ? 'Portal pəncərəsi yenidən açılır və ASAN İmza ilə təmiz giriş başladıldı...'
-          : (showWindow ? 'Məlumatlar pəncərədə toplanır...' : 'Alt-fonda məlumatlar toplanır...')), 'info');
+          : 'Məlumatlar toplanır...'), 'info');
       return true;
     } catch (e) { notice(e.message, 'err'); return false; }
   };
@@ -4101,7 +4246,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
   $('#docsWrap')?.addEventListener('click', (e) => {
     if (e.target.closest('#btnClearColFilters')) {
-      colFilters = { portal: '', docType: '', docNo: '', date: '', counterparty: '', amount: '', status: '' };
+      colFilters = { portal: '', docType: '', docNo: '', date: '', counterparty: '', amount: '', status: '', evezOffsetAmount: '', evezOffsetStatus: '' };
       fullColFilters = createEmptyFullColFilters();
       if ($('#filterDocSearch')) $('#filterDocSearch').value = '';
       renderDocumentsTable();
@@ -4600,6 +4745,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         try { pld = JSON.parse(doc.payload_json || '{}'); } catch (_) {}
         const items = Array.isArray(pld.items) ? pld.items : [];
         const notes = [pld.invoiceComment, pld.invoiceComment2, pld.extraNote].filter(Boolean).join(' · ');
+        const invRec = window.PMInvoiceFields ? window.PMInvoiceFields.extractFullInvoiceRecord(doc, pld, 0) : null;
+        const evezState = window.PMInvoiceFields ? window.PMInvoiceFields.getInvoiceEvezlesmeState(doc, invRec, companyEvezlesmeIndex) : null;
         const html = `
           <div class="card" style="background:var(--bg-subtle);">
             <div class="row" style="justify-content:space-between;">
@@ -4611,11 +4758,14 @@ document.addEventListener('DOMContentLoaded', async () => {
               <div><strong>Status:</strong> ${esc(fmtStatus(pld.status || doc.status))}</div>
             </div>
             ${notes ? `<div style="margin-top:6px;"><strong>Qeyd:</strong> ${esc(notes)}</div>` : ''}
-            <div style="margin-top:8px; font-weight:700; color:var(--blue);">
-              Əsas məbləğ: ${Number(pld.costWithoutVat || 0).toFixed(2)} ₼
-              ${Number(pld.excise || 0) ? ` · Aksiz: ${Number(pld.excise).toFixed(2)} ₼` : ''}
-              ${Number(pld.roadTax || 0) ? ` · Yol vergisi: ${Number(pld.roadTax).toFixed(2)} ₼` : ''}
-              · ƏDV: ${Number(pld.vat || 0).toFixed(2)} ₼ · Yekun: ${Number(pld.amount || 0).toFixed(2)} ₼
+            <div style="margin-top:8px; font-weight:700; color:var(--blue); display:flex; align-items:center; flex-wrap:wrap; gap:10px;">
+              <span>
+                Əsas məbləğ: ${Number(pld.costWithoutVat || 0).toFixed(2)} ₼
+                ${Number(pld.excise || 0) ? ` · Aksiz: ${Number(pld.excise).toFixed(2)} ₼` : ''}
+                ${Number(pld.roadTax || 0) ? ` · Yol vergisi: ${Number(pld.roadTax).toFixed(2)} ₼` : ''}
+                · ƏDV: ${Number(pld.vat || 0).toFixed(2)} ₼ · Yekun: ${Number(pld.amount || 0).toFixed(2)} ₼
+              </span>
+              ${evezState?.ready ? `<span style="display:inline-flex;align-items:center;gap:6px;">${renderEvezBadgeHtml(evezState)} <span style="color:var(--text);">Əvəzləşən ƏDV: ${Number(evezState.offsetAmount || 0).toFixed(2)} ₼</span></span>` : ''}
             </div>
           </div>
           <div class="table-wrap"><table>

@@ -1,9 +1,12 @@
 const ExcelJS = require('exceljs');
 const {
   FULL_INVOICE_COLUMNS,
+  EVEZ_INVOICE_COLUMNS,
   extractFullInvoiceRecord,
   fmtInvoiceStatusAz,
   INVOICE_STATUS_LABELS,
+  buildEvezlesmeIndex,
+  getInvoiceEvezlesmeState,
 } = require('./public/invoiceFields');
 
 const STATUS_LABELS = Object.assign({}, INVOICE_STATUS_LABELS);
@@ -489,10 +492,13 @@ function resolveCompanyBannerText(parsedDocs, company = null) {
 function buildBulkInvoicesWorkbook(wb, parsedDocs, opts = {}) {
   const { sheetName, title } = resolveInvoiceListTitle(parsedDocs, opts.docType);
   const companyLine = resolveCompanyBannerText(parsedDocs, opts.company);
+  const evezIndex = opts.evezIndex || { byDocNo: new Map(), total: 0, periods: [] };
+  const showEvezCols = String(opts.docType || '') === 'gelen_qaime' || parsedDocs.some(({ doc }) => doc?.doc_type === 'gelen_qaime');
+  const sumColumns = showEvezCols ? [...FULL_INVOICE_COLUMNS, ...EVEZ_INVOICE_COLUMNS] : FULL_INVOICE_COLUMNS;
   const now = new Date();
   const exportDateStr = `${String(now.getDate()).padStart(2, '0')}.${String(now.getMonth() + 1).padStart(2, '0')}.${now.getFullYear()}`;
 
-  // ---------------- SHEET 1: TAM 24 SÜTUN QAİMƏ CƏDVƏLİ (ŞABLON FORMATI) ----------------
+  // ---------------- SHEET 1: TAM 24 (+2 ƏVƏZLƏŞMƏ) SÜTUN QAİMƏ CƏDVƏLİ (ŞABLON FORMATI) ----------------
   const wsSum = wb.addWorksheet(sheetName, {
     pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
   });
@@ -522,6 +528,7 @@ function buildBulkInvoicesWorkbook(wb, parsedDocs, opts = {}) {
     14,  // 22 Avans Seriası
     14,  // 23 Avans Nömrəsi
     16,  // 24 Avans Məbləği
+    ...(showEvezCols ? [18, 22] : []), // 25 Əvəzləşən məbləğ, 26 Əvəzləşmə statusu
   ];
   colWidths.forEach((w, i) => { wsSum.getColumn(i + 1).width = w; });
 
@@ -550,36 +557,50 @@ function buildBulkInvoicesWorkbook(wb, parsedDocs, opts = {}) {
 
   const HDR_ROW_IDX = 5;
   const sHdr = wsSum.getRow(HDR_ROW_IDX);
-  FULL_INVOICE_COLUMNS.forEach((col, i) => { sHdr.getCell(i + 1).value = col.title; });
+  sumColumns.forEach((col, i) => { sHdr.getCell(i + 1).value = col.title; });
   styleHeaderRow(sHdr, 'FF2F6396', 34);
 
   const FIRST_DATA_ROW = HDR_ROW_IDX + 1;
   let sRowIdx = FIRST_DATA_ROW;
-  const parsedRecords = parsedDocs.map(({ doc, pld }, idx) => ({
-    doc,
-    pld,
-    rec: extractFullInvoiceRecord(doc, pld, idx),
-  }));
+  const parsedRecords = parsedDocs.map(({ doc, pld }, idx) => {
+    const rec = extractFullInvoiceRecord(doc, pld, idx);
+    const evezState = getInvoiceEvezlesmeState(doc, rec, evezIndex);
+    rec.evezOffsetAmount = evezState?.ready ? evezState.offsetAmount : null;
+    rec.evezOffsetStatus = evezState ? (evezState.ready ? evezState.statusLabel : '—') : '—';
+    return { doc, pld, rec, evezState };
+  });
 
-  parsedRecords.forEach(({ rec }, idx) => {
+  parsedRecords.forEach(({ rec, evezState }, idx) => {
     const row = wsSum.getRow(sRowIdx);
-    const vals = FULL_INVOICE_COLUMNS.map((col) => {
+    const vals = sumColumns.map((col) => {
       if (col.key === 'rowNo') return idx + 1;
       const v = rec[col.key];
       if (col.type === 'optNum') return v != null ? v : '';
       return v ?? '';
     });
     vals.forEach((v, ci) => {
-      const colSpec = FULL_INVOICE_COLUMNS[ci];
+      const colSpec = sumColumns[ci];
       const c = row.getCell(ci + 1);
       c.value = v;
       c.font = { name: 'Calibri', size: 10, color: { argb: 'FF0F172A' } };
       c.border = THIN_BORDER;
       if (idx % 2 === 1) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF6F9FD' } };
-      if (colSpec.type === 'num' || (colSpec.type === 'optNum' && typeof v === 'number')) {
+      if (colSpec.key === 'evezOffsetStatus' && evezState?.ready) {
+        c.alignment = { vertical: 'middle', horizontal: 'center' };
+        if (evezState.statusKey === 'full') {
+          c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCFCE7' } };
+          c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF166534' } };
+        } else if (evezState.statusKey === 'partial') {
+          c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF9C3' } };
+          c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF854D0E' } };
+        } else if (evezState.statusKey === 'none') {
+          c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
+          c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF991B1B' } };
+        }
+      } else if (colSpec.type === 'num' || (colSpec.type === 'optNum' && typeof v === 'number')) {
         c.numFmt = '#,##0.00##';
         c.alignment = { vertical: 'middle', horizontal: 'right' };
-        if (colSpec.key === 'amount') {
+        if (colSpec.key === 'amount' || colSpec.key === 'evezOffsetAmount') {
           c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F243E' } };
         }
       } else if (colSpec.align === 'center') {
@@ -602,8 +623,9 @@ function buildBulkInvoicesWorkbook(wb, parsedDocs, opts = {}) {
     const lastSumData = sRowIdx - 1;
     const totRow = wsSum.getRow(sRowIdx);
     totRow.getCell(3).value = `CƏMİ (${parsedRecords.length} qaimə)`;
-    for (let ci = 0; ci < FULL_INVOICE_COLUMNS.length; ci++) {
-      const colSpec = FULL_INVOICE_COLUMNS[ci];
+    for (let ci = 0; ci < sumColumns.length; ci++) {
+      const colSpec = sumColumns[ci];
+      if (colSpec.key === 'evezOffsetAmount' && !evezIndex.total) continue;
       if (colSpec.type === 'num' || colSpec.type === 'optNum') {
         const colIdx = ci + 1;
         const colL = colLetter(colIdx);
@@ -613,7 +635,7 @@ function buildBulkInvoicesWorkbook(wb, parsedDocs, opts = {}) {
         c.alignment = { vertical: 'middle', horizontal: 'right' };
       }
     }
-    for (let ci = 1; ci <= FULL_INVOICE_COLUMNS.length; ci++) {
+    for (let ci = 1; ci <= sumColumns.length; ci++) {
       const c = totRow.getCell(ci);
       c.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FF0F243E' } };
       c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2ECF8' } };
@@ -622,7 +644,7 @@ function buildBulkInvoicesWorkbook(wb, parsedDocs, opts = {}) {
     totRow.height = 24;
     wsSum.autoFilter = {
       from: { row: HDR_ROW_IDX, column: 1 },
-      to: { row: lastSumData, column: FULL_INVOICE_COLUMNS.length },
+      to: { row: lastSumData, column: sumColumns.length },
     };
   }
   wsSum.views = [{ state: 'frozen', ySplit: HDR_ROW_IDX }];
@@ -1181,7 +1203,7 @@ function buildVergiEvezlesenWorkbook(wb, parsedDocs) {
   ws.getColumn(1).width = 6;
 }
 
-async function generateExcelBuffer({ docs = [], isbRefDocs = [], portal = null, docType = null, company = null, viewMode = 'full', singleDoc = false }) {
+async function generateExcelBuffer({ docs = [], isbRefDocs = [], evezRefDocs = [], portal = null, docType = null, company = null, viewMode = 'full', singleDoc = false }) {
   const wb = new ExcelJS.Workbook();
   wb.creator = 'PortalMonitor';
   wb.created = new Date();
@@ -1193,6 +1215,10 @@ async function generateExcelBuffer({ docs = [], isbRefDocs = [], portal = null, 
   });
 
   const isbIndex = buildIsbIndexForExcel([...docs.filter((d) => d.portal === 'isb'), ...(isbRefDocs || [])]);
+  const evezIndex = buildEvezlesmeIndex([
+    ...docs.filter((d) => d.portal === 'vergi' && d.doc_type === 'vergi_evezlesen'),
+    ...(evezRefDocs || []),
+  ]);
   const isInvoiceDoc = ({ doc, pld }) => Boolean(doc && (doc.doc_type === 'gelen_qaime' || doc.doc_type === 'geden_qaime' || pld.fullInvoice));
   const invoiceDocs = parsedDocs.filter(isInvoiceDoc);
   const nonInvoiceDocs = parsedDocs.filter((x) => !isInvoiceDoc(x));
@@ -1210,7 +1236,7 @@ async function generateExcelBuffer({ docs = [], isbRefDocs = [], portal = null, 
   } else if (isEmasExport) {
     buildEmasWorkbook(wb, parsedDocs, isbIndex);
   } else if (invoiceDocs.length > 0) {
-    buildBulkInvoicesWorkbook(wb, invoiceDocs, { docType, company, viewMode });
+    buildBulkInvoicesWorkbook(wb, invoiceDocs, { docType, company, viewMode, evezIndex });
     if (nonInvoiceDocs.length > 0) {
       const evezDocs = nonInvoiceDocs.filter(({ doc }) => doc.portal === 'vergi' && doc.doc_type === 'vergi_evezlesen');
       const emasDocs = nonInvoiceDocs.filter(({ doc }) => doc.portal === 'emas');
