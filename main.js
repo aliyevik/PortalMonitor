@@ -20,6 +20,12 @@ let serverProcess = null;
 let backendLogs = [];
 let silentCheck = false;
 
+try {
+  app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+  app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+  app.commandLine.appendSwitch('disable-renderer-backgrounding');
+} catch (_) {}
+
 const portalEngine = createPortalEngine({
   port: PORT,
   iconPath: ICON_ICO,

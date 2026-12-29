@@ -319,8 +319,8 @@ function getCompanyRow(companyId) {
   const normDigits = asanPhone.replace(/\D/g, '').slice(-9);
   const cleanUid = asanUserId.trim();
   const sessionKey = (normDigits && cleanUid)
-    ? `asan_${sha256({ p: normDigits, u: cleanUid }).slice(0, 12)}`
-    : 'default';
+    ? `asan_${row.id}_${sha256({ id: row.id, p: normDigits, u: cleanUid }).slice(0, 8)}`
+    : `comp_${row.id}`;
 
   return {
     ...cleanRow,

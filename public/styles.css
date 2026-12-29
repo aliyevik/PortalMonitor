@@ -1059,9 +1059,10 @@ button, input, select, textarea {
 }
 
 #companiesWrap {
+  position: relative;
   overflow-y: auto;
   overflow-x: hidden;
-  max-height: clamp(185px, calc(100vh - 455px), 360px);
+  max-height: clamp(195px, calc(100vh - 445px), 370px);
   padding-right: 4px;
   min-height: 0;
   scrollbar-width: thin;
@@ -1087,15 +1088,15 @@ button, input, select, textarea {
 }
 
 .win-bazalar:has(#addCompanyBox[open]) #companiesWrap {
-  max-height: clamp(120px, calc(100vh - 590px), 230px);
+  max-height: clamp(135px, calc(100vh - 545px), 255px);
 }
 
 .comp-v3-card {
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--bg-subtle);
-  padding: 9px 10px;
-  margin-bottom: 6px;
+  padding: 7px 9px;
+  margin-bottom: 5px;
   transition: border-color 0.15s, box-shadow 0.15s;
 }
 
@@ -1113,7 +1114,7 @@ button, input, select, textarea {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 6px;
+  gap: 5px;
 }
 
 .comp-v3-info {
@@ -1157,16 +1158,20 @@ button, input, select, textarea {
 .comp-v3-meta {
   font-size: 11px;
   color: var(--muted);
-  margin-top: 3px;
-  line-height: 1.3;
+  margin-top: 2px;
+  line-height: 1.28;
   overflow-wrap: anywhere;
 }
 
 .comp-v3-sync {
   font-size: 11px;
   margin-top: 2px;
-  line-height: 1.3;
+  line-height: 1.28;
   overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .comp-v3-actions {
@@ -2303,6 +2308,12 @@ table.full-invoice-table tbody tr.full-totals-row td.sticky-act {
 
 .sync-pick-item.is-disabled {
   opacity: 0.62;
+}
+
+.sync-pick-item.is-existing {
+  background: #f8fafc;
+  border-color: #cbd5e1;
+  opacity: 0.92;
 }
 
 .sync-pick-chk-wrap {

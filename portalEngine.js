@@ -7198,19 +7198,48 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           await syncReport({ status: 'running', verificationCode: '', steps: { auth: stepMsg }, message: `${comp.name}: ${stepMsg}`, logLine: `${portalKey.toUpperCase()}: ${stepMsg}` });
         }
         try {
-          win.webContents.focus();
-          const x = Math.max(4, Math.round(Number(res.point.x || 0)));
-          const y = Math.max(4, Math.round(Number(res.point.y || 0)));
-          win.webContents.sendInputEvent({ type: 'mouseMove', x, y });
-          await sleepInterruptible(20, expectedLocalGen);
-          if (win && !win.isDestroyed()) {
-            win.webContents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+          const px = Math.max(4, Math.round(Number(res.point.x || 0)));
+          const py = Math.max(4, Math.round(Number(res.point.y || 0)));
+          let cdpClicked = false;
+          let attachedHere = false;
+          try {
+            const dbg = win.webContents.debugger;
+            if (!dbg.isAttached()) {
+              dbg.attach('1.3');
+              attachedHere = true;
+            }
+            await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x: px, y: py, button: 'none', clickCount: 0 });
+            await new Promise((r) => setTimeout(r, 25));
+            if (win && !win.isDestroyed()) {
+              await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', x: px, y: py, button: 'left', clickCount: 1 });
+              await new Promise((r) => setTimeout(r, 45));
+            }
+            if (win && !win.isDestroyed()) {
+              await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', x: px, y: py, button: 'left', clickCount: 1 });
+            }
+            cdpClicked = true;
+          } catch (_) {
+            cdpClicked = false;
+          } finally {
+            try {
+              if (attachedHere && win && !win.isDestroyed() && win.webContents.debugger.isAttached()) {
+                win.webContents.debugger.detach();
+              }
+            } catch (_) {}
           }
-          await sleepInterruptible(60, expectedLocalGen);
-          if (win && !win.isDestroyed()) {
-            win.webContents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+          if (!cdpClicked && win && !win.isDestroyed()) {
+            win.webContents.focus();
+            win.webContents.sendInputEvent({ type: 'mouseMove', x: px, y: py });
+            await sleepInterruptible(20, expectedLocalGen);
+            if (win && !win.isDestroyed()) {
+              win.webContents.sendInputEvent({ type: 'mouseDown', x: px, y: py, button: 'left', clickCount: 1 });
+            }
+            await sleepInterruptible(60, expectedLocalGen);
+            if (win && !win.isDestroyed()) {
+              win.webContents.sendInputEvent({ type: 'mouseUp', x: px, y: py, button: 'left', clickCount: 1 });
+            }
           }
-          if (res.point.tryJqueryOpen) {
+          if (res.point.tryJqueryOpen && win && !win.isDestroyed()) {
             await win.webContents.executeJavaScript(`try { const jq = window.jQuery || window.$; if (jq && jq('.select2-hidden-accessible').length) jq('.select2-hidden-accessible').select2('open'); } catch (_) {}`).catch(() => {});
           }
         } catch (_) {}
@@ -7671,7 +7700,13 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             voen: comp.voen,
             pickChoices: [],
             pickPortal: '',
-            steps: { auth: `✓ ${comp.name}`, vergi: 'Baza hazırdır — Məlumat toplama gözləyir' },
+            steps: {
+              auth: `✓ ${comp.name}`,
+              vergi: '✓ Baza hazırdır (Məlumat gözlənilir)',
+              emas: portals.emas ? 'Hazırdır (Məlumat gözlənilir)' : 'Seçilməyib',
+              isb: portals.isb ? 'Hazırdır (Məlumat gözlənilir)' : 'Seçilməyib',
+              gomruk: portals.gomruk ? 'Hazırdır (Məlumat gözlənilir)' : 'Seçilməyib',
+            },
             message: msgDone,
             companyDone: { id: comp.id, summary: '✓ Baza yaradıldı — «📥 Məlumatı Topla» gözləyir' },
             logLine: msgDone,

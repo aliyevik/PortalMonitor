@@ -1893,7 +1893,21 @@ async function renderExtractResult(data) {
   $('#inspectOutput').innerHTML = html;
 }
 
-async function loadCompanies() {
+function scrollActiveCompanyCardIntoView(smooth = false) {
+  const wrap = $('#companiesWrap');
+  const card = wrap?.querySelector('.comp-v3-card.active-card');
+  if (!wrap || !card) return;
+  const wRect = wrap.getBoundingClientRect();
+  const cRect = card.getBoundingClientRect();
+  const targetTop = Math.max(0, wrap.scrollTop + (cRect.top - wRect.top) - 4);
+  if (smooth && typeof wrap.scrollTo === 'function') {
+    wrap.scrollTo({ top: targetTop, behavior: 'smooth' });
+  } else {
+    wrap.scrollTop = targetTop;
+  }
+}
+
+async function loadCompanies(opts = {}) {
   const data = await api('/api/companies');
   companies = data.companies || [];
   storageMeta = { dataRoot: data.dataRoot || '', companiesDir: data.companiesDir || '' };
@@ -1975,7 +1989,7 @@ async function loadCompanies() {
           <div class="comp-v3-meta">
             <strong>${c.docCount || 0}</strong> sənəd${breakdown.length ? ` (${esc(breakdown.join(' · '))})` : ''} · ${kb} KB · ${c.backupCount || 0} backup
           </div>
-          <div class="comp-v3-sync">Son yeniləmə: ${syncInfo}</div>
+          <div class="comp-v3-sync" title="${esc(c.lastSyncSummary || '')}">Son yeniləmə: ${syncInfo}</div>
         </div>
         <div class="comp-v3-actions">
           <button class="btn ok sm" data-sync-comp="${c.id}" type="button" title="Bu bazanın portal məlumatlarını topla">📥 Məlumatı Topla</button>
@@ -2017,7 +2031,21 @@ async function loadCompanies() {
       </details>
     </div>`;
   });
-  $('#companiesWrap').innerHTML = html;
+  const wrapEl = $('#companiesWrap');
+  const prevWrapScroll = wrapEl ? wrapEl.scrollTop : 0;
+  wrapEl.innerHTML = html;
+  const activeChanged = Number(window.__pmLastRenderedActiveCompanyId || 0) !== Number(activeCompanyId || 0);
+  window.__pmLastRenderedActiveCompanyId = Number(activeCompanyId || 0);
+  if (opts.scrollActive || activeChanged || !window.__pmInitialCompanyScrolled) {
+    window.__pmInitialCompanyScrolled = true;
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => scrollActiveCompanyCardIntoView(Boolean(opts.smoothScroll)));
+    } else {
+      scrollActiveCompanyCardIntoView(false);
+    }
+  } else {
+    wrapEl.scrollTop = prevWrapScroll;
+  }
 }
 
 async function loadDashboard() {
@@ -2965,7 +2993,8 @@ function syncPickMultiSelectionUi() {
   const isPickOnly = lastBgPickMode === 'pick_only';
   if (multiBar) multiBar.classList.toggle('hidden', !isPickOnly || !lastBgPickChoices.length);
   if (!isPickOnly) return;
-  const selectable = (lastBgPickChoices || []).filter((ch) => ch.allowed !== false && ch.voen);
+  const existingVoens = new Set(companies.filter((c) => !c.isPendingVoen).map((c) => String(c.voen || '')));
+  const selectable = (lastBgPickChoices || []).filter((ch) => ch.allowed !== false && ch.voen && !existingVoens.has(String(ch.voen)));
   const cnt = [...selectedPickVoens].filter((v) => selectable.some((ch) => String(ch.voen) === v)).length;
   if (btn) {
     btn.disabled = cnt === 0;
@@ -2981,13 +3010,23 @@ function renderBgPickListUi() {
   const listEl = $('#bgSyncPickList');
   if (!listEl) return;
   const q = String($('#bgSyncPickFilter')?.value || '').trim().toLowerCase();
+  const existingVoens = new Set(companies.filter((c) => !c.isPendingVoen).map((c) => String(c.voen || '')));
+  const isPickOnly = lastBgPickMode === 'pick_only';
   const filtered = (lastBgPickChoices || []).filter((ch) => {
     if (!q) return true;
     const hay = `${ch.name || ''} ${ch.voen || ''} ${ch.reason || ''}`.toLowerCase();
     return hay.includes(q);
   });
-  const isPickOnly = lastBgPickMode === 'pick_only';
-  const existingVoens = new Set(companies.filter((c) => !c.isPendingVoen).map((c) => String(c.voen || '')));
+  if (isPickOnly) {
+    filtered.sort((a, b) => {
+      const rank = (x) => {
+        if (x.allowed === false) return 2;
+        if (existingVoens.has(String(x.voen || ''))) return 1;
+        return 0;
+      };
+      return rank(a) - rank(b);
+    });
+  }
   if (!filtered.length) {
     listEl.innerHTML = `<div style="padding:10px;font-size:12.5px;color:var(--muted);">${
       lastBgPickChoices.length
@@ -3003,24 +3042,33 @@ function renderBgPickListUi() {
     const safeVoen = String(ch.voen || '');
     const alreadyExists = existingVoens.has(safeVoen);
     const btnMode = isPickOnly ? 'pick_only' : 'pick_and_sync';
-    const btnLabel = isPickOnly ? '✓ Seç və Baza Yarat' : '✓ Seç və Məlumatı Topla';
-    const btnTitle = isPickOnly ? 'Bu şirkəti seç və bazasını yarat' : 'Şirkəti seç, bazaya yaz və dərhal məlumatları topla';
-    const isChecked = selectedPickVoens.has(safeVoen);
+    const isExistingPickOnly = isPickOnly && alreadyExists;
+    const btnLabel = isPickOnly
+      ? (isExistingPickOnly ? '↗ Mövcud bazaya keç' : '✓ Seç və Baza Yarat')
+      : '✓ Seç və Məlumatı Topla';
+    const btnClass = isExistingPickOnly ? 'btn sm' : 'btn ok sm';
+    const btnTitle = isPickOnly
+      ? (isExistingPickOnly ? 'Bu şirkət artıq bazada mövcuddur — mövcud bazaya keç' : 'Bu şirkəti seç və bazasını yarat')
+      : 'Şirkəti seç, bazaya yaz və dərhal məlumatları topla';
+    const isChecked = selectedPickVoens.has(safeVoen) && !isExistingPickOnly;
+    const chkDisabled = !allowed || isExistingPickOnly;
     const chkHtml = isPickOnly
-      ? `<label class="sync-pick-chk-wrap" title="Birdən çox baza yaratmaq üçün işarələyin"><input type="checkbox" class="pick-multi-chk" data-pick-multi-chk="${esc(safeVoen)}" data-pick-name="${esc(safeName)}" ${allowed ? '' : 'disabled'} ${isChecked ? 'checked' : ''} /></label>`
+      ? `<label class="sync-pick-chk-wrap" title="${isExistingPickOnly ? 'Artıq bazada mövcuddur' : 'Birdən çox baza yaratmaq üçün işarələyin'}"><input type="checkbox" class="pick-multi-chk" data-pick-multi-chk="${esc(safeVoen)}" data-pick-name="${esc(safeName)}" ${chkDisabled ? 'disabled' : ''} ${isChecked ? 'checked' : ''} /></label>`
       : '';
-    return `<div class="sync-pick-item ${allowed ? '' : 'is-disabled'}" data-pick-item="${esc(safeVoen)}">
+    return `<div class="sync-pick-item ${allowed ? '' : 'is-disabled'} ${isExistingPickOnly ? 'is-existing' : ''}" data-pick-item="${esc(safeVoen)}">
       ${chkHtml}
       <div class="sync-pick-meta">
         <div class="sync-pick-name">${esc(safeName)}</div>
         <div class="sync-pick-voen">VÖEN: <code>${esc(safeVoen)}</code>${
-          alreadyExists ? ' · <span class="pill" style="background:var(--ok-bg);color:var(--ok);font-size:10.5px;padding:1px 6px;">✓ Bazada var</span>' : ''
+          alreadyExists
+            ? ' · <span class="pill" style="background:var(--ok-bg);color:var(--ok);font-size:10.5px;padding:1px 6px;">✓ Artıq bazada var</span>'
+            : (isPickOnly && allowed ? ' · <span class="pill" style="background:#eff6ff;color:#1d4ed8;font-size:10.5px;padding:1px 6px;">🆕 Yeni baza</span>' : '')
         }${
           !allowed && ch.reason ? ` · <span style="color:#B91C1C;font-weight:600;">${esc(ch.reason)}</span>` : ''
         }</div>
       </div>
       <div class="sync-pick-actions">
-        <button class="btn ok sm" type="button" data-pick-comp-choice="${esc(safeVoen)}" data-pick-name="${esc(safeName)}" data-pick-mode="${btnMode}" ${allowed ? '' : 'disabled'} title="${btnTitle}">${btnLabel}</button>
+        <button class="${btnClass}" type="button" data-pick-comp-choice="${esc(safeVoen)}" data-pick-name="${esc(safeName)}" data-pick-mode="${btnMode}" ${allowed ? '' : 'disabled'} title="${btnTitle}">${btnLabel}</button>
       </div>
     </div>`;
   }).join('');
@@ -3327,12 +3375,13 @@ function renderBgSyncState(bg) {
     window.__pmLastPromotedHandledId = Number(bg.promotedDraftId);
     activeCompanyId = Number(bg.promotedDraftId);
     localStorage.setItem('pm_active_company_id', String(activeCompanyId));
+    if ($('#addCompanyBox')) $('#addCompanyBox').open = false;
     promotedTriggeredRefresh = true;
-    loadCompanies().then(() => { loadDashboard(); loadDocuments(); loadBackups(); });
+    loadCompanies({ scrollActive: true, smoothScroll: true }).then(() => { loadDashboard(); loadDocuments(); loadBackups(); });
   }
   const trackedComp = bg.companyId ? companies.find((c) => c.id === Number(bg.companyId)) : null;
   if (!promotedTriggeredRefresh && trackedComp && bg.voen && !/^PENDING_/i.test(String(bg.voen)) && (trackedComp.isPendingVoen || trackedComp.voen !== bg.voen || trackedComp.name !== bg.companyName)) {
-    loadCompanies().then(() => { loadDashboard(); });
+    loadCompanies({ scrollActive: true }).then(() => { loadDashboard(); });
   }
   if (lastBgSyncStatus !== bg.status) {
     const prev = lastBgSyncStatus;
@@ -3342,10 +3391,15 @@ function renderBgSyncState(bg) {
         activeCompanyId = Number(bg.companyId);
         localStorage.setItem('pm_active_company_id', String(activeCompanyId));
       }
+      if ($('#addCompanyBox')) $('#addCompanyBox').open = false;
+      if (window.scrollY > 0 && window.scrollY < 260) {
+        try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (_) { window.scrollTo(0, 0); }
+      }
       notice(`✓ Baza yaradıldı: ${bg.companyName || ''}. İndi «📥 Məlumatı Topla» düyməsini sıxın.`, 'ok');
     }
     if (!promotedTriggeredRefresh && ['done', 'partial', 'error', 'stopped'].includes(bg.status) && ['running', 'waiting_pin1', 'paused_verify'].includes(prev)) {
-      loadCompanies().then(() => {
+      const wantScrollNew = Boolean(bg.identifyOnly || bg.pickMode === 'pick_only');
+      loadCompanies({ scrollActive: wantScrollNew, smoothScroll: wantScrollNew }).then(() => {
         loadDashboard();
         loadDocuments();
         loadBackups();
@@ -3877,7 +3931,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('#companySelect').addEventListener('change', async (e) => {
     await persistActiveCompany(Number(e.target.value));
     resetAnalysis();
-    await loadCompanies();
+    await loadCompanies({ scrollActive: true, smoothScroll: true });
     await loadDashboard();
     await loadDocuments();
     await loadBackups();
@@ -4248,8 +4302,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     const want = Boolean(e.target.checked);
     selectedPickVoens = new Set();
     if (want) {
+      const existingVoens = new Set(companies.filter((c) => !c.isPendingVoen).map((c) => String(c.voen || '')));
       for (const ch of lastBgPickChoices || []) {
-        if (ch.allowed !== false && ch.voen) selectedPickVoens.add(String(ch.voen));
+        const v = String(ch.voen || '');
+        if (ch.allowed !== false && v && (lastBgPickMode !== 'pick_only' || !existingVoens.has(v))) {
+          selectedPickVoens.add(v);
+        }
       }
     }
     renderBgPickListUi();
@@ -4395,7 +4453,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (res.company?.id) {
         await persistActiveCompany(res.company.id);
       }
-      await loadCompanies();
+      await loadCompanies({ scrollActive: true, smoothScroll: true });
       await loadDashboard();
       await loadDocuments();
       await loadBackups();
@@ -4554,7 +4612,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       const cid = Number(switchBtn.dataset.switchComp);
       await persistActiveCompany(cid);
       resetAnalysis();
-      await loadCompanies();
+      await loadCompanies({ scrollActive: true, smoothScroll: true });
       await loadDashboard();
       await loadDocuments();
       await loadBackups();
