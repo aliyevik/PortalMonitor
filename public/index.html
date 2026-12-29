@@ -24,7 +24,7 @@
             </span>
             <span class="brand-meta">
               <span class="brand-title">PortalMonitor</span>
-              <span class="brand-sub">v3.4.11 · Desktop App</span>
+              <span class="brand-sub">v3.4.12 · Desktop App</span>
             </span>
           </button>
 
@@ -60,17 +60,8 @@
           </div>
 
           <div class="util-actions">
-            <button class="icon-btn nav-item" data-tab="pilot" data-title="Yol Öyrət &amp; Modullar" type="button" title="Yol Öyrət &amp; Modullar">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
-            </button>
-            <button class="icon-btn nav-item" data-tab="flows" data-title="Öyrədilmiş Yollar" type="button" title="Öyrədilmiş Yollar">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M16.24 7.76l-2.12 6.36-6.36 2.12 2.12-6.36 6.36-2.12z"/></svg>
-            </button>
             <button class="icon-btn nav-item" data-tab="backups" data-title="Backup &amp; Baza" type="button" title="Backup &amp; Baza">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4.03 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4.03 3 9 3s9-1.34 9-3"/></svg>
-            </button>
-            <button class="icon-btn nav-item" data-tab="settings" data-title="Sazlamalar" type="button" title="Sazlamalar">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>
             </button>
             <button id="btnThemeToggle" class="icon-btn" type="button" title="Açıq / Tünd tema">
               <span id="themeToggleIcon">🌙</span>
@@ -473,140 +464,6 @@
         </div>
       </section>
 
-      <!-- TAB: ƏL İLƏ OXUMA & YOL ÖYRƏT -->
-      <section id="tab-pilot" class="tab-panel hidden">
-        <div class="kpi-grid">
-          <div class="kpi" id="kpiCardTotalDocs">
-            <div class="kpi-label">Ümumi sənəd</div>
-            <div class="kpi-val" id="kpiTotalDocs">0</div>
-            <div class="kpi-sub" id="kpiTotalDocsSub">Aktiv şirkət bazası</div>
-          </div>
-          <div class="kpi" id="kpiCardLastAnalyze">
-            <div class="kpi-label">Son analiz / yenilənmə</div>
-            <div class="kpi-val" id="kpiLastAnalyze" style="font-size:15px;">—</div>
-            <div class="kpi-sub" id="kpiLastAnalyzeSub">Portal yoxlanışı</div>
-          </div>
-          <div class="kpi" id="kpiCardDbSize">
-            <div class="kpi-label">Baza həcmi</div>
-            <div class="kpi-val" id="kpiDbSize">0 KB</div>
-            <div class="kpi-sub" id="kpiDbDriveSub">D:\PortalMonitorData</div>
-          </div>
-          <div class="kpi" id="kpiCardBackupCount">
-            <div class="kpi-label">Backup sayı</div>
-            <div class="kpi-val" id="kpiBackupCount">0</div>
-            <div class="kpi-sub">Avtomatik .db.gz</div>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="inline-section-head" style="justify-content:space-between; width:100%;">
-            <div class="row" style="gap:10px; align-items:center;">
-              <button class="btn sm back-hub-btn" data-go-back type="button" title="Əvvəlki hissəyə qayıt (ESC)">← Geri</button>
-              <h2 class="card-title" style="margin:0;">🧭 Vahid Yol Öyrət &amp; Modullar</h2>
-            </div>
-            <button id="btnToggleNewModForm" class="btn primary sm" type="button">➕ Yeni Modul Artır</button>
-          </div>
-
-          <div id="newModFormCard" class="new-mod-card hidden" style="margin:10px 0 14px;">
-            <div style="font-weight:700; font-size:13px; margin-bottom:8px;">Yeni Modul / Sənəd Bölməsi Yarat</div>
-            <div class="row" style="align-items:flex-end; gap:10px; flex-wrap:wrap;">
-              <div class="field" style="min-width:150px;">
-                <label for="newModPortal">Portal</label>
-                <select id="newModPortal">
-                  <option value="vergi">Vergi</option>
-                  <option value="emas">ƏMAS</option>
-                  <option value="isb">İSB</option>
-                  <option value="gomruk">Gömrük</option>
-                </select>
-              </div>
-              <div class="field" style="flex:2; min-width:220px;">
-                <label for="newModTitle">Sənəd / Modul Adı</label>
-                <input id="newModTitle" type="text" placeholder="Məs: Əmlak vergisi bəyannaməsi / Kadr əmri" />
-              </div>
-              <div class="field" style="width:90px;">
-                <label for="newModIcon">İkon</label>
-                <input id="newModIcon" type="text" value="📄" maxlength="4" />
-              </div>
-              <label style="display:inline-flex; align-items:center; gap:6px; padding-bottom:8px; font-size:12.5px; cursor:pointer;">
-                <input id="chkNewModPeriod" type="checkbox" checked />
-                Dövr seçimi (Ay/İl)
-              </label>
-              <button id="btnCreateModule" class="btn ok" type="button">💾 Modulu Əlavə Et</button>
-            </div>
-          </div>
-
-          <div class="row" style="align-items:flex-end; margin-top:10px; gap:10px; flex-wrap:wrap;">
-            <div class="field">
-              <label for="pilotPortal">Portal</label>
-              <div class="row" style="gap:6px; align-items:center;">
-                <select id="pilotPortal">
-                  <option value="vergi">Vergi Xidməti (e-taxes)</option>
-                  <option value="emas">ƏMAS (e-sosial)</option>
-                  <option value="isb">İSB</option>
-                  <option value="gomruk">Gömrük (e.customs.gov.az)</option>
-                </select>
-                <button id="btnOpenPortalInline" class="btn primary sm" type="button">🌐 Portalı Aç</button>
-              </div>
-            </div>
-            <div class="field" style="min-width:260px; flex:1;">
-              <label for="pilotModuleSelect">Hansı Modul / Bölməyə Yol Öyrədilir?</label>
-              <select id="pilotModuleSelect"></select>
-            </div>
-            <div id="pilotPeriodField" class="field">
-              <label for="pilotPeriodYear">📅 Test / Oxuma Dövrü</label>
-              <div class="row" style="gap:6px; align-items:center;">
-                <select id="pilotPeriodYear" aria-label="Oxuma ili"></select>
-                <select id="pilotPeriodMonth" aria-label="Oxuma ayı"></select>
-              </div>
-            </div>
-          </div>
-
-          <div id="recLiveBox" class="rec-panel" style="margin-top:12px;">
-            <div class="row" style="justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
-              <div id="recStatusTitle" style="font-weight:700; font-size:13.5px;">Portalda kliklədiyiniz bütün addımlar (menyu, cədvəl sətri, yeni pəncərə, Excel/XML) avtomatik yazılır.</div>
-              <div class="row" style="gap:8px; align-items:center;">
-                <button id="btnStartRec" class="btn warn lg" type="button">🔴 Yol Öyrətməyə Başla</button>
-                <button id="btnStopRec" class="btn ok lg hidden" type="button">✅ Tamamla və Qaydaları Seç</button>
-                <button id="btnCancelRec" class="btn sm hidden" type="button">✕ Ləğv et</button>
-                <button id="btnOpenRulesModal" class="btn primary sm hidden" type="button">⚙️ Qaydaları Aç</button>
-              </div>
-            </div>
-            <div id="recStepsTimeline" class="rec-steps-list">
-              <div style="font-size:12px;color:var(--muted);">Hələ addım qeyd edilməyib. Portalı açıb «🔴 Yol Öyrətməyə Başla» basın (və ya portal pəncərəsində aşağıdakı «🔴 Yol Öyrət» düyməsindən istifadə edin).</div>
-            </div>
-          </div>
-
-          <div id="syncBox" class="sync-box hidden" style="margin-top:12px;">
-            <div class="row" style="justify-content:space-between; align-items:center;">
-              <strong id="syncProgressText">Hazırlanır...</strong>
-              <div class="row" style="gap:8px; align-items:center;">
-                <button id="btnStopSync" class="btn warn sm hidden" type="button">⏹ Dayandır</button>
-                <button id="btnGoToDocs" class="btn primary hidden" type="button">📁 Sənədlərə bax →</button>
-              </div>
-            </div>
-            <div class="progress-track">
-              <div id="syncProgressFill" class="progress-fill"></div>
-            </div>
-            <div id="syncNoteBox" class="note-banner hidden"></div>
-          </div>
-        </div>
-
-        <div class="split">
-          <div class="card" style="margin-bottom:0;">
-            <div class="row" style="justify-content:space-between; align-items:center; margin-bottom:10px;">
-              <h3 class="card-title" style="margin:0; font-size:14.5px;">Bu Portalın Öyrədilmiş Yolları</h3>
-              <button id="btnViewAllFlows" class="btn sm" type="button">Hamısına bax →</button>
-            </div>
-            <div id="pilotFlowsList" class="flow-mini-list"></div>
-          </div>
-
-          <div class="card" style="margin-bottom:0;">
-            <h3 class="card-title" style="font-size:14.5px;">Canlı Texniki Log</h3>
-            <div id="rpaLogs" class="log-box">Hələ əməliyyat yoxdur.</div>
-          </div>
-        </div>
-      </section>
-
       <!-- TAB: DETALLI DASHBOARD -->
       <section id="tab-dashboard" class="tab-panel hidden">
         <div class="card">
@@ -677,21 +534,6 @@
         </div>
       </section>
 
-      <!-- TAB: ÖYRƏDİLMİŞ YOLLAR -->
-      <section id="tab-flows" class="tab-panel hidden">
-        <div class="card">
-          <div class="inline-section-head">
-            <button class="btn sm back-hub-btn" data-go-back type="button" title="Əvvəlki hissəyə qayıt (ESC)">← Geri</button>
-            <h2 class="card-title" style="margin:0;">Öyrədilmiş Portal Yolları (Versiyalı)</h2>
-          </div>
-          <div id="flowsWrap" class="table-wrap"></div>
-        </div>
-        <div class="card">
-          <h2 class="card-title">Xəta Jurnalı</h2>
-          <div id="errorsWrap" class="table-wrap"></div>
-        </div>
-      </section>
-
       <!-- TAB: BACKUP & BAZA -->
       <section id="tab-backups" class="tab-panel hidden">
         <div class="card">
@@ -714,61 +556,6 @@
         </div>
       </section>
 
-      <!-- TAB: SAZLAMALAR -->
-      <section id="tab-settings" class="tab-panel hidden">
-        <div class="card">
-          <div class="inline-section-head">
-            <button class="btn sm back-hub-btn" data-go-back type="button" title="Əvvəlki hissəyə qayıt (ESC)">← Geri</button>
-            <h2 class="card-title" style="margin:0;">Proqram Yeniləməsi (Bir dəfə Setup, sonra avtomatik yeniləmə)</h2>
-          </div>
-          <div class="row" style="justify-content:space-between; align-items:center;">
-            <div style="line-height:1.7;">
-              <div><strong>Cari versiya:</strong> <code id="settingsAppVersion">v3.0.3</code> &nbsp;|&nbsp; <span id="updateStatusText" style="color:var(--muted);">Hazır</span></div>
-              <div style="color:var(--muted); font-size:12.5px;">Yeni versiya çıxanda baza və bütün qaimələr (<code>D:\PortalMonitorData</code>) toxunulmaz qalır — heç nəyi silmədən yenilənir.</div>
-            </div>
-            <div class="row">
-              <button id="btnCheckUpdates" class="btn primary" type="button">Yeniləməni Yoxla</button>
-              <button id="btnSettingsDownload" class="btn ok hidden" type="button">Endir və Qur</button>
-              <button id="btnSettingsRestart" class="btn ok hidden" type="button">Yenidən Başlat və Yenilə</button>
-              <button id="btnLocalSetupUpdate" class="btn" type="button">Setup (.exe) ilə Yenilə</button>
-            </div>
-          </div>
-        </div>
-
-        <div class="card">
-          <h2 class="card-title">Disk və Baza Ayarları</h2>
-          <div class="row" style="justify-content:space-between; align-items:center;">
-            <div style="line-height:1.7;">
-              <div><strong>Kök Baza Qovluğu:</strong> <code id="settingsDataRoot">D:\PortalMonitorData</code></div>
-              <div><strong>Aktiv Disk:</strong> <code id="settingsDriveLabel">D:\</code> &nbsp;|&nbsp; <strong>Lokal Port:</strong> <code id="settingsPort">8780</code> &nbsp;|&nbsp; <strong>İş rejimi:</strong> <code id="settingsRunMode">Desktop</code></div>
-            </div>
-            <button id="btnSettingsOpenData" class="btn primary" type="button">Baza Qovluğunu Aç</button>
-          </div>
-        </div>
-
-        <div class="card">
-          <h2 class="card-title">Daxili Portal Brauzeri (Tam Müstəqil Rejim)</h2>
-          <div class="row" style="justify-content:space-between; align-items:center;">
-            <div style="line-height:1.7;">
-              <div><strong>Rejim:</strong> <code>Müstəqil daxili brauzer (Chrome / uzantı tələb olunmur)</code></div>
-              <div style="color:var(--muted); font-size:12.5px;">Portallar proqramın öz içində açılır, sessiya (ASAN İmza girişi) yadda saxlanılır. Başqa VÖEN ilə girmək üçün sessiyanı təmizləyə bilərsiniz.</div>
-            </div>
-            <div class="row">
-              <button id="btnSettingsOpenPortal" class="btn primary" type="button">Portalı Aç</button>
-              <button id="btnClearPortalSession" class="btn" type="button">Sessiyanı Təmizlə</button>
-            </div>
-          </div>
-        </div>
-
-        <div class="card">
-          <h2 class="card-title">Qovluq Quruluşu Qaydası</h2>
-          <div style="font-size:13px; color:var(--muted); line-height:1.65;">
-            <div>• <code>D:\</code> diski mövcuddursa baza <code>D:\PortalMonitorData</code>, yoxdursa avtomatik <code>C:\PortalMonitorData</code> altında saxlanılır.</div>
-            <div>• Hər şirkətin VÖEN-i portala girişdə avtomatik oxunur və <code>shirketler\{VOEN}_{AD}\</code> altında <code>vergi\</code>, <code>emas\</code>, <code>isb\</code>, <code>gomruk\</code> və <code>backup\</code> qovluqları yaradılır.</div>
-            <div>• Hər gün ilk yükləmədən əvvəl və şirkət bazası silinərkən avtomatik <code>.db.gz</code> ehtiyat nüsxəsi yaradılır.</div>
-          </div>
-        </div>
-      </section>
     </main>
   </div>
 

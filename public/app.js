@@ -2116,7 +2116,9 @@ async function loadDashboard() {
     eHtml += `<tr><td>${esc(e.created_at.slice(0, 19).replace('T', ' '))}</td><td>${esc(e.portal)}</td><td>${esc(e.stage)}</td><td>${esc(e.message)}</td></tr>`;
   });
   eHtml += '</tbody></table>';
-  $('#errorsWrap').innerHTML = data.errors.length ? eHtml : '<div style="padding:12px;color:var(--ok);">Xəta qeydə alınmayıb.</div>';
+  if ($('#errorsWrap')) {
+    $('#errorsWrap').innerHTML = data.errors.length ? eHtml : '<div style="padding:12px;color:var(--ok);">Xəta qeydə alınmayıb.</div>';
+  }
 }
 
 let loadedDocsCache = [];
@@ -2803,7 +2805,7 @@ async function loadFlows() {
   renderPilotFlowsList($('#pilotPortal')?.value || 'vergi');
 
   if (!loadedFlowsCache.length) {
-    $('#flowsWrap').innerHTML = '<div style="padding:12px;color:var(--muted);">Hələ öyrədilmiş yol yoxdur.</div>';
+    if ($('#flowsWrap')) $('#flowsWrap').innerHTML = '<div style="padding:12px;color:var(--muted);">Hələ öyrədilmiş yol yoxdur.</div>';
     return;
   }
   let html = '<table><thead><tr><th>Portal</th><th>Sənəd növü</th><th>Ad</th><th>Versiya</th><th>Oxuma üsulu</th><th>Əməliyyat</th></tr></thead><tbody>';
@@ -2838,7 +2840,7 @@ async function loadFlows() {
     </tr>`;
   });
   html += '</tbody></table>';
-  $('#flowsWrap').innerHTML = html;
+  if ($('#flowsWrap')) $('#flowsWrap').innerHTML = html;
 }
 
 async function loadBackups() {
@@ -3251,7 +3253,9 @@ async function pollRpaStatus() {
     }
 
     const logs = extRes.logs?.length ? extRes.logs : status.logs;
-    $('#rpaLogs').innerHTML = logs.length ? logs.map((l) => `<div>${esc(l)}</div>`).join('') : 'Hələ əməliyyat yoxdur.';
+    if ($('#rpaLogs')) {
+      $('#rpaLogs').innerHTML = logs.length ? logs.map((l) => `<div>${esc(l)}</div>`).join('') : 'Hələ əməliyyat yoxdur.';
+    }
     if (extRes.bgSync) renderBgSyncState(extRes.bgSync);
     if (extRes.recState) renderRecState(extRes.recState);
     if (portalSt?.open && companies.some((c) => c.isPendingVoen) && (!window.__pmPendingCompPollAt || Date.now() - window.__pmPendingCompPollAt > 3000)) {
@@ -4533,11 +4537,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (emptyOpenBtn) {
       const [portal, dt] = emptyOpenBtn.dataset.emptyOpenPortal.split('|');
       syncPortalContext(portal || 'vergi', dt || null);
-      switchTab('pilot');
-      if (portal !== 'vergi' || (dt && !['gelen_qaime', 'geden_qaime'].includes(dt))) {
-        if ($('#advancedSection')) $('#advancedSection').open = true;
-      }
-      await openSelectedPortal(portal || 'vergi');
+      switchTab('companies');
+      notice('Bu bölməyə məlumat yükləmək üçün dövr seçib «📥 Məlumatı Topla» düyməsini sıxın.', 'info');
       return;
     }
 
@@ -4861,27 +4862,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         return;
       }
       syncPortalContext(portal, docType);
-      switchTab('pilot');
-      if (st.selector) {
-        await api('/api/ext/command', {
-          method: 'POST',
-          body: JSON.stringify({
-            action: 'extract',
-            companyId: activeCompanyId,
-            portal,
-            docType,
-            frameIndex: Number(st.frameIndex || 0),
-            selector: st.selector,
-            maxPages: 25,
-            autoPaginate: true,
-            saveToDb: true,
-          }),
-        });
-        wakeExtension();
-        notice(`«${DOC_LABELS[docType] || docType}» açıq səhifədən oxunur...`, 'info');
-      } else {
-        notice('Bu bölmə üçün «Yol Öyrət» ilə addımları qeyd edib saxlayın.', 'info');
-      }
+      notice('Bu bölmə məlumatlarını yeniləmək üçün əsas ekranda «📥 Məlumatı Topla» düyməsini sıxın.', 'info');
     }
   });
 
