@@ -215,7 +215,7 @@ button, input, select, textarea {
   padding: 6px 2px;
   font-size: 12.5px;
   font-weight: 700;
-  max-width: 245px;
+  max-width: clamp(210px, 23vw, 390px);
   cursor: pointer;
   outline: none;
 }
@@ -1429,8 +1429,8 @@ button, input, select, textarea {
 }
 
 #docsWrap.table-wrap {
-  max-height: calc(100vh - 285px);
-  min-height: 360px;
+  max-height: calc(100vh - 235px);
+  min-height: 0;
 }
 
 table {
@@ -1540,6 +1540,11 @@ td.center-cell {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  font-size: 12px;
 }
 
 .evez-dot {
@@ -2024,8 +2029,8 @@ tr.row-uninsured:hover td {
 }
 
 .table-wrap.table-wrap-full {
-  max-height: calc(100vh - 285px);
-  min-height: 360px;
+  max-height: calc(100vh - 235px);
+  min-height: 0;
   overflow: auto;
 }
 
@@ -2033,7 +2038,7 @@ tr.row-uninsured:hover td {
   #docsWrap.table-wrap,
   .table-wrap.table-wrap-full {
     max-height: 64vh;
-    min-height: 280px;
+    min-height: 0;
   }
 }
 
