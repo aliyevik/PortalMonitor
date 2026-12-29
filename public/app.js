@@ -3022,7 +3022,17 @@ function ensureBgSyncTicker(active) {
 
 function renderBgSyncState(bg) {
   if (!bg) return;
+  const prevStatus = lastBgSyncSnapshot?.status || '';
   lastBgSyncSnapshot = bg;
+  if (prevStatus && ['running', 'waiting_pin1', 'paused_verify'].includes(prevStatus)
+    && ['done', 'partial', 'error', 'stopped'].includes(bg.status)) {
+    const curNotice = ($('#globalNotice')?.textContent || '').trim();
+    if (bg.status === 'done') {
+      notice(bg.message || 'Məlumatların toplanması tamamlandı ✓', 'ok');
+    } else if (/toplanır|daxil olunur|başladıldı/i.test(curNotice)) {
+      notice('');
+    }
+  }
   const badge = $('#bgSyncBadge');
   const indicator = $('#bgSyncIndicator') || $('.sync-live-indicator');
   const hasPickNow = bg.status === 'paused_verify' && ((Array.isArray(bg.pickChoices) && bg.pickChoices.length > 0) || Boolean(bg.pickPortal));

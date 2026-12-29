@@ -63,24 +63,55 @@
   }
 
   const origFetch = window.fetch;
+  const isAuthApiEndpoint = (url, method) => {
+    const m = String(method || 'GET').toUpperCase();
+    if (m === 'GET' || m === 'HEAD' || m === 'OPTIONS') return false;
+    const u = String(url || '');
+    const h = String(location.hostname || '');
+    return /mygovid\.gov\.az|digital\.login\.gov\.az|asanlogin|imza\.e-social|e-taxes\.gov\.az/i.test(h + ' ' + u)
+      && !/\.(js|css|png|jpg|svg|woff2?)(\?|$)/i.test(u);
+  };
+
   window.fetch = async function (...args) {
-    const res = await origFetch.apply(this, args);
+    const reqUrl = typeof args[0] === 'string' ? args[0] : (args[0]?.url || '');
+    const reqMethod = (args[1]?.method || args[0]?.method || 'GET');
+    const trackAuth = isAuthApiEndpoint(reqUrl, reqMethod);
+    if (trackAuth) {
+      window.__pmAuthPendingReqs = Number(window.__pmAuthPendingReqs || 0) + 1;
+      window.__pmAuthHttpSentAt = Date.now();
+    }
     try {
-      const ct = (res.headers.get('content-type') || '').toLowerCase();
-      if (ct.includes('json')) {
-        res.clone().text().then((txt) => inspectPayload(res.url, res.status, txt)).catch(() => {});
+      const res = await origFetch.apply(this, args);
+      try {
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        if (ct.includes('json')) {
+          res.clone().text().then((txt) => inspectPayload(res.url, res.status, txt)).catch(() => {});
+        }
+      } catch (_) {}
+      return res;
+    } finally {
+      if (trackAuth) {
+        window.__pmAuthPendingReqs = Math.max(0, Number(window.__pmAuthPendingReqs || 1) - 1);
       }
-    } catch (_) {}
-    return res;
+    }
   };
 
   const origOpen = XMLHttpRequest.prototype.open;
   const origSend = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+    this.__pmMethod = method;
     this.__pmUrl = url;
     return origOpen.call(this, method, url, ...rest);
   };
   XMLHttpRequest.prototype.send = function (...args) {
+    const trackAuth = isAuthApiEndpoint(this.__pmUrl, this.__pmMethod);
+    if (trackAuth) {
+      window.__pmAuthPendingReqs = Number(window.__pmAuthPendingReqs || 0) + 1;
+      window.__pmAuthHttpSentAt = Date.now();
+      this.addEventListener('loadend', function () {
+        window.__pmAuthPendingReqs = Math.max(0, Number(window.__pmAuthPendingReqs || 1) - 1);
+      }, { once: true });
+    }
     this.addEventListener('load', function () {
       try {
         const ct = (this.getResponseHeader('content-type') || '').toLowerCase();

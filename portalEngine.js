@@ -2474,12 +2474,14 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       for (let i = 0; i < trs.length; i++) {
         const tr = trs[i];
         if (tr.closest('thead')) continue;
+        if (tr.matches('.ant-table-placeholder, .vis-table-placeholder') || tr.querySelector('.ant-empty, .vis-empty')) continue;
         const r = tr.getBoundingClientRect();
         if (r.width < 10 || r.height < 6) continue;
         const cells = [...tr.querySelectorAll('td,[role="cell"]')].map((c) => clean(c.innerText)).filter(Boolean);
         const text = clean(tr.innerText);
         if (!text || cells.length < 1) continue;
         const low = fold(text);
+        if (cells.length === 1 && /^(?:melumat\\s*(?:yoxdur|tapilmadi)|hec\\s*ne\\s*tapilmadi|qeyd\\s*yoxdur|no\\s*data|empty)$/i.test(low)) continue;
         let pYear = 0, pMonth = 0;
         for (const c of cells) {
           let m = c.match(/^(0?[1-9]|1[0-2])[./-](20\\d{2})$/);
@@ -2520,6 +2522,16 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       }
       const pagRoot = scope.pagRoot || document;
       const isSpinning = Boolean(pagRoot.querySelector('.ant-spin-spinning, .vis-spin-spinning'));
+      const hasEmptyPlaceholder = Boolean(document.querySelector('.ant-table-placeholder, .vis-table-placeholder, .ant-empty, .vis-empty'));
+      const hasDeclShell = [...document.querySelectorAll('table, .ant-table, .vis-table')].some((t) => {
+        const tr = t.getBoundingClientRect();
+        return tr.width > 80 && tr.height > 20;
+      });
+      const bodyFolded = fold(document.body?.innerText || '');
+      const emptyTableDetected = rows.length === 0 && !isSpinning && (
+        hasEmptyPlaceholder
+        || (hasDeclShell && (scope.tableCount > 0 || /melumat\\s*(yoxdur|tapilmadi)|hec\\s*ne\\s*tapilmadi|no\\s*data|beyanname/i.test(bodyFolded)))
+      );
       const activePageVal = findActivePage(pagRoot);
       const nextBtnEl = findNextBtn(pagRoot);
       const nextNumEl = findPageNumBtn(pagRoot, (activePageVal || 1) + 1);
@@ -2530,6 +2542,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         firstRow: rows[0]?.text || '',
         isSpinning,
         scopeHeadVat,
+        emptyTableDetected,
         tableCount: scope.tableCount || 0,
         pagCls: String(pagRoot?.className || '').slice(0, 60),
       };
@@ -2681,10 +2694,31 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         const spinning = Boolean(firstRes?.isSpinning);
         const hasExplicitVat = Boolean(firstRes?.scopeHeadVat || firstRes?.rows?.some((r) => !r.excluded && r.isExplicitVat));
         const inNonVatGrace = wantVat && !hasExplicitVat && (Date.now() - scanStartAt < 4500);
+        const isEmptyOrNonVat = Boolean(firstRes?.allTablesNonVat || firstRes?.emptyTableDetected);
+        const inEmptyGrace = isEmptyOrNonVat && (Date.now() - scanStartAt < 5000);
         if (bestRowsCount > 0 && !spinning && !inNonVatGrace) break;
+        if (isEmptyOrNonVat && !spinning && !inEmptyGrace) break;
         await sleepInterruptible(450, expectedGen);
       }
-      if (!targetFrame || bestRowsCount <= 0) return { ok: false, error: 'Sənəd / bəyannamə cədvəli tapılmadı.' };
+      if (!targetFrame || bestRowsCount <= 0) {
+        if (firstRes?.allTablesNonVat || firstRes?.emptyTableDetected) {
+          return {
+            ok: true,
+            targetWin: win,
+            targetFrame: win.webContents.mainFrame,
+            allScanned: [],
+            pagesScannedCount: 0,
+            lastHasNext: false,
+            emptyVatTable: true,
+            allTablesNonVat: Boolean(firstRes?.allTablesNonVat),
+            tableCount: Number(firstRes?.tableCount || 0),
+            pagCls: firstRes?.pagCls || '',
+          };
+        }
+        const curU = win.webContents.getURL() || '';
+        await syncReport({ logLine: `ƏDV cədvəli tapılmadı (URL: ${curU.slice(0, 90)}, cədvəl: ${firstRes?.tableCount || 0})` }).catch(() => {});
+        return { ok: false, error: 'Sənəd / bəyannamə cədvəli tapılmadı.' };
+      }
 
       const allScanned = [];
       const seenPageKeys = new Set();
@@ -2775,6 +2809,20 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         return false;
       });
       if (!scanRes.ok) return scanRes;
+      if (scanRes.emptyVatTable) {
+        await syncReport({
+          logLine: scanRes.allTablesNonVat
+            ? `ƏDV bəyannaməsi yoxdur (yalnız digər vergi növləri mövcuddur, cədvəl: ${scanRes.tableCount || 1})`
+            : `ƏDV bəyannaməsi cədvəli boşdur (0 sətir, cədvəl: ${scanRes.tableCount || 0})`,
+        }).catch(() => {});
+        return {
+          ok: true,
+          listUrl: scanRes.targetWin?.webContents?.getURL() || '',
+          activeRows: [],
+          emptyVatTable: true,
+          allTablesNonVat: Boolean(scanRes.allTablesNonVat),
+        };
+      }
       await syncReport({
         logLine: `ƏDV cədvəli oxundu: ${scanRes.pagesScannedCount || 1} səhifə, ${(scanRes.allScanned || []).length} sətir (cədvəl: ${scanRes.tableCount || 1}, pag: ${scanRes.pagCls || 'root'})`,
       }).catch(() => {});
@@ -2819,6 +2867,16 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       }
     }
     if (!scanRes.ok) return scanRes;
+    if (scanRes.emptyVatTable) {
+      return {
+        ok: false,
+        notFoundForPeriod: true,
+        emptyVatTable: true,
+        error: periodOpt?.azLabel
+          ? `Seçilmiş dövr (${periodOpt.azLabel}) üzrə ƏDV bəyannaməsi tapılmadı.`
+          : 'Cədvəldə aktiv ƏDV bəyannaməsi sətri tapılmadı.',
+      };
+    }
     let { targetWin, targetFrame } = scanRes;
     const allScanned = scanRes.allScanned;
 
@@ -3955,13 +4013,18 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
 
       const targetMonths = [...perMap.values()].sort((a, b) => b.score - a.score);
       if (!targetMonths.length) {
-        if (disc.activeRows?.some((r) => !r.pMonth)) {
+        if (!disc.emptyVatTable && disc.activeRows?.some((r) => !r.pMonth)) {
           return await _continueMacroActions(openIdx, null, null);
         }
         if (!wantMultiPeriodRange) {
           return { ok: false, notFoundForPeriod: true, error: `Seçilmiş dövr (${periodOpt.azLabel}) üzrə bəyannamə / sənəd tapılmadı.` };
         }
         const missLbl = expectedMonths.length ? formatCompactMonthsAz(expectedMonths) : (periodOpt.azLabel || '—');
+        const noVatNote = disc.allTablesNonVat
+          ? 'ƏDV bəyannaməsi yoxdur (ƏDV ödəyicisi olmaya bilər)'
+          : (disc.emptyVatTable
+            ? `ƏDV bəyannaməsi tapılmadı (${periodOpt.azLabel || 'seçilmiş dövr'})`
+            : `ƏDV bəyannaməsi tapılmadı (${periodOpt.azLabel || 'seçilmiş dövr'}): ${missLbl}`);
         return {
           ok: true,
           mode: 'no_vat_in_range',
@@ -3969,7 +4032,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           empty: true,
           dbStats: { new_count: 0, updated_count: 0 },
           periodLabel: periodOpt.azLabel,
-          noteSummary: `ƏDV bəyannaməsi tapılmadı (${periodOpt.azLabel || 'seçilmiş dövr'}): ${missLbl}`,
+          noteSummary: noVatNote,
           declType: '',
         };
       }
@@ -6206,27 +6269,53 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
               ? searchInp.getBoundingClientRect().bottom - 2
               : (hesabBtn ? hesabBtn.getBoundingClientRect().bottom : 80);
 
-            const accMatches = [...document.querySelectorAll('li, a, button, [role="option"], [role="button"], div, span')]
-              .filter((el) => {
-                if (!vis(el) || el.tagName === 'INPUT') return false;
-                const r = el.getBoundingClientRect();
-                if (r.left > 480 || r.top < minTop - 6) return false;
-                const raw = (el.innerText || '').trim();
-                if (!raw || raw.length > 260 || !raw.includes(voen)) return false;
-                const f = foldAz(raw);
-                if (f.includes('hesabı dəyiş') || f.includes('fiziki/hüquqi şəxs')) return false;
-                return true;
-              })
-              .sort((a, b) => {
-                const aBtn = /^(A|BUTTON|LI)$/.test(a.tagName) ? 0 : 1;
-                const bBtn = /^(A|BUTTON|LI)$/.test(b.tagName) ? 0 : 1;
-                if (a !== b && a.contains(b)) return 1;
-                if (a !== b && b.contains(a)) return -1;
-                if (aBtn !== bBtn) return aBtn - bBtn;
-                return (a.innerText || '').trim().length - (b.innerText || '').trim().length;
-              });
+            if (!window.__pmEmasListOpenAt) window.__pmEmasListOpenAt = Date.now();
 
-            const pick = accMatches[0] || null;
+            const foldAccName = (s) => foldAz(s)
+              .replace(/["'«».,()]/g, ' ')
+              .replace(/\\b(m[əe]hdud m[əe]suliyy[əe]tli c[əe]miyy[əe]ti|mmc|qapali sehmdar c[əe]miyy[əe]ti|qsc|aciq sehmdar c[əe]miyy[əe]ti|asc)\\b/g, ' ')
+              .replace(/\\s+/g, ' ')
+              .trim();
+            const targetNameTokens = foldAccName(cfg.targetCompanyName || '').split(' ').filter((w) => w.length >= 3);
+
+            const extractEmasRows = () => {
+              const raw = [...document.querySelectorAll('li, a, button, [role="option"], [role="button"], .v-list-item, .list-group-item, div, span')]
+                .filter((el) => {
+                  if (!vis(el) || el.tagName === 'INPUT' || el.closest('#__pmFloatingBar')) return false;
+                  const r = el.getBoundingClientRect();
+                  if (r.left > 820 || r.top < minTop - 10) return false;
+                  const t = (el.innerText || '').trim();
+                  if (!t || t.length > 260) return false;
+                  const f = foldAz(t);
+                  if (f.includes('hesabı dəyiş') || f.includes('fiziki/hüquqi şəxs')) return false;
+                  if (/^(əsas\\s*səhifə|əmas|məşğulluq|rəsmi\\s*yazışmalar|arxiv|istifadəçi\\s*səlahiyyətləri|işəgötürənin\\s*şəxsi\\s*kabineti)$/.test(f)) return false;
+                  const digits10 = t.match(/\\b\\d{10}\\b/);
+                  const looksCompany = Boolean(digits10) || Boolean(targetNameTokens.length && targetNameTokens.every((tk) => foldAccName(t).includes(tk)));
+                  return looksCompany;
+                })
+                .sort((a, b) => {
+                  const aBtn = /^(A|BUTTON|LI)$/.test(a.tagName) ? 0 : 1;
+                  const bBtn = /^(A|BUTTON|LI)$/.test(b.tagName) ? 0 : 1;
+                  if (a !== b && a.contains(b)) return 1;
+                  if (a !== b && b.contains(a)) return -1;
+                  if (aBtn !== bBtn) return aBtn - bBtn;
+                  return (a.innerText || '').trim().length - (b.innerText || '').trim().length;
+                });
+              return raw.filter((el) => !raw.some((child) => child !== el && el.contains(child)));
+            };
+
+            const visibleAccRows = extractEmasRows();
+            const pickByVoen = visibleAccRows.find((el) => String(el.innerText || '').replace(/\\s+/g, '').includes(voen))
+              || visibleAccRows.find((el) => String(el.innerText || '').includes(voen))
+              || null;
+            const pickByName = (!pickByVoen && targetNameTokens.length >= 1)
+              ? visibleAccRows.find((el) => {
+                const fn = foldAccName(el.innerText || '');
+                return targetNameTokens.every((tk) => fn.includes(tk));
+              }) || null
+              : null;
+            const pick = pickByVoen || (window.__pmEmasClearedSearchAt ? pickByName : null);
+
             if (pick) {
               const parentClick = pick.closest('a, button, li, [role="option"], [role="button"]');
               const clickEl = (parentClick && (parentClick.innerText || '').trim().length < 280) ? parentClick : pick;
@@ -6239,18 +6328,51 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
 
             if (searchInp) {
               const curValDigits = String(searchInp.value || '').replace(/\\D/g, '');
-              if (window.__pmEmasSearchedVoen !== voen || curValDigits !== voen) {
-                window.__pmEmasSearchedVoen = voen;
-                window.__pmEmasSearchedAt = Date.now();
-                setNativeValQuick(searchInp, voen);
+              const listWaitElapsed = Date.now() - (window.__pmEmasListOpenAt || 0);
+              if (!window.__pmEmasSearchedVoen && listWaitElapsed < 2200) {
+                return { state: 'selecting_company', voen };
+              }
+              if (!window.__pmEmasClearedSearchAt) {
+                if (window.__pmEmasSearchedVoen !== voen || (!window.__pmEmasSearchedAt && curValDigits !== voen)) {
+                  window.__pmEmasSearchedVoen = voen;
+                  window.__pmEmasSearchedAt = Date.now();
+                  setNativeValQuick(searchInp, voen);
+                  try {
+                    searchInp.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: '0' }));
+                    searchInp.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter', keyCode: 13 }));
+                  } catch (_) {}
+                  return { state: 'searching_voen', voen };
+                }
+                if (Date.now() - (window.__pmEmasSearchedAt || 0) < 4200) {
+                  return { state: 'searching_voen', voen };
+                }
+                window.__pmEmasClearedSearchAt = Date.now();
+                setNativeValQuick(searchInp, '');
+                try { searchInp.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'Backspace' })); } catch (_) {}
                 return { state: 'searching_voen', voen };
               }
-              if (Date.now() - (window.__pmEmasSearchedAt || 0) < 4500) {
+              if (Date.now() - (window.__pmEmasClearedSearchAt || 0) < 2200) {
                 return { state: 'searching_voen', voen };
               }
-              return { state: 'need_company_pick', voen };
+              const fallbackChoices = [];
+              const seenV = new Set();
+              for (const el of visibleAccRows) {
+                const rowContainer = el.closest('li, a, button, [role="option"], [role="button"], .v-list-item, .list-group-item') || el;
+                const rawT = String(rowContainer.innerText || el.innerText || '').replace(/\\s+/g, ' ').trim();
+                const vm = rawT.match(/\\b(\\d{10})\\b/);
+                const v = vm ? vm[1] : '';
+                if (!v || seenV.has(v)) continue;
+                seenV.add(v);
+                fallbackChoices.push({ voen: v, name: rawT.replace(v, '').replace(/^[|\\-–—·:\\s]+|[|\\-–—·:\\s]+$/g, '').trim() || ('VÖEN ' + v), allowed: true });
+              }
+              if (!fallbackChoices.length && cfg.allowPreloginLogout !== true) {
+                const sidebarHdrHasVoen = hesabBtn && [...document.querySelectorAll('div, span, p, h1, h2, h3, h4, h5, a')]
+                  .some((el) => vis(el) && el.getBoundingClientRect().left < 540 && el.getBoundingClientRect().bottom <= hesabBtn.getBoundingClientRect().top + 95 && String(el.innerText || '').includes(voen));
+                if (sidebarHdrHasVoen) return { state: 'authenticated' };
+              }
+              return { state: 'need_company_pick', voen, choices: fallbackChoices };
             }
-            return { state: 'need_company_pick', voen };
+            return { state: 'need_company_pick', voen, choices: [] };
           }
           return { state: 'authenticated' };
         }
@@ -6671,17 +6793,32 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           .find((el) => vis(el) && (el.innerText || '').trim().length > 2);
         if (window.__pmAsanFilledKey === fillKey) {
           if (errEl) return { state: 'auth_error', error: (errEl.innerText || '').replace(/\\bOldu\\b/g, '').trim().slice(0, 180) };
-          const isLoading = Boolean(document.querySelector('#loginPageSignInButton.ant-btn-loading, button.ant-btn-loading, .ant-spin-spinning, img.loadingGif, .loadingGif'));
+          const curSubmitBtn = findSubmitBtn();
+          const curBtnLoading = curSubmitBtn && (
+            curSubmitBtn.disabled
+            || curSubmitBtn.classList.contains('disabled')
+            || curSubmitBtn.classList.contains('loading')
+            || curSubmitBtn.getAttribute('aria-busy') === 'true'
+            || getComputedStyle(curSubmitBtn).pointerEvents === 'none'
+          );
+          const isLoading = Boolean(
+            curBtnLoading
+            || Number(window.__pmAuthPendingReqs || 0) > 0
+            || document.querySelector('#loginPageSignInButton.ant-btn-loading, button.ant-btn-loading, .submit-button.loading, .submit-button.disabled, [aria-busy="true"], .ant-spin-spinning, img.loadingGif, .loadingGif, mat-spinner, mat-progress-spinner')
+          );
           if (isLoading) return { state: 'submitting_asan' };
           const pinCode = extractPin1Code();
           if (pinCode || (rawTxt && /yoxlama\\s*kodu|təsdiq\\s*kodu|təsdiqləmə\\s*kodu|verification\\s*code|pin1|sorğunu\\s*təsdiqlə/.test(foldAz(rawTxt)))) {
             return { state: 'waiting_pin1', code: pinCode };
           }
-          // Retry submit on Angular/reCAPTCHA v3 mount lag (mygovid.gov.az ignores click before recaptchaToken resolves)
-          const retryBtn = findSubmitBtn();
+          // Retry submit only if no HTTP auth POST fired (Angular/reCAPTCHA v3 mount lag), or after long 6.5s stall
+          const retryBtn = curSubmitBtn;
           const elapsed = Date.now() - (window.__pmAsanSubmitAt || 0);
           const retries = window.__pmAsanSubmitRetries || 0;
-          if (retryBtn && elapsed >= 1500 && retries < 8 && !document.querySelector('[class*="countdown"], [class*="timer"]')) {
+          const httpAlreadySent = Boolean(window.__pmAuthHttpSentAt && window.__pmAuthHttpSentAt >= ((window.__pmAsanSubmitAt || 0) - 500));
+          const minRetryWaitMs = httpAlreadySent ? 6500 : 1500;
+          const maxRetryCount = httpAlreadySent ? 1 : 8;
+          if (retryBtn && elapsed >= minRetryWaitMs && retries < maxRetryCount && !document.querySelector('[class*="countdown"], [class*="timer"]')) {
             if (!phoneInp.value || !uidInp.value || (prefixSel && !prefixSel.value)) applyCredentialsToForm();
             window.__pmAsanSubmitAt = Date.now();
             window.__pmAsanSubmitRetries = retries + 1;
@@ -6825,13 +6962,17 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           delete window.__pmAsanFilledKey;
           delete window.__pmAsanSubmitAt;
           delete window.__pmAsanSubmitRetries;
+          delete window.__pmAuthHttpSentAt;
+          window.__pmAuthPendingReqs = 0;
           delete window.__pmPickedVoenKey;
           delete window.__pmPickedVoenAt;
           delete window.__pmVoenSearched;
           delete window.__pmEmasPickedVoen;
           delete window.__pmEmasPickedAt;
+          delete window.__pmEmasListOpenAt;
           delete window.__pmEmasSearchedVoen;
           delete window.__pmEmasSearchedAt;
+          delete window.__pmEmasClearedSearchAt;
             delete window.__pmEmasOpenedMenuAt;
             delete window.__pmEmasOpenedSidebarAt;
             delete window.__pmIsbPlatformAt;
@@ -7045,6 +7186,11 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
         await syncReport({ status: 'running', steps: { auth: 'ASAN cavabı gözlənilir...' }, logLine: `ASAN İmza göndərildi (${cred.phone} / İD: ${cred.userId}).` });
       } else if (res?.state === 'waiting_pin1') {
         sawAuthTransition = true;
+        const pinKey = `${portalKey}:${res.code || 'nop'}`;
+        const pinLog = (lastStepNote !== pinKey)
+          ? `PIN1 təsdiqi gözlənilir (${portalKey.toUpperCase()}${res.code ? `, Kod: ${res.code}` : ''})...`
+          : '';
+        lastStepNote = pinKey;
         await syncReport({
           status: 'waiting_pin1',
           portal: portalKey,
@@ -7057,6 +7203,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             phase: 'waiting_pin1',
             detailText: res.code ? `Telefonda PIN1 təsdiqi verin (Kod: ${res.code})` : 'Telefonda PIN1 təsdiqi gözlənilir',
           },
+          ...(pinLog ? { logLine: pinLog } : {}),
         });
       } else if (res?.state === 'captcha' || res?.state === 'missing_creds' || res?.state === 'need_company_pick') {
         const initChoices = Array.isArray(res.choices) ? res.choices : [];
