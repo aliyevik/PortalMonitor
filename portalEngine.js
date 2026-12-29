@@ -7344,7 +7344,7 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       const emasDefaultUrl = cmd.portalUrls?.emas || 'https://eroom.e-social.gov.az/core.dashboard';
       const isbStartUrl = cmd.portalUrls?.isb || PORTAL_URLS.isb;
       const gomrukStartUrl = cmd.portalUrls?.gomruk || PORTAL_URLS.gomruk;
-      const firstPortalUrl = portals.vergi
+      const firstPortalUrl = (portals.vergi || cmd.identifyOnly)
         ? vergiStartUrl
         : (portals.emas ? emasDefaultUrl : (portals.isb ? isbStartUrl : gomrukStartUrl));
 

@@ -1978,6 +1978,16 @@ async function loadCompanies() {
         </div>
       </div>
 
+      <div class="comp-portals-inline">
+        <span class="comp-portals-lbl">Toplanacaq portallar</span>
+        <div class="portal-chk-bar">
+          <label class="portal-chk-chip ${sp.vergi ? 'is-on' : ''}"><input type="checkbox" data-sync-portal="${c.id}:vergi" ${sp.vergi ? 'checked' : ''} /> Vergi</label>
+          <label class="portal-chk-chip ${sp.emas ? 'is-on' : ''}"><input type="checkbox" data-sync-portal="${c.id}:emas" ${sp.emas ? 'checked' : ''} /> ƏMAS</label>
+          <label class="portal-chk-chip ${sp.isb ? 'is-on' : ''}"><input type="checkbox" data-sync-portal="${c.id}:isb" ${sp.isb ? 'checked' : ''} /> İSB</label>
+          <label class="portal-chk-chip ${sp.gomruk ? 'is-on' : ''}"><input type="checkbox" data-sync-portal="${c.id}:gomruk" ${sp.gomruk ? 'checked' : ''} /> Gömrük</label>
+        </div>
+      </div>
+
       <details class="comp-creds-details">
         <summary>${asanLabel}</summary>
         <div class="comp-v3-fields">
@@ -1990,15 +2000,6 @@ async function loadCompanies() {
             <div style="display:flex;gap:4px;">
               <input type="password" data-asan-uid="${c.id}" value="${esc(c.asanUserId || '')}" placeholder="123456" style="padding:5px 8px;font-size:12px;flex:1;min-width:80px;" />
               <button class="btn sm" data-toggle-uid="${c.id}" type="button" title="Göstər / Gizlət">👁️</button>
-            </div>
-          </div>
-          <div class="field" style="gap:3px;grid-column:1 / -1;">
-            <label style="font-size:11px;">Avto-Yeniləmə Portalları</label>
-            <div class="row" style="gap:10px;padding:3px 0;font-size:12px;">
-              <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" data-sync-portal="${c.id}:vergi" ${sp.vergi ? 'checked' : ''} /> Vergi</label>
-              <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" data-sync-portal="${c.id}:emas" ${sp.emas ? 'checked' : ''} /> ƏMAS</label>
-              <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" data-sync-portal="${c.id}:isb" ${sp.isb ? 'checked' : ''} /> İSB</label>
-              <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" data-sync-portal="${c.id}:gomruk" ${sp.gomruk ? 'checked' : ''} /> Gömrük</label>
             </div>
           </div>
           <div class="row" style="gap:5px;justify-content:flex-end;grid-column:1 / -1;">
@@ -4271,6 +4272,12 @@ document.addEventListener('DOMContentLoaded', async () => {
         notice('ASAN İstifadəçi İD daxil edin.', 'err');
         return;
       }
+      const syncPortals = {
+        vergi: $('#newCompPortalVergi') ? Boolean($('#newCompPortalVergi').checked) : true,
+        emas: $('#newCompPortalEmas') ? Boolean($('#newCompPortalEmas').checked) : true,
+        isb: Boolean($('#newCompPortalIsb')?.checked),
+        gomruk: Boolean($('#newCompPortalGomruk')?.checked),
+      };
       const useDraft = Boolean(willAutoSync);
       const res = await api('/api/companies', {
         method: 'POST',
@@ -4279,6 +4286,7 @@ document.addEventListener('DOMContentLoaded', async () => {
           voen: rawVoen,
           asanPhone: rawPhone,
           asanUserId: rawUid,
+          syncPortals,
           draft: useDraft,
         }),
       });
@@ -4286,6 +4294,14 @@ document.addEventListener('DOMContentLoaded', async () => {
       $('#newCompVoen').value = '';
       if ($('#newCompPhone')) $('#newCompPhone').value = '';
       if ($('#newCompAsanId')) $('#newCompAsanId').value = '';
+      if ($('#newCompPortalVergi')) $('#newCompPortalVergi').checked = true;
+      if ($('#newCompPortalEmas')) $('#newCompPortalEmas').checked = true;
+      if ($('#newCompPortalIsb')) $('#newCompPortalIsb').checked = false;
+      if ($('#newCompPortalGomruk')) $('#newCompPortalGomruk').checked = false;
+      $$('#newCompPortalsRow .portal-chk-chip').forEach((chip) => {
+        const inp = chip.querySelector('input[type="checkbox"]');
+        chip.classList.toggle('is-on', Boolean(inp?.checked));
+      });
       if ($('#addCompanyBox')) $('#addCompanyBox').open = false;
 
       if (useDraft && res.company?.id) {
@@ -5007,6 +5023,28 @@ document.addEventListener('DOMContentLoaded', async () => {
         notice(`Bölmə təmizləndi: ${res.removedCount || 0} sənəd silindi (Backup: ${res.backupFile || ''})`, 'ok');
       } catch (err) { notice(err.message, 'err'); }
     });
+  });
+
+  document.body.addEventListener('change', async (e) => {
+    const inp = e.target;
+    if (!inp || inp.type !== 'checkbox') return;
+    if (inp.closest('#newCompPortalsRow')) {
+      inp.closest('.portal-chk-chip')?.classList.toggle('is-on', Boolean(inp.checked));
+      return;
+    }
+    const ds = inp.dataset?.syncPortal;
+    if (!ds) return;
+    inp.closest('.portal-chk-chip')?.classList.toggle('is-on', Boolean(inp.checked));
+    const cid = Number(String(ds).split(':')[0] || 0);
+    if (!cid) return;
+    const syncPortals = readCardCredsPayload(cid).syncPortals;
+    const compObj = companies.find((c) => Number(c.id) === cid);
+    if (compObj) compObj.syncPortals = syncPortals;
+    try {
+      await api('/api/companies', { method: 'PATCH', body: JSON.stringify({ id: cid, syncPortals }) });
+    } catch (err) {
+      notice(err.message, 'err');
+    }
   });
 
   window.__pmUiReady = true;
