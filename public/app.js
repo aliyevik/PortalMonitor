@@ -3777,19 +3777,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   };
 
-  // Hub window quick portal launch & quick pilot shortcuts
-  $$('[data-quick-open-portal]').forEach((btn) => {
-    btn.addEventListener('click', () => openSelectedPortal(btn.dataset.quickOpenPortal));
-  });
-  $$('[data-quick-pilot]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const p = btn.dataset.quickPilot || 'vergi';
-      syncPortalContext(p);
-      switchTab('pilot');
-      if (p !== 'vergi' && $('#advancedSection')) $('#advancedSection').open = true;
-    });
-  });
-
   $('#pilotPortal')?.addEventListener('change', (e) => {
     syncPortalContext(e.target.value);
     resetAnalysis();

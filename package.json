@@ -1,6 +1,6 @@
 {
   "name": "portal-monitor",
-  "version": "3.4.9",
+  "version": "3.4.10",
   "author": "PortalMonitor",
   "private": true,
   "description": "Dövlət portallarından (Vergi, ƏMAS, İSB, Gömrük) məlumatların toplanması sistemi (Windows Desktop App)",
