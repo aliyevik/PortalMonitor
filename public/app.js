@@ -3228,7 +3228,7 @@ function renderBgSyncState(bg) {
     }
   }
   const togBtn = $('#btnToggleBgWindowInline');
-  if (togBtn) togBtn.textContent = bg.windowVisible ? '🙈 Pəncərəni Gizlət' : '👁️ Pəncərəni Göstər';
+  if (togBtn) togBtn.textContent = bg.windowVisible ? '🙈 Brauzeri Gizlət' : '👁️ Brauzeri Göstər';
   if ($('#bgSyncLogs') && Array.isArray(bg.logs) && bg.logs.length) {
     $('#bgSyncLogs').innerHTML = bg.logs.map((l) => `<div>${esc(l)}</div>`).join('');
   }
@@ -4126,15 +4126,21 @@ document.addEventListener('DOMContentLoaded', async () => {
     startBgSync([targetId], { freshLogin: true });
   });
   $('#btnShowBgWindow')?.addEventListener('click', async () => {
-    if (window.pmDesktop?.setPortalVisible) await window.pmDesktop.setPortalVisible(true);
-    const res = await api('/api/sync/toggle-window', { method: 'POST', body: JSON.stringify({ visible: true }) });
+    const visRes = window.pmDesktop?.setPortalVisible ? await window.pmDesktop.setPortalVisible(true) : null;
+    const res = await api('/api/sync/toggle-window', {
+      method: 'POST',
+      body: JSON.stringify({ visible: true, ...(typeof visRes?.visible === 'boolean' ? { actualVisible: visRes.visible } : {}) }),
+    });
     renderBgSyncState(res.bgSync);
   });
   $('#btnToggleBgWindowInline')?.addEventListener('click', async () => {
     const currentlyShown = ($('#btnToggleBgWindowInline')?.textContent || '').includes('Gizlət');
     const nextVis = !currentlyShown;
-    if (window.pmDesktop?.setPortalVisible) await window.pmDesktop.setPortalVisible(nextVis);
-    const res = await api('/api/sync/toggle-window', { method: 'POST', body: JSON.stringify({ visible: nextVis }) });
+    const visRes = window.pmDesktop?.setPortalVisible ? await window.pmDesktop.setPortalVisible(nextVis) : null;
+    const res = await api('/api/sync/toggle-window', {
+      method: 'POST',
+      body: JSON.stringify({ visible: nextVis, ...(typeof visRes?.visible === 'boolean' ? { actualVisible: visRes.visible } : {}) }),
+    });
     renderBgSyncState(res.bgSync);
   });
   $('#btnResumeBgSync')?.addEventListener('click', async () => {

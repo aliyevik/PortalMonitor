@@ -759,6 +759,7 @@ const server = http.createServer(async (req, res) => {
       const b = await readJsonBody(req);
       const visible = Boolean(b.visible);
       extState.bgSync.desiredVisible = visible;
+      if (typeof b.actualVisible === 'boolean') extState.bgSync.windowVisible = b.actualVisible;
       extState.bgSync.updatedAt = new Date().toISOString();
       extState.seq++;
       return sendJson(res, 200, { ok: true, bgSync: extState.bgSync });

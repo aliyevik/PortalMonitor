@@ -1437,7 +1437,9 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
   function setVisible(visible) {
     const isSilentTest = process.env.PM_TEST_SILENT === '1';
     currentVisible = isSilentTest ? false : Boolean(visible);
-    if (portalWin && !portalWin.isDestroyed()) {
+    if (!isSilentTest && currentVisible && (!portalWin || portalWin.isDestroyed())) {
+      openPortal(PORTAL_URLS[activePortalIntent] || PORTAL_URLS.vergi, { show: true });
+    } else if (portalWin && !portalWin.isDestroyed()) {
       if (isSilentTest) {
         try { portalWin.setPosition(-3200, -3200); portalWin.showInactive(); } catch (_) {}
       } else if (currentVisible) {
@@ -1517,12 +1519,14 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
       if (opts.forceReload || !cur || cur === 'about:blank' || isAuthPortalUrl(cur) || switchedSite || switchedIntent) {
         portalWin.loadURL(url);
       }
+      apiReq('POST', '/api/ext/sync-state', { windowVisible: isSilentTest ? false : currentVisible }).catch(() => {});
       return portalWin;
     }
 
     const pSession = session.fromPartition(currentPartition);
     pSession.setUserAgent(getCleanUserAgent(currentPartition));
     currentVisible = wantShow;
+    apiReq('POST', '/api/ext/sync-state', { windowVisible: isSilentTest ? false : currentVisible }).catch(() => {});
 
     portalWin = new BrowserWindow({
       width: 1240,
@@ -1630,6 +1634,8 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
 
     portalWin.on('closed', () => {
       detachRecDownloadListener();
+      currentVisible = false;
+      apiReq('POST', '/api/ext/sync-state', { windowVisible: false }).catch(() => {});
       if (recSession.active) {
         recSession.active = false;
         broadcastRecState().catch(() => {});
