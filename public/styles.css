@@ -1045,6 +1045,10 @@ button, input, select, textarea {
 .tint-emas    { background: var(--emas-tint);  color: var(--emas);  border-color: transparent; }
 .tint-isb     { background: var(--isb-tint);   color: var(--isb);   border-color: transparent; }
 .tint-gomruk  { background: var(--gomruk-tint); color: var(--gomruk); border-color: transparent; }
+.win-badge.is-alert, .kpi-pill.is-alert { background: #fee2e2; color: #b91c1c; border: 1px solid #fca5a5; font-weight: 800; }
+.hub-kpi-sub.is-alert { color: #b91c1c; font-weight: 700; }
+[data-theme="dark"] .win-badge.is-alert, [data-theme="dark"] .kpi-pill.is-alert { background: rgba(220, 38, 38, 0.24); color: #fca5a5; border-color: rgba(248, 113, 113, 0.5); }
+[data-theme="dark"] .hub-kpi-sub.is-alert { color: #fca5a5; }
 
 /* Company Cards inside Bazalar Window */
 .bazalar-body {
@@ -1893,7 +1897,8 @@ tr.row-uninsured:hover td {
   background: #fecaca !important;
 }
 
-.status-pill-uninsured {
+.status-pill-uninsured,
+.isb-unins-name-pill {
   display: inline-block;
   padding: 2px 8px;
   border-radius: 999px;
@@ -1902,6 +1907,11 @@ tr.row-uninsured:hover td {
   font-weight: 700;
   font-size: 11px;
   white-space: nowrap;
+}
+.isb-unins-name-pill {
+  background: #fee2e2;
+  color: #991b1b;
+  border: 1px solid #fca5a5;
 }
 
 [data-theme="dark"] tr.row-uninsured td {

@@ -24,7 +24,7 @@
             </span>
             <span class="brand-meta">
               <span class="brand-title">PortalMonitor</span>
-              <span class="brand-sub">v3.4.21 · Desktop App</span>
+              <span class="brand-sub">v3.4.22 · Desktop App</span>
             </span>
           </button>
 
@@ -131,13 +131,16 @@
               <div class="hub-kpi-sub" id="hubKpiEmasSub">Müqavilə · Dəyişiklik · Xitam</div>
             </button>
 
-            <button class="hub-kpi-tile kpi-isb" data-open-docs="isb|" type="button">
+            <button class="hub-kpi-tile kpi-isb" data-open-docs="isb|isb_isciler" type="button">
               <div class="hub-kpi-top">
                 <span>İSB Sığorta</span>
-                <span class="accent-dot dot-isb"></span>
+                <span style="display:inline-flex;align-items:center;gap:5px;">
+                  <span class="kpi-pill hidden" id="hubKpiIsbPill"></span>
+                  <span class="accent-dot dot-isb"></span>
+                </span>
               </div>
               <div class="hub-kpi-val" id="hubKpiIsb">0</div>
-              <div class="hub-kpi-sub" id="hubKpiIsbSub">Müqavilələr · Fakturalar</div>
+              <div class="hub-kpi-sub" id="hubKpiIsbSub">Üzləşmə · Sığortalanmalı</div>
             </button>
 
             <button class="hub-kpi-tile kpi-gomruk" data-open-docs="gomruk|" type="button">
@@ -357,10 +360,10 @@
                   </span>
                   <div>
                     <h2 class="win-title">İSB Sığorta</h2>
-                    <div class="win-sub">isb.az · İcbari Sığorta Bürosu</div>
+                    <div class="win-sub">isb.az · Üzləşmə &amp; Sığortalanmalı</div>
                   </div>
                 </div>
-                <button class="win-expand-btn nav-item" data-tab="docs" data-portal="isb" data-doctype="" data-title="İSB Sığorta" type="button" title="İSB sənədlərini tam aç">↗</button>
+                <button class="win-expand-btn nav-item" data-tab="docs" data-portal="isb" data-doctype="isb_isciler" data-title="İSB · İşçilərin siyahısı / Üzləşmə" type="button" title="İSB üzləşmə siyahısını tam aç">↗</button>
               </div>
 
               <div class="win-body win-links">
@@ -368,17 +371,9 @@
                   <span class="win-link-label">👥 İşçilərin siyahısı / Üzləşmə</span>
                   <span class="win-badge tint-isb" id="badgeIsbIsciler">0</span>
                 </button>
-                <button class="win-link-row nav-item" data-tab="docs" data-portal="isb" data-doctype="isb_muqavile" data-title="İSB · Sığorta müqavilələri" type="button">
-                  <span class="win-link-label">🛡️ Sığorta müqavilələri</span>
-                  <span class="win-badge tint-isb" id="badgeIsbMuqavile">0</span>
-                </button>
-                <button class="win-link-row nav-item" data-tab="docs" data-portal="isb" data-doctype="isb_faktura" data-title="İSB · Hesab-fakturalar" type="button">
-                  <span class="win-link-label">🧾 Hesab-fakturalar</span>
-                  <span class="win-badge tint-isb" id="badgeIsbFaktura">0</span>
-                </button>
-                <button class="win-link-row nav-item" data-tab="docs" data-portal="isb" data-doctype="" data-title="İSB Sığorta (Hamısı)" type="button">
-                  <span class="win-link-label">📂 Bütün İSB sənədləri</span>
-                  <span class="win-badge tint-isb" id="badgeIsb">0</span>
+                <button class="win-link-row nav-item" data-tab="docs" data-portal="isb" data-doctype="isb_sigortalanmali" data-title="İSB · Sığortalanmalı (Sığortasız işçilər)" type="button">
+                  <span class="win-link-label">⚠️ Sığortalanmalı</span>
+                  <span class="win-badge tint-isb" id="badgeIsbSigortalanmali">0</span>
                 </button>
                 <div class="custom-mod-slot" data-custom-mod-portal="isb"></div>
               </div>
@@ -471,8 +466,7 @@
                 <option value="emas_xitam">Etibarlı xitam əmrləri</option>
                 <option value="emas_isciler">ƏMAS · İşçilər</option>
                 <option value="isb_isciler">İSB · İşçilərin siyahısı / Üzləşmə</option>
-                <option value="isb_muqavile">İSB · Müqavilələr</option>
-                <option value="isb_faktura">İSB · Fakturalar</option>
+                <option value="isb_sigortalanmali">İSB · Sığortalanmalı</option>
                 <option value="gomruk_beyanname">Gömrük · Bəyannamələr (YGB)</option>
                 <option value="gomruk_idxal">Gömrük · İdxal</option>
                 <option value="gomruk_ixrac">Gömrük · İxrac</option>

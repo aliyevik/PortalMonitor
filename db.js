@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const zlib = require('zlib');
 const { DatabaseSync } = require('node:sqlite');
 const storagePaths = require('./storagePaths');
+const { getIsbUninsuredSummary } = require('./public/invoiceFields');
 
 const KEEP_BACKUPS = 40;
 const DATA_ROOT = storagePaths.getRootDataDir();
@@ -1161,9 +1162,30 @@ function reconcileEdvPeriodDocuments(companyId, edvPeriod, keepUniqueKeys = []) 
   return staleIds.length;
 }
 
+function listIsbSigortalanmaliDocs(companyId, limit = 5000) {
+  if (!companyId || !getCompanyRow(companyId)) return [];
+  const ctx = getCompanyCtx(companyId);
+  const isbDocs = ctx.db.prepare("SELECT * FROM documents WHERE portal = 'isb' AND doc_type = 'isb_isciler' ORDER BY id DESC LIMIT ?").all(limit);
+  const emasDocs = ctx.db.prepare("SELECT * FROM documents WHERE portal = 'emas' AND doc_type != 'emas_xitam' ORDER BY id DESC LIMIT ?").all(limit);
+  return getIsbUninsuredSummary(isbDocs, emasDocs).uninsuredDocs;
+}
+
+function getCompanyIsbDir(companyId) {
+  if (!companyId || !getCompanyRow(companyId)) return '';
+  const ctx = getCompanyCtx(companyId);
+  fs.mkdirSync(ctx.paths.isbDir, { recursive: true });
+  return ctx.paths.isbDir;
+}
+
 function getDashboard(companyId) {
   if (!companyId || !getCompanyRow(companyId)) {
-    return { docCounts: [], notifs: [], lastRuns: [], errors: [] };
+    return {
+      docCounts: [],
+      notifs: [],
+      lastRuns: [],
+      errors: [],
+      isbStats: { totalIsciler: 0, insuredCount: 0, uninsuredCount: 0, uninsuredNames: [] },
+    };
   }
   const ctx = getCompanyCtx(companyId);
   const docCounts = ctx.db.prepare(`
@@ -1171,10 +1193,24 @@ function getDashboard(companyId) {
     FROM documents
     GROUP BY portal, doc_type
   `).all();
+  const isbDocs = ctx.db.prepare("SELECT id, portal, doc_type, doc_no, counterparty, status, payload_json FROM documents WHERE portal = 'isb' AND doc_type = 'isb_isciler' ORDER BY id DESC LIMIT 5000").all();
+  const emasDocs = ctx.db.prepare("SELECT id, portal, doc_type, doc_no, counterparty, status, payload_json FROM documents WHERE portal = 'emas' AND doc_type != 'emas_xitam' ORDER BY id DESC LIMIT 5000").all();
+  const isbSummary = getIsbUninsuredSummary(isbDocs, emasDocs);
   const notifs = ctx.db.prepare('SELECT portal, total_count, new_count, updated_at FROM notifications_meta').all();
   const lastRuns = ctx.db.prepare('SELECT * FROM sync_runs ORDER BY id DESC LIMIT 20').all();
   const errors = regDb.prepare('SELECT * FROM error_logs WHERE company_id = ? OR company_id IS NULL ORDER BY id DESC LIMIT 20').all(Number(companyId));
-  return { docCounts, notifs, lastRuns, errors };
+  return {
+    docCounts,
+    notifs,
+    lastRuns,
+    errors,
+    isbStats: {
+      totalIsciler: isbSummary.totalIsciler,
+      insuredCount: isbSummary.insuredCount,
+      uninsuredCount: isbSummary.uninsuredCount,
+      uninsuredNames: isbSummary.uninsuredNames,
+    },
+  };
 }
 
 function listDocuments(companyId, portal = null, docType = null, limit = 2000) {
@@ -1421,6 +1457,8 @@ module.exports = {
   upsertDocuments,
   reconcileEdvPeriodDocuments,
   getDashboard,
+  listIsbSigortalanmaliDocs,
+  getCompanyIsbDir,
   listDocuments,
   getDocumentById,
   deleteDocument,

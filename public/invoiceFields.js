@@ -430,6 +430,143 @@
     };
   }
 
+  function foldAzLowerShared(s) {
+    return String(s ?? '').replace(/İ/g, 'i').toLowerCase().replace(/\u0307/g, '').trim();
+  }
+
+  function isUninsuredStatusText(val) {
+    const st = foldAzLowerShared(val);
+    if (!st) return false;
+    return /sığortasız|sigortasiz|sığortalanmayıb|sigortalanmayib|sığortalanmamış|sigortalanmamis|sığorta\s*olunmayıb|sigorta\s*olunmayib|sığortası\s*yox|sigortasi\s*yox|sığorta\s*yox|sığorta\s*edilməyib/.test(st);
+  }
+
+  function isInsuredStatusText(val) {
+    const st = foldAzLowerShared(val);
+    if (!st || isUninsuredStatusText(st)) return false;
+    return /sığortalı|sigortali|sığortalanıb|sigortalanib|icbari\s*sığorta\s*aktiv/.test(st);
+  }
+
+  function findFuzzyObjVal(obj, rx) {
+    if (!obj || typeof obj !== 'object') return '';
+    for (const [k, v] of Object.entries(obj)) {
+      if (rx.test(foldAzLowerShared(k)) && v != null && String(v).trim() !== '') return String(v).trim();
+    }
+    return '';
+  }
+
+  function parsePayloadSafe(doc) {
+    if (!doc) return {};
+    if (doc.payload_json && typeof doc.payload_json === 'string') {
+      try { return JSON.parse(doc.payload_json || '{}'); } catch (_) { return {}; }
+    }
+    return (doc.payload_json && typeof doc.payload_json === 'object') ? doc.payload_json : {};
+  }
+
+  function extractIsbEmployeeName(doc, pldInput = null) {
+    const pld = pldInput || parsePayloadSafe(doc);
+    const contEnt = pld.editForm?.EmasContractsEnt?.[0] || {};
+    const iamas = pld.person?.iamasBean || {};
+    const iamasFull = [iamas.surname, iamas.name, iamas.fatherName].filter(Boolean).join(' ').trim();
+    const raw = pld['Tam adı'] || pld['Ad soyad ata adı'] || pld.fullName || iamasFull
+      || findFuzzyObjVal(pld, /tam\s*ad|ad\s*soyad|işçi/) || pld.summary?.['İşçi'] || doc?.counterparty || '';
+    return String(raw || '').replace(/\s+/g, ' ').trim();
+  }
+
+  function extractIsbEmployeePin(doc, pldInput = null) {
+    const pld = pldInput || parsePayloadSafe(doc);
+    const contEnt = pld.editForm?.EmasContractsEnt?.[0] || {};
+    const iamas = pld.person?.iamasBean || {};
+    const raw = pld['FİN'] || pld['Fin'] || pld.pin || pld.fin || contEnt.pin || iamas.pin
+      || pld.person?.pin || pld.summary?.['FİN'] || findFuzzyObjVal(pld, /\bfin\b/)
+      || (doc?.doc_no && /^[A-Z0-9]{5,10}$/i.test(String(doc.doc_no).trim()) ? doc.doc_no : '');
+    return foldAzLowerShared(raw).replace(/[^a-z0-9]/g, '');
+  }
+
+  function extractIsbEmployeeContractNo(doc, pldInput = null) {
+    const pld = pldInput || parsePayloadSafe(doc);
+    const raw = pld['Ə/M müq. No'] || pld['Xid. Müq. No'] || pld['Müqavilə №'] || pld['Müqavilə nömrəsi']
+      || pld.contractNo || pld.contractNumber
+      || findFuzzyObjVal(pld, /^(?!.*xitam).*(müq\.?\s*n[oö]|müqavilə.*nömr)/) || doc?.doc_no || '';
+    return foldAzLowerShared(raw).replace(/[^a-z0-9]/g, '');
+  }
+
+  function resolveIsbRawStatus(doc, pldInput = null) {
+    const pld = pldInput || parsePayloadSafe(doc);
+    const direct = String(
+      doc?.status || pld?.Status || pld?.status || pld?.['Vəziyyət']
+      || findFuzzyObjVal(pld, /sığorta.*status|status|vəziyyət/)
+      || ''
+    ).trim();
+    if (isUninsuredStatusText(direct) || isInsuredStatusText(direct)) return direct;
+    const scanVal = Object.values(pld).find((v) => isUninsuredStatusText(v) || isInsuredStatusText(v));
+    return scanVal ? String(scanVal).trim() : direct;
+  }
+
+  function getIsbUninsuredSummary(isbDocs = [], emasDocs = []) {
+    const uninsuredDocs = [];
+    const seenKeys = new Set();
+    let totalIsciler = 0;
+    let insuredCount = 0;
+    let uninsuredCount = 0;
+    const uninsuredNames = [];
+    const addKey = (k) => { if (k) seenKeys.add(k); };
+
+    for (const d of (isbDocs || [])) {
+      if (!d || d.portal !== 'isb' || d.doc_type !== 'isb_isciler') continue;
+      totalIsciler++;
+      const pld = parsePayloadSafe(d);
+      const rawSt = resolveIsbRawStatus(d, pld);
+      const unins = isUninsuredStatusText(rawSt);
+      const ins = !unins && isInsuredStatusText(rawSt);
+      const cNo = extractIsbEmployeeContractNo(d, pld);
+      const pin = extractIsbEmployeePin(d, pld);
+      const nm = foldAzLowerShared(extractIsbEmployeeName(d, pld)).replace(/[^a-z0-9əğöüşçı\s]/g, ' ').replace(/\s+/g, ' ').trim();
+      addKey(cNo ? `c:${cNo}` : '');
+      addKey(pin ? `p:${pin}` : '');
+      addKey(nm ? `n:${nm}` : '');
+      if (unins) {
+        uninsuredCount++;
+        uninsuredDocs.push(d);
+        const empName = extractIsbEmployeeName(d, pld);
+        if (empName) uninsuredNames.push(empName);
+      } else if (ins) {
+        insuredCount++;
+      }
+    }
+
+    for (const d of (emasDocs || [])) {
+      if (!d || d.portal !== 'emas' || d.doc_type === 'emas_xitam') continue;
+      const stLow = foldAzLowerShared(d.status);
+      if (/xitam|qüvvədən\s*sal|ləğv|terminat|passiv|canceled|deleted/.test(stLow)) continue;
+      const pld = parsePayloadSafe(d);
+      const explicitUnins = [
+        d.status, pld.insuranceStatus, pld.isbStatus,
+        pld['Sığorta statusu'], pld['İSB statusu'], pld['Sığorta'],
+        pld.summary?.['İcbari sığorta'], pld.summary?.['Sığorta statusu'],
+      ].some((v) => isUninsuredStatusText(v)) || pld.hasInsurance === false || pld.isInsured === false;
+      if (!explicitUnins) continue;
+      const cNo = extractIsbEmployeeContractNo(d, pld);
+      const pin = extractIsbEmployeePin(d, pld);
+      const nm = foldAzLowerShared(extractIsbEmployeeName(d, pld)).replace(/[^a-z0-9əğöüşçı\s]/g, ' ').replace(/\s+/g, ' ').trim();
+      if ((cNo && seenKeys.has(`c:${cNo}`)) || (pin && seenKeys.has(`p:${pin}`)) || (nm && seenKeys.has(`n:${nm}`))) continue;
+      addKey(cNo ? `c:${cNo}` : '');
+      addKey(pin ? `p:${pin}` : '');
+      addKey(nm ? `n:${nm}` : '');
+      uninsuredCount++;
+      uninsuredDocs.push(d);
+      const empName = extractIsbEmployeeName(d, pld);
+      if (empName) uninsuredNames.push(empName);
+    }
+
+    return {
+      totalIsciler,
+      insuredCount,
+      uninsuredCount,
+      uninsuredNames,
+      uninsuredDocs,
+    };
+  }
+
   return {
     INVOICE_TYPE_LABELS,
     INVOICE_STATUS_LABELS,
@@ -446,5 +583,9 @@
     normEvezInvoiceNo,
     buildEvezlesmeIndex,
     getInvoiceEvezlesmeState,
+    isUninsuredStatusText,
+    isInsuredStatusText,
+    extractIsbEmployeeName,
+    getIsbUninsuredSummary,
   };
 }));

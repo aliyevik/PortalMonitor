@@ -7198,11 +7198,14 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           await syncReport({ status: 'running', verificationCode: '', steps: { auth: stepMsg }, message: `${comp.name}: ${stepMsg}`, logLine: `${portalKey.toUpperCase()}: ${stepMsg}` });
         }
         try {
-          if (win.isVisible()) win.webContents.focus();
+          win.webContents.focus();
           const x = Math.max(4, Math.round(Number(res.point.x || 0)));
           const y = Math.max(4, Math.round(Number(res.point.y || 0)));
           win.webContents.sendInputEvent({ type: 'mouseMove', x, y });
-          win.webContents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+          await sleepInterruptible(20, expectedLocalGen);
+          if (win && !win.isDestroyed()) {
+            win.webContents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+          }
           await sleepInterruptible(60, expectedLocalGen);
           if (win && !win.isDestroyed()) {
             win.webContents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
@@ -8631,6 +8634,25 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
               }
             }
           }
+          let xlSummaryNote = '';
+          let xlSavedFile = '';
+          if (ran > 0) {
+            const xlSave = await apiReq('GET', `/api/documents/export-excel?companyId=${comp.id}&portal=isb&docType=isb_isciler&saveToFolder=1`).catch(() => null);
+            if (xlSave?.ok && xlSave.fileName) {
+              xlSavedFile = xlSave.fileName;
+              const uCnt = Number(xlSave.uninsuredCount || 0);
+              const uNames = Array.isArray(xlSave.uninsuredNames) ? xlSave.uninsuredNames : [];
+              if (uCnt > 0) {
+                const sample = uNames.slice(0, 4).join(', ') + (uNames.length > 4 ? ` (+${uNames.length - 4})` : '');
+                xlSummaryNote = `Sığortalanmalı (${uCnt}): ${sample} · Excel: ${xlSavedFile}`;
+                isbNotes.push(xlSummaryNote);
+              } else {
+                xlSummaryNote = `Hamısı sığortalı · Excel: ${xlSavedFile}`;
+                isbNotes.push(xlSummaryNote);
+              }
+              await syncReport({ logLine: `İSB Excel hazırdır (${xlSavedFile}): ${uCnt > 0 ? `Sığortasız: ${uNames.join(', ')}` : 'Hamısı sığortalı (0 sığortasız)'}` });
+            }
+          }
           const iMsg = ran
             ? (isbTotalRows > 0 ? `+${isbNew} yeni, ${isbUpd} yenilənən (${isbTotalRows} işçi/sətir)` : 'aktual (0 işçi)')
             : (isbNotes[0] || 'məlumat tapılmadı');
@@ -8639,11 +8661,12 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
             compOkPortals++; totalOkPortals++;
             await syncReport({
               steps: { isb: `✓ ${iMsg}` },
+              notes: xlSummaryNote ? { isb: xlSummaryNote } : undefined,
               message: `${comp.name} · İSB tamamlandı: ${iMsg}`,
-              progress: { portal: 'isb', portalStepLabel: 'İSB · Tamamlandı', phase: 'done', current: isbTotalRows, total: isbTotalRows, percent: 100, newCount: isbNew, updatedCount: isbUpd, portalTotalFound: isbTotalRows, detailText: `İSB: ${iMsg}` },
+              progress: { portal: 'isb', portalStepLabel: 'İSB · Tamamlandı', phase: 'done', current: isbTotalRows, total: isbTotalRows, percent: 100, newCount: isbNew, updatedCount: isbUpd, portalTotalFound: isbTotalRows, detailText: `İSB: ${iMsg}${xlSummaryNote ? ` · ${xlSummaryNote}` : ''}` },
               logLine: `İSB tamamlandı: ${isbNotes.join(' · ')}`,
             });
-            compNotes.push(`İSB: ${iMsg}`);
+            compNotes.push(`İSB: ${iMsg}${xlSavedFile ? ` · Excel: ${xlSavedFile}` : ''}`);
           } else {
             compFailPortals++; totalFailPortals++;
             lastFailMessage = `İSB: ${iMsg}`;

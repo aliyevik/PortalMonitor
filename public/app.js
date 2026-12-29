@@ -34,6 +34,7 @@ const DOC_LABELS = {
   emas_deyisiklik: 'Əmək müqaviləsinə dəyişiklik',
   emas_xitam: 'Etibarlı xitam əmrləri',
   isb_isciler: 'İşçilərin siyahısı / Üzləşmə',
+  isb_sigortalanmali: 'Sığortalanmalı (Sığortasız)',
   isb_muqavile: 'Sığorta müqavilələri',
   isb_faktura: 'Hesab-fakturalar',
   gomruk_beyanname: 'Gömrük bəyannamələri (YGB)',
@@ -226,8 +227,7 @@ function renderPilotModuleSelect(portal) {
     ],
     isb: [
       ['isb_isciler', '👥 İşçilərin siyahısı / Üzləşmə'],
-      ['isb_muqavile', '🛡️ Sığorta müqavilələri'],
-      ['isb_faktura', '🧾 Hesab-fakturalar'],
+      ['isb_sigortalanmali', '⚠️ Sığortalanmalı'],
     ],
     gomruk: [
       ['gomruk_beyanname', '📑 Bəyannamələr (YGB)'],
@@ -402,7 +402,7 @@ function openRecRulesModal(sourceObj, isEditFlow = false) {
     const builtins = {
       vergi: [['vergi_evezlesen', '🧮 Əvəzləşən qaimələr (ƏDV Əlavə 1)'], ['edv_depozit', '🏦 ƏDV depozit'], ['vergi_ohdelik', '📄 Vergi öhdəlikləri']],
       emas: [['emas_muqavile', '📜 Qüvvədə olan əmək müqavilələri'], ['emas_deyisiklik', '📝 Müqaviləyə dəyişiklik'], ['emas_xitam', '📕 Etibarlı xitam əmrləri'], ['emas_isciler', '👷 ƏMAS · İşçilər']],
-      isb: [['isb_isciler', '👥 İşçilərin siyahısı / Üzləşmə'], ['isb_muqavile', '🛡️ Sığorta müqavilələri'], ['isb_faktura', '🧾 Hesab-fakturalar']],
+      isb: [['isb_isciler', '👥 İşçilərin siyahısı / Üzləşmə'], ['isb_sigortalanmali', '⚠️ Sığortalanmalı']],
       gomruk: [['gomruk_beyanname', '📑 Bəyannamələr (YGB)'], ['gomruk_idxal', '🚢 İdxal əməliyyatları'], ['gomruk_ixrac', '📦 İxrac əməliyyatları'], ['gomruk_odenis', '💳 Rüsum & ödənişlər']],
     }[pKey] || [];
     const customs = customModulesList.filter((m) => m.portal === pKey).map((m) => [m.doc_type, `${m.icon || '📄'} ${m.title}`]);
@@ -672,15 +672,11 @@ function normNameKey(v) {
 }
 
 function isUninsuredStatusText(val) {
-  const st = foldAzLowerStr(val);
-  if (!st) return false;
-  return /sığortasız|sigortasiz|sığortalanmayıb|sigortalanmayib|sığortalanmamış|sigortalanmamis|sığorta\s*olunmayıb|sigorta\s*olunmayib|sığortası\s*yox|sigortasi\s*yox|sığorta\s*yox|sığorta\s*edilməyib/.test(st);
+  return window.PMInvoiceFields ? window.PMInvoiceFields.isUninsuredStatusText(val) : false;
 }
 
 function isInsuredStatusText(val) {
-  const st = foldAzLowerStr(val);
-  if (!st || isUninsuredStatusText(st)) return false;
-  return /sığortalı|sigortali|sığortalanıb|sigortalanib|icbari\s*sığorta\s*aktiv/.test(st);
+  return window.PMInvoiceFields ? window.PMInvoiceFields.isInsuredStatusText(val) : false;
 }
 
 function findFuzzyPldVal(pld, rx) {
@@ -1336,6 +1332,7 @@ function buildPrintableDocsListHtml(items, heading, pdfMode = false, opts = {}) 
   if (tot.genNumCount > 0) totParts.push(`Digər sənədlər cəmi (${tot.genNumCount}): <strong>${tot.genNumSum.toFixed(2)} ₼</strong>`);
 
   const showIncomingEvezCompact = items.some((it) => it.doc?.doc_type === 'gelen_qaime') && items.every((it) => it.doc?.doc_type === 'gelen_qaime');
+  const showCompactIsbCols = items.length > 0 && items.every((it) => it.doc?.portal === 'isb' || it.doc?.doc_type === 'isb_isciler');
   const printEvezBadge = (evezState) => {
     if (!evezState || !evezState.ready) return '—';
     const stMap = {
@@ -1347,7 +1344,7 @@ function buildPrintableDocsListHtml(items, heading, pdfMode = false, opts = {}) 
   };
 
   let theadHtml = `<tr>
-        <th style="text-align:right;">№</th><th>Portal</th><th>Növ</th><th>Sənəd №</th><th>Tarix</th><th>Qarşı tərəf</th><th>Məbləğ / Tərkib</th><th>Status</th>${showIncomingEvezCompact ? '<th>Əvəzləşən məbləğ</th><th>Əvəzləşmə statusu</th>' : ''}
+        <th style="text-align:right;">№</th><th>Portal</th><th>Növ</th><th>Sənəd №</th><th>Tarix</th><th>Qarşı tərəf</th><th>Məbləğ / Tərkib</th><th>Status</th>${showCompactIsbCols ? '<th>Sığortasız işçi (Sığortalanmalı)</th>' : ''}${showIncomingEvezCompact ? '<th>Əvəzləşən məbləğ</th><th>Əvəzləşmə statusu</th>' : ''}
       </tr>`;
   let rowsHtml = '';
   if (fullMode) {
@@ -1396,6 +1393,13 @@ function buildPrintableDocsListHtml(items, heading, pdfMode = false, opts = {}) 
         const evezCells = showIncomingEvezCompact
           ? `<td style="text-align:right;white-space:nowrap;">${it.evezState?.ready ? `${fmtInvoiceNumUI(it.evezState.offsetAmount)} ₼` : '—'}</td><td style="text-align:center;white-space:nowrap;">${printEvezBadge(it.evezState)}</td>`
           : '';
+        const isbExtraCell = showCompactIsbCols
+          ? (() => {
+            const empName = window.PMInvoiceFields ? window.PMInvoiceFields.extractIsbEmployeeName(d, it.pld || {}) : getDocCounterpartyDisplay(d, it.pld || {});
+            const txtNote = isUnins ? (empName ? `${empName} · Sığortasız` : 'Sığortasız') : '—';
+            return `<td style="white-space:nowrap;">${isUnins ? `<span style="background:#FEE2E2;color:#991B1B;border:1px solid #FCA5A5;padding:2px 7px;border-radius:999px;font-weight:700;">${esc(txtNote)}</span>` : esc(txtNote)}</td>`;
+          })()
+          : '';
         return `<tr${rowStyle}>
           <td style="text-align:right;white-space:nowrap;${isUnins ? 'border-left:4px solid #DC2626;' : ''}">${idx + 1}</td>
           <td>${esc(String(d.portal || '').toUpperCase())}</td>
@@ -1405,10 +1409,11 @@ function buildPrintableDocsListHtml(items, heading, pdfMode = false, opts = {}) 
           <td>${esc(getDocCounterpartyDisplay(d, it.pld || {}))}</td>
           <td>${esc(meta.infoText || '')}</td>
           <td>${statusCell}</td>
+          ${isbExtraCell}
           ${evezCells}
         </tr>`;
       }).join('')
-      : `<tr><td colspan="${showIncomingEvezCompact ? 10 : 8}" style="text-align:center;color:#666;">Siyahıda sənəd yoxdur</td></tr>`;
+      : `<tr><td colspan="${showIncomingEvezCompact ? 10 : (showCompactIsbCols ? 9 : 8)}" style="text-align:center;color:#666;">Siyahıda sənəd yoxdur</td></tr>`;
   }
 
   return `<!DOCTYPE html>
@@ -2026,6 +2031,12 @@ async function loadDashboard() {
 
   const map = {};
   data.docCounts.forEach((r) => { map[`${r.portal}:${r.doc_type}`] = r.cnt; });
+  const isbStats = data.isbStats || {
+    totalIsciler: map['isb:isb_isciler'] || 0,
+    insuredCount: 0,
+    uninsuredCount: 0,
+    uninsuredNames: [],
+  };
 
   const cards = [
     ['vergi', 'gelen_qaime', 'Vergi · Gələn qaimələr'],
@@ -2034,7 +2045,8 @@ async function loadDashboard() {
     ['emas', 'emas_muqavile', 'ƏMAS · Qüvvədə olan müqavilələr'],
     ['emas', 'emas_deyisiklik', 'ƏMAS · Müqaviləyə dəyişiklik'],
     ['emas', 'emas_xitam', 'ƏMAS · Etibarlı xitam əmrləri'],
-    ['isb', '', 'İSB · Sığorta sənədləri'],
+    ['isb', 'isb_isciler', 'İSB · İşçilərin siyahısı / Üzləşmə'],
+    ['isb', 'isb_sigortalanmali', 'İSB · Sığortalanmalı (Sığortasız)'],
     ['gomruk', '', 'Gömrük · Bəyannamələr & Rüsum'],
   ];
 
@@ -2045,13 +2057,16 @@ async function loadDashboard() {
   const totalAll = data.docCounts.reduce((s, r) => s + Number(r.cnt || 0), 0);
 
   $('#dashKpis').innerHTML = cards.map(([portal, docType, label]) => {
-    const val = docType
-      ? (map[`${portal}:${docType}`] || 0)
-      : (portal === 'isb' ? totalIsb : (portal === 'gomruk' ? totalGomruk : 0));
+    const val = docType === 'isb_sigortalanmali'
+      ? Number(isbStats.uninsuredCount || 0)
+      : (docType
+        ? (map[`${portal}:${docType}`] || 0)
+        : (portal === 'isb' ? totalIsb : (portal === 'gomruk' ? totalGomruk : 0)));
+    const isAlert = docType === 'isb_sigortalanmali' && val > 0;
     return `
-      <div class="kpi" data-open-docs="${portal}|${docType}">
+      <div class="kpi" data-open-docs="${portal}|${docType}"${isAlert ? ' style="border-color:#fca5a5;background:#fef2f2;"' : ''}>
         <div class="kpi-label">${esc(label)}</div>
-        <div class="kpi-val">${val}</div>
+        <div class="kpi-val"${isAlert ? ' style="color:#b91c1c;"' : ''}>${val}</div>
       </div>
     `;
   }).join('');
@@ -2063,8 +2078,33 @@ async function loadDashboard() {
   if ($('#hubKpiVergiSub')) $('#hubKpiVergiSub').textContent = `${map['vergi:gelen_qaime'] || 0} gələn · ${map['vergi:geden_qaime'] || 0} gedən`;
   if ($('#hubKpiEmas')) $('#hubKpiEmas').textContent = String(totalEmas);
   if ($('#hubKpiEmasSub')) $('#hubKpiEmasSub').textContent = `${map['emas:emas_muqavile'] || 0} müqavilə · ${map['emas:emas_deyisiklik'] || 0} dəyişiklik`;
-  if ($('#hubKpiIsb')) $('#hubKpiIsb').textContent = String(totalIsb);
-  if ($('#hubKpiIsbSub')) $('#hubKpiIsbSub').textContent = `${map['isb:isb_isciler'] || 0} işçi · ${map['isb:isb_muqavile'] || 0} müqavilə · ${map['isb:isb_faktura'] || 0} faktura`;
+  const isbDisplayTotal = isbStats.totalIsciler || totalIsb;
+  if ($('#hubKpiIsb')) $('#hubKpiIsb').textContent = String(isbDisplayTotal);
+  const isbSubEl = $('#hubKpiIsbSub');
+  const isbPillEl = $('#hubKpiIsbPill');
+  if (isbSubEl) {
+    if (isbStats.uninsuredCount > 0) {
+      isbSubEl.textContent = `Üzləşmə: ${isbStats.totalIsciler} · Sığortalanmalı: ${isbStats.uninsuredCount}`;
+      isbSubEl.classList.add('is-alert');
+    } else if (isbStats.totalIsciler > 0) {
+      isbSubEl.textContent = `Üzləşmə: ${isbStats.totalIsciler} · Hamısı sığortalı (0)`;
+      isbSubEl.classList.remove('is-alert');
+    } else {
+      isbSubEl.textContent = 'Üzləşmə · Sığortalanmalı';
+      isbSubEl.classList.remove('is-alert');
+    }
+  }
+  if (isbPillEl) {
+    if (isbStats.uninsuredCount > 0) {
+      isbPillEl.textContent = `Sığortasız: ${isbStats.uninsuredCount}`;
+      isbPillEl.className = 'kpi-pill is-alert';
+      isbPillEl.title = (isbStats.uninsuredNames || []).slice(0, 6).join(', ');
+    } else {
+      isbPillEl.textContent = '';
+      isbPillEl.className = 'kpi-pill hidden';
+      isbPillEl.title = '';
+    }
+  }
   if ($('#hubKpiGomruk')) $('#hubKpiGomruk').textContent = String(totalGomruk);
   if ($('#hubKpiGomrukSub')) $('#hubKpiGomrukSub').textContent = `${map['gomruk:gomruk_beyanname'] || 0} YGB · ${map['gomruk:gomruk_idxal'] || 0} idxal · ${map['gomruk:gomruk_ixrac'] || 0} ixrac`;
 
@@ -2077,10 +2117,12 @@ async function loadDashboard() {
   if ($('#badgeEmasMuqavile')) $('#badgeEmasMuqavile').textContent = String(map['emas:emas_muqavile'] || 0);
   if ($('#badgeEmasDeyisiklik')) $('#badgeEmasDeyisiklik').textContent = String(map['emas:emas_deyisiklik'] || 0);
   if ($('#badgeEmasXitam')) $('#badgeEmasXitam').textContent = String(map['emas:emas_xitam'] || 0);
-  if ($('#badgeIsbIsciler')) $('#badgeIsbIsciler').textContent = String(map['isb:isb_isciler'] || 0);
-  if ($('#badgeIsbMuqavile')) $('#badgeIsbMuqavile').textContent = String(map['isb:isb_muqavile'] || 0);
-  if ($('#badgeIsbFaktura')) $('#badgeIsbFaktura').textContent = String(map['isb:isb_faktura'] || 0);
-  if ($('#badgeIsb')) $('#badgeIsb').textContent = String(totalIsb);
+  if ($('#badgeIsbIsciler')) $('#badgeIsbIsciler').textContent = String(isbStats.totalIsciler || (map['isb:isb_isciler'] || 0));
+  const badgeSig = $('#badgeIsbSigortalanmali');
+  if (badgeSig) {
+    badgeSig.textContent = String(isbStats.uninsuredCount || 0);
+    badgeSig.classList.toggle('is-alert', Number(isbStats.uninsuredCount || 0) > 0);
+  }
   if ($('#badgeGomrukBeyanname')) $('#badgeGomrukBeyanname').textContent = String(map['gomruk:gomruk_beyanname'] || 0);
   if ($('#badgeGomrukIdxal')) $('#badgeGomrukIdxal').textContent = String(map['gomruk:gomruk_idxal'] || 0);
   if ($('#badgeGomrukIxrac')) $('#badgeGomrukIxrac').textContent = String(map['gomruk:gomruk_ixrac'] || 0);
@@ -2136,6 +2178,7 @@ let colFilters = {
   counterparty: '',
   amount: '',
   status: '',
+  isbUninsuredNote: '',
   evezOffsetAmount: '',
   evezOffsetStatus: '',
 };
@@ -2170,6 +2213,20 @@ function isIncomingEvezColsActive(fullMode = false) {
   if (dt === 'gelen_qaime') return true;
   if (fullMode) return loadedDocsCache.some((d) => d.doc_type === 'gelen_qaime');
   return loadedDocsCache.length > 0 && loadedDocsCache.every((d) => d.doc_type === 'gelen_qaime');
+}
+
+function isCompactIsbColsActive() {
+  const dt = $('#filterDocType')?.value || '';
+  if (dt === 'isb_isciler' || dt === 'isb_sigortalanmali') return true;
+  const p = $('#filterPortal')?.value || '';
+  if (p === 'isb' && loadedDocsCache.length > 0) return true;
+  return loadedDocsCache.length > 0 && loadedDocsCache.every((d) => d.portal === 'isb' || d.doc_type === 'isb_isciler');
+}
+
+function getIsbUninsuredColumnText(doc, pld, insState) {
+  if (insState !== 'uninsured') return '—';
+  const empName = window.PMInvoiceFields ? window.PMInvoiceFields.extractIsbEmployeeName(doc, pld) : getDocCounterpartyDisplay(doc, pld);
+  return empName ? `${empName} · Sığortasız` : 'Sığortasız';
 }
 
 function getActiveFullInvoiceCols() {
@@ -2290,10 +2347,11 @@ function getFilteredDocItems() {
   const cCp = colFilters.counterparty.trim().toLowerCase();
   const cAmt = colFilters.amount.trim();
   const cStatus = colFilters.status;
+  const cIsbUnins = (colFilters.isbUninsuredNote || '').trim().toLowerCase();
   const cEvezAmt = String(colFilters.evezOffsetAmount || '').trim();
   const cEvezSt = colFilters.evezOffsetStatus || '';
 
-  return getParsedDocRows().filter(({ doc: d, pld, meta, invRec, evezState }) => {
+  return getParsedDocRows().filter(({ doc: d, pld, meta, insState, invRec, evezState }) => {
     if (hideOldExcludedDocs && EXCLUDED_DOC_STATUS_SET.has(String(d.status || ''))) return false;
     if (fullMode && !invRec) return false;
     const cpVal = getDocCounterpartyDisplay(d, pld || {}).toLowerCase();
@@ -2332,6 +2390,10 @@ function getFilteredDocItems() {
     if (cCp && !cpVal.includes(cCp)) return false;
     if (cAmt && !matchAmountExpr(cAmt, pld, d, meta)) return false;
     if (cStatus && String(d.status || '') !== cStatus) return false;
+    if (cIsbUnins) {
+      const noteTxt = getIsbUninsuredColumnText(d, pld, insState).toLowerCase();
+      if (!noteTxt.includes(cIsbUnins)) return false;
+    }
     if (cEvezAmt) {
       if (!evezState?.ready || !matchScalarNumericExpr(cEvezAmt, evezState.offsetAmount)) return false;
     }
@@ -2354,6 +2416,9 @@ function hasActiveColumnFilters() {
 function buildEmptyDocsActionHtml() {
   const fPortal = $('#filterPortal')?.value || '';
   const fDocType = $('#filterDocType')?.value || '';
+  if (fDocType === 'isb_sigortalanmali' && Number(lastDocCountsMap['isb:isb_isciler'] || 0) > 0) {
+    return `<div style="margin-top:8px;color:var(--ok);font-weight:700;">🎉 Bütün işçilər sığortalıdır — sığortasız (sığortalanmalı) işçi yoxdur.</div>`;
+  }
   const targetPortal = fPortal || (fDocType ? portalFromDocType(fDocType, 'vergi') : 'vergi');
   const pName = targetPortal === 'emas' ? 'ƏMAS' : (targetPortal === 'isb' ? 'İSB' : 'Vergi');
   return `<div style="margin-top:10px;"><button class="btn primary sm" type="button" data-empty-open-portal="${esc(targetPortal)}|${esc(fDocType)}">${esc(`🌐 ${pName} Portalını Aç və Oxu →`)}</button></div>`;
@@ -2442,9 +2507,10 @@ function updateDocsTbodyAndTotals() {
   const fullMode = isFullInvoiceViewActive();
   const fullCols = getActiveFullInvoiceCols();
   const showCompactEvezCols = !fullMode && isIncomingEvezColsActive(false);
+  const showCompactIsbCols = !fullMode && isCompactIsbColsActive();
   if (!items.length) {
     const actBtn = !hasActiveColumnFilters() ? buildEmptyDocsActionHtml() : '';
-    const span = fullMode ? fullCols.length + 1 : (showCompactEvezCols ? 10 : 8);
+    const span = fullMode ? fullCols.length + 1 : (showCompactEvezCols ? 10 : (showCompactIsbCols ? 9 : 8));
     tbody.innerHTML = `<tr><td colspan="${span}" style="text-align:center; padding:18px; color:var(--muted);">Bu filtr üzrə sənəd tapılmadı.${actBtn}</td></tr>`;
     return;
   }
@@ -2540,6 +2606,12 @@ function updateDocsTbodyAndTotals() {
       ? `<td class="num-cell" style="white-space:nowrap;font-weight:700;">${evezState?.ready ? `${esc(fmtInvoiceNumUI(evezState.offsetAmount))} ₼` : '<span style="color:var(--muted);">—</span>'}</td>
          <td class="center-cell" style="white-space:nowrap;">${renderEvezBadgeHtml(evezState)}</td>`
       : '';
+    const isbExtraCellHtml = showCompactIsbCols
+      ? (() => {
+        const noteText = getIsbUninsuredColumnText(d, pld, rowInsState);
+        return `<td style="white-space:nowrap;">${isUninsured ? `<span class="isb-unins-name-pill">${esc(noteText)}</span>` : '<span style="color:var(--muted);">—</span>'}</td>`;
+      })()
+      : '';
     const docNoRaw = String(d.doc_no || '');
     const docNoMatch = docNoRaw.length > 60 ? docNoRaw.match(/seriya\s*(?:və\s*nömrə)?\s*[:№-]?\s*([A-Z0-9\-\/]{5,30})/i) : null;
     const docNoShown = docNoMatch ? docNoMatch[1].trim() : (docNoRaw.length > 72 ? `${docNoRaw.slice(0, 68)}...` : docNoRaw);
@@ -2551,6 +2623,7 @@ function updateDocsTbodyAndTotals() {
       <td class="cell-cp">${esc(getDocCounterpartyDisplay(d, pld || {}))}</td>
       <td>${infoCol}</td>
       <td>${statusHtml}</td>
+      ${isbExtraCellHtml}
       ${evezCellsHtml}
       <td style="white-space:nowrap;">${actionCol}</td>
     </tr>`;
@@ -2583,7 +2656,10 @@ function renderDocumentsTable() {
     $('#docsCountBadge').textContent = '0 sənəd';
     $('#docsTotalsStrip')?.classList.add('hidden');
     if (wrapEl) wrapEl.classList.remove('table-wrap-full');
-    $('#docsWrap').innerHTML = `<div style="padding:18px; text-align:center; color:var(--muted);">Hələ bu bölmədə sənəd yoxdur.${buildEmptyDocsActionHtml()}</div>`;
+    const emptyMsg = docType === 'isb_sigortalanmali' && Number(lastDocCountsMap['isb:isb_isciler'] || 0) > 0
+      ? 'Üzləşmə nəticəsində sığortasız (sığortalanmalı) işçi tapılmadı.'
+      : 'Hələ bu bölmədə sənəd yoxdur.';
+    $('#docsWrap').innerHTML = `<div style="padding:18px; text-align:center; color:var(--muted);">${emptyMsg}${buildEmptyDocsActionHtml()}</div>`;
     return;
   }
 
@@ -2630,6 +2706,7 @@ function renderDocumentsTable() {
   const docTypes = [...new Set(loadedDocsCache.map((d) => String(d.doc_type || '')).filter(Boolean))];
   const statuses = [...new Set(loadedDocsCache.map((d) => String(d.status || '')).filter(Boolean))];
   const showCompactEvezCols = isIncomingEvezColsActive(false);
+  const showCompactIsbCols = isCompactIsbColsActive();
 
   const html = `<table>
     <thead>
@@ -2641,6 +2718,7 @@ function renderDocumentsTable() {
         <th>Qarşı tərəf</th>
         <th>Məbləğ / Tərkib</th>
         <th>Status</th>
+        ${showCompactIsbCols ? '<th>Sığortasız işçi (Sığortalanmalı)</th>' : ''}
         ${showCompactEvezCols ? '<th>Əvəzləşən məbləğ</th><th>Əvəzləşmə statusu</th>' : ''}
         <th>Əməliyyat</th>
       </tr>
@@ -2667,6 +2745,7 @@ function renderDocumentsTable() {
             ${statuses.map((st) => `<option value="${esc(st)}" ${colFilters.status === st ? 'selected' : ''}>${esc(fmtStatus(st))}</option>`).join('')}
           </select>
         </th>
+        ${showCompactIsbCols ? `<th><input class="col-filter-input" data-col-filter="isbUninsuredNote" value="${esc(colFilters.isbUninsuredNote || '')}" placeholder="Ad / Sığortasız..." /></th>` : ''}
         ${showCompactEvezCols ? `
         <th><input class="col-filter-input" data-col-filter="evezOffsetAmount" value="${esc(colFilters.evezOffsetAmount || '')}" placeholder=">100..." title="Əvəzləşən məbləğ və ya >100 yazın" /></th>
         <th>
@@ -2784,7 +2863,7 @@ async function loadDocuments(portalFilter = null, docTypeFilter = null) {
   let url = `/api/documents?companyId=${activeCompanyId}`;
   if (portal) url += `&portal=${encodeURIComponent(portal)}`;
   if (docType) url += `&docType=${encodeURIComponent(docType)}`;
-  const needSeparateIsb = Boolean(activeCompanyId) && (portal === 'emas' || (portal === '' && docType.startsWith('emas_')) || (portal === 'isb' && docType && docType !== 'isb_isciler'));
+  const needSeparateIsb = Boolean(activeCompanyId) && (portal === 'emas' || (portal === '' && docType.startsWith('emas_')) || (portal === 'isb' && docType && docType !== 'isb_isciler' && docType !== 'isb_sigortalanmali'));
   const needSeparateEvez = Boolean(activeCompanyId) && (!portal || portal === 'vergi') && (!docType || docType === 'gelen_qaime');
   const [data, isbRes, evezRes] = await Promise.all([
     api(url),
@@ -2801,7 +2880,7 @@ async function loadDocuments(portalFilter = null, docTypeFilter = null) {
   companyEvezlesmeIndex = window.PMInvoiceFields
     ? window.PMInvoiceFields.buildEvezlesmeIndex(evezRefSource)
     : { byDocNo: new Map(), total: 0, periods: [] };
-  colFilters = { portal: '', docType: '', docNo: '', date: '', counterparty: '', amount: '', status: '', evezOffsetAmount: '', evezOffsetStatus: '' };
+  colFilters = { portal: '', docType: '', docNo: '', date: '', counterparty: '', amount: '', status: '', isbUninsuredNote: '', evezOffsetAmount: '', evezOffsetStatus: '' };
   fullColFilters = createEmptyFullColFilters();
   renderDocumentsTable();
 }
@@ -3492,10 +3571,9 @@ document.addEventListener('DOMContentLoaded', async () => {
       ['emas', 'emas_xitam', 'Xitam əmrləri'],
     ],
     isb: [
-      ['isb', '', 'Hamısı'],
       ['isb', 'isb_isciler', 'İşçilərin siyahısı / Üzləşmə'],
-      ['isb', 'isb_muqavile', 'Müqavilələr'],
-      ['isb', 'isb_faktura', 'Fakturalar'],
+      ['isb', 'isb_sigortalanmali', 'Sığortalanmalı'],
+      ['isb', '', 'Hamısı'],
     ],
     gomruk: [
       ['gomruk', '', 'Hamısı'],
@@ -4361,7 +4439,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
   $('#docsWrap')?.addEventListener('click', (e) => {
     if (e.target.closest('#btnClearColFilters')) {
-      colFilters = { portal: '', docType: '', docNo: '', date: '', counterparty: '', amount: '', status: '', evezOffsetAmount: '', evezOffsetStatus: '' };
+      colFilters = { portal: '', docType: '', docNo: '', date: '', counterparty: '', amount: '', status: '', isbUninsuredNote: '', evezOffsetAmount: '', evezOffsetStatus: '' };
       fullColFilters = createEmptyFullColFilters();
       if ($('#filterDocSearch')) $('#filterDocSearch').value = '';
       renderDocumentsTable();

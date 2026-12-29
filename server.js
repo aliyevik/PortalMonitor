@@ -508,7 +508,10 @@ const server = http.createServer(async (req, res) => {
       const portal = u.searchParams.get('portal') || null;
       const docType = u.searchParams.get('docType') || null;
       const limit = Math.min(10000, Math.max(100, Number(u.searchParams.get('limit') || 5000)));
-      return sendJson(res, 200, { ok: true, documents: db.listDocuments(companyId, portal, docType, limit) });
+      const docs = docType === 'isb_sigortalanmali'
+        ? db.listIsbSigortalanmaliDocs(companyId, limit)
+        : db.listDocuments(companyId, portal, docType, limit);
+      return sendJson(res, 200, { ok: true, documents: docs });
     }
     if (req.method === 'DELETE' && p === '/api/documents') {
       const companyId = Number(u.searchParams.get('companyId') || 0);
@@ -1766,10 +1769,14 @@ const server = http.createServer(async (req, res) => {
         docs = [db.getDocumentById(companyId, docId)].filter(Boolean);
       } else if (docIds.length) {
         const wanted = new Set(docIds);
-        const allDocs = db.listDocuments(companyId, portal, docType, 5000);
+        const allDocs = docType === 'isb_sigortalanmali'
+          ? db.listIsbSigortalanmaliDocs(companyId, 5000)
+          : db.listDocuments(companyId, portal, docType, 5000);
         docs = allDocs.filter((d) => wanted.has(Number(d.id)));
       } else {
-        docs = db.listDocuments(companyId, portal, docType, 5000);
+        docs = docType === 'isb_sigortalanmali'
+          ? db.listIsbSigortalanmaliDocs(companyId, 5000)
+          : db.listDocuments(companyId, portal, docType, 5000);
       }
 
       const isbRefDocs = companyId && (!portal || portal === 'emas' || String(docType || '').startsWith('emas_'))
@@ -1788,9 +1795,29 @@ const server = http.createServer(async (req, res) => {
         viewMode,
         singleDoc: Boolean(docId && docs.length === 1),
       });
+      const saveToFolder = String((req.method === 'POST' ? b.saveToFolder : u.searchParams.get('saveToFolder')) || '') === '1';
+      if (saveToFolder && companyId) {
+        const targetDir = db.getCompanyIsbDir(companyId);
+        const cleanVoen = String(company?.voen || companyId).replace(/\D/g, '') || String(companyId);
+        const stamp = new Date().toISOString().slice(0, 10);
+        const prefix = docType === 'isb_sigortalanmali' ? 'ISB_Sigortalanmali' : 'ISB_Uzlesme';
+        const fileName = `${prefix}_${cleanVoen}_${stamp}.xlsx`;
+        const filePath = path.join(targetDir, fileName);
+        fs.writeFileSync(filePath, buf);
+        const dashInfo = db.getDashboard(companyId)?.isbStats || { totalIsciler: docs.length, insuredCount: 0, uninsuredCount: 0, uninsuredNames: [] };
+        return sendJson(res, 200, {
+          ok: true,
+          fileName,
+          filePath,
+          totalCount: docs.length,
+          insuredCount: dashInfo.insuredCount,
+          uninsuredCount: dashInfo.uninsuredCount,
+          uninsuredNames: dashInfo.uninsuredNames,
+        });
+      }
       const safeName = docId && docs[0]?.doc_no
         ? String(docs[0].doc_no).replace(/[^A-Za-z0-9_-]/g, '_')
-        : `${portal === 'emas' ? 'emas' : (portal === 'vergi' ? 'qaimeler' : 'senedler')}_${companyId}_${new Date().toISOString().slice(0, 10)}`;
+        : `${portal === 'emas' ? 'emas' : (portal === 'vergi' ? 'qaimeler' : (docType === 'isb_sigortalanmali' ? 'isb_sigortalanmali' : (portal === 'isb' ? 'isb_uzlesme' : 'senedler')))}_${companyId}_${new Date().toISOString().slice(0, 10)}`;
       res.writeHead(200, {
         'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         'Content-Disposition': `attachment; filename="${safeName}.xlsx"`,

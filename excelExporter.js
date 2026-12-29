@@ -7,6 +7,8 @@ const {
   INVOICE_STATUS_LABELS,
   buildEvezlesmeIndex,
   getInvoiceEvezlesmeState,
+  isUninsuredStatusText,
+  extractIsbEmployeeName,
 } = require('./public/invoiceFields');
 
 const STATUS_LABELS = Object.assign({}, INVOICE_STATUS_LABELS);
@@ -22,6 +24,7 @@ const DOC_TYPE_LABELS = {
   emas_xitam: 'Etibarlı xitam əmri',
   emas_isciler: 'ƏMAS · İşçilər',
   isb_isciler: 'İSB · İşçilərin siyahısı / Üzləşmə',
+  isb_sigortalanmali: 'İSB · Sığortalanmalı (Sığortasız)',
   isb_muqavile: 'İSB · Sığorta müqaviləsi',
   isb_faktura: 'İSB · Hesab-faktura',
   gomruk_beyanname: 'Gömrük · Bəyannamə (YGB)',
@@ -1001,23 +1004,38 @@ function buildGenericWorkbook(wb, parsedDocs) {
 }
 
 function isUninsuredIsbDoc(doc, pld) {
-  const st = String(doc?.status || pld?.Status || pld?.status || pld?.['Vəziyyət'] || '')
-    .replace(/İ/g, 'i')
-    .toLowerCase()
-    .replace(/\u0307/g, '')
-    .trim();
-  if (!st) return false;
-  return /sığortasız|sigortasiz|sığortalanmayıb|sigortalanmayib|sığortalanmamış|sigortalanmamis|sığorta\s*olunmayıb|sigorta\s*olunmayib|sığortası\s*yox|sigortasi\s*yox|sığorta\s*yox|sığorta\s*edilməyib/.test(st);
+  const st = String(doc?.status || pld?.Status || pld?.status || pld?.['Vəziyyət'] || '').trim();
+  if (isUninsuredStatusText(st)) return true;
+  if (pld?.hasInsurance === false || pld?.isInsured === false) return true;
+  return [pld?.insuranceStatus, pld?.isbStatus, pld?.['Sığorta statusu'], pld?.['İSB statusu'], pld?.['Sığorta']]
+    .some((v) => isUninsuredStatusText(v));
 }
 
-function buildIsbIscilerWorkbook(wb, parsedDocs) {
-  const ws = wb.addWorksheet('İSB İşçilər (Üzləşmə)', {
+function buildIsbIscilerWorkbook(wb, parsedDocs, opts = {}) {
+  const isSigortalanmaliSheet = String(opts?.docType || '') === 'isb_sigortalanmali';
+  const sheetTitle = isSigortalanmaliSheet ? 'Sığortalanmalı (Sığortasız)' : 'İSB İşçilər (Üzləşmə)';
+  const ws = wb.addWorksheet(sheetTitle, {
     pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
   });
-  const SKIP = new Set(['source', '_raw', 'fullInvoice', 'fullEmas']);
+  const SKIP = new Set(['source', '_raw', 'fullInvoice', 'fullEmas', 'editForm', 'person', 'summary']);
+  const normDocs = parsedDocs.map(({ doc, pld }) => {
+    if (doc?.portal === 'isb' && doc?.doc_type === 'isb_isciler') return { doc, pld };
+    const contEnt = pld?.editForm?.EmasContractsEnt?.[0] || {};
+    const contDet = pld?.editForm?.EmasContractDetailsEnt?.[0] || {};
+    const iamas = pld?.person?.iamasBean || {};
+    const mappedPld = {
+      'Ə/M müq. No': doc?.doc_no || '',
+      'Tam adı': extractIsbEmployeeName(doc, pld),
+      'FİN': pld?.pin || contEnt.pin || iamas.pin || '',
+      'Vəzifə': pld?.position || contDet.workPositionText || '',
+      'Aylıq əmək haqqı': pld?.salary || contDet.monthlySalary || contDet.salary || '',
+      'Status': 'Sığortasız',
+    };
+    return { doc, pld: mappedPld };
+  });
   const portalCols = [];
   const seenCols = new Set();
-  for (const { pld } of parsedDocs) {
+  for (const { pld } of normDocs) {
     if (!pld || typeof pld !== 'object') continue;
     for (const k of Object.keys(pld)) {
       if (SKIP.has(k) || /^#?$/i.test(String(k).trim()) || /^row_?index$/i.test(k)) continue;
@@ -1027,7 +1045,8 @@ function buildIsbIscilerWorkbook(wb, parsedDocs) {
       }
     }
   }
-  const headers = ['№', ...portalCols];
+  const extraColTitle = 'Sığortasız işçi (Sığortalanmalı)';
+  const headers = ['№', ...portalCols, extraColTitle];
   const hdr = ws.getRow(1);
   headers.forEach((h, i) => { hdr.getCell(i + 1).value = h; });
   styleHeaderRow(hdr);
@@ -1035,11 +1054,18 @@ function buildIsbIscilerWorkbook(wb, parsedDocs) {
   const salaryColIdx = portalCols.findIndex((k) => /əmək\s*haqq|maaş|salary/i.test(k.replace(/İ/g, 'i').replace(/I/g, 'ı')));
   const coefColIdx = portalCols.findIndex((k) => /əmsal|tarif/i.test(k.replace(/İ/g, 'i').replace(/I/g, 'ı')));
   const statusColIdx = portalCols.findIndex((k) => /^status$|^vəziyyət$/i.test(k.replace(/İ/g, 'i').replace(/I/g, 'ı').trim()));
+  const extraColIdx = headers.length - 1;
   let rIdx = 2;
+  let uninsuredTotalCount = 0;
 
-  parsedDocs.forEach(({ doc, pld }, idx) => {
+  normDocs.forEach(({ doc, pld }, idx) => {
     const row = ws.getRow(rIdx);
-    const isUninsured = isUninsuredIsbDoc(doc, pld);
+    const isUninsured = isSigortalanmaliSheet || isUninsuredIsbDoc(doc, pld);
+    if (isUninsured) uninsuredTotalCount++;
+    const empName = extractIsbEmployeeName(doc, pld);
+    const extraNoteVal = isUninsured
+      ? (empName ? `${empName} · Sığortasız` : 'Sığortasız')
+      : '—';
     const vals = [
       idx + 1,
       ...portalCols.map((k) => {
@@ -1052,61 +1078,78 @@ function buildIsbIscilerWorkbook(wb, parsedDocs) {
         }
         return String(rawVal).trim();
       }),
+      extraNoteVal,
     ];
     vals.forEach((v, ci) => {
       const c = row.getCell(ci + 1);
       c.value = v;
       if (isUninsured) {
-        const isStatusCell = statusColIdx >= 0 && (ci - 1 === statusColIdx);
+        const isStatusOrNameNote = (statusColIdx >= 0 && (ci - 1 === statusColIdx)) || ci === extraColIdx;
         c.font = {
           name: 'Calibri',
           size: 10,
-          bold: isStatusCell || ci === 2,
-          color: { argb: isStatusCell ? 'FF991B1B' : 'FF7F1D1D' },
+          bold: isStatusOrNameNote || ci === 2,
+          color: { argb: isStatusOrNameNote ? 'FF991B1B' : 'FF7F1D1D' },
         };
         c.fill = {
           type: 'pattern',
           pattern: 'solid',
-          fgColor: { argb: isStatusCell ? 'FFFECACA' : 'FFFEE2E2' },
+          fgColor: { argb: isStatusOrNameNote ? 'FFFECACA' : 'FFFEE2E2' },
         };
         c.border = THIN_BORDER;
       } else {
-        c.font = { name: 'Calibri', size: 10, color: { argb: 'FF0F172A' } };
+        c.font = { name: 'Calibri', size: 10, color: { argb: ci === extraColIdx ? 'FF64748B' : 'FF0F172A' } };
         c.border = THIN_BORDER;
         if (idx % 2 === 1) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF6F9FD' } };
       }
-      if (typeof v === 'number' && ci > 0) {
+      if (typeof v === 'number' && ci > 0 && ci < extraColIdx) {
         c.numFmt = (ci - 1 === coefColIdx) ? '0.0000' : '#,##0.00';
         c.alignment = { vertical: 'middle', horizontal: 'right' };
       } else {
-        c.alignment = { vertical: 'middle', horizontal: ci === 0 ? 'center' : 'left' };
+        c.alignment = { vertical: 'middle', horizontal: (ci === 0 || (!isUninsured && ci === extraColIdx)) ? 'center' : 'left' };
       }
     });
     row.height = 20;
     rIdx++;
   });
 
-  if (parsedDocs.length > 0 && salaryColIdx >= 0) {
+  if (normDocs.length > 0 && (salaryColIdx >= 0 || uninsuredTotalCount >= 0)) {
     const lastRow = rIdx - 1;
     const totRow = ws.getRow(rIdx);
-    totRow.getCell(2).value = `CƏMİ (${parsedDocs.length} işçi)`;
-    const sCol = salaryColIdx + 2;
-    const colL = colLetter(sCol);
-    const sc = totRow.getCell(sCol);
-    sc.value = { formula: `SUM(${colL}2:${colL}${lastRow})` };
-    sc.numFmt = '#,##0.00';
-    sc.alignment = { vertical: 'middle', horizontal: 'right' };
+    totRow.getCell(2).value = `CƏMİ (${normDocs.length} işçi)`;
+    if (salaryColIdx >= 0) {
+      const sCol = salaryColIdx + 2;
+      const colL = colLetter(sCol);
+      const sc = totRow.getCell(sCol);
+      sc.value = { formula: `SUM(${colL}2:${colL}${lastRow})` };
+      sc.numFmt = '#,##0.00';
+      sc.alignment = { vertical: 'middle', horizontal: 'right' };
+    }
+    const extraTotCell = totRow.getCell(headers.length);
+    extraTotCell.value = uninsuredTotalCount > 0
+      ? `Sığortasız (Sığortalanmalı): ${uninsuredTotalCount} işçi`
+      : 'Hamısı sığortalı (0 sığortasız)';
+    extraTotCell.alignment = { vertical: 'middle', horizontal: 'left' };
     for (let ci = 1; ci <= headers.length; ci++) {
       const c = totRow.getCell(ci);
-      c.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FF0F243E' } };
-      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2ECF8' } };
+      c.font = {
+        name: 'Calibri',
+        size: 10.5,
+        bold: true,
+        color: { argb: (ci === headers.length && uninsuredTotalCount > 0) ? 'FF991B1B' : 'FF0F243E' },
+      };
+      c.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: (ci === headers.length && uninsuredTotalCount > 0) ? 'FFFEE2E2' : 'FFE2ECF8' },
+      };
       c.border = TOTAL_BORDER;
     }
     totRow.height = 24;
   }
 
-  if (parsedDocs.length > 0) {
-    ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: parsedDocs.length + 1, column: headers.length } };
+  if (normDocs.length > 0) {
+    ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: normDocs.length + 1, column: headers.length } };
   }
   ws.views = [{ state: 'frozen', ySplit: 1 }];
   autoFitColumns(ws, 9, 44, 1);
@@ -1223,14 +1266,14 @@ async function generateExcelBuffer({ docs = [], isbRefDocs = [], evezRefDocs = [
   const invoiceDocs = parsedDocs.filter(isInvoiceDoc);
   const nonInvoiceDocs = parsedDocs.filter((x) => !isInvoiceDoc(x));
 
-  const isEmasExport = portal === 'emas' || (parsedDocs.length > 0 && parsedDocs.every(({ doc }) => doc.portal === 'emas'));
-  const isIsbIscilerExport = parsedDocs.length > 0 && parsedDocs.every(({ doc }) => doc.portal === 'isb' && doc.doc_type === 'isb_isciler');
+  const isEmasExport = (portal === 'emas' && docType !== 'isb_sigortalanmali') || (parsedDocs.length > 0 && docType !== 'isb_sigortalanmali' && parsedDocs.every(({ doc }) => doc.portal === 'emas'));
+  const isIsbIscilerExport = docType === 'isb_sigortalanmali' || (parsedDocs.length > 0 && parsedDocs.every(({ doc }) => doc.portal === 'isb' && doc.doc_type === 'isb_isciler'));
   const isVergiEvezlesenExport = parsedDocs.length > 0 && parsedDocs.every(({ doc }) => doc.portal === 'vergi' && doc.doc_type === 'vergi_evezlesen');
 
   if (singleDoc && parsedDocs.length === 1 && invoiceDocs.length === 1) {
     buildSingleInvoiceSheet(wb, parsedDocs[0].doc, parsedDocs[0].pld);
   } else if (isIsbIscilerExport) {
-    buildIsbIscilerWorkbook(wb, parsedDocs);
+    buildIsbIscilerWorkbook(wb, parsedDocs, { docType });
   } else if (isVergiEvezlesenExport) {
     buildVergiEvezlesenWorkbook(wb, parsedDocs);
   } else if (isEmasExport) {
