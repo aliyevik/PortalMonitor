@@ -319,10 +319,6 @@ function createTray() {
         },
       },
       {
-        label: 'Vergi Portalını Aç',
-        click: () => portalEngine.openPortal('https://new.e-taxes.gov.az/eportal/login'),
-      },
-      {
         label: 'Baza Qovluğunu Aç',
         click: () => shell.openPath(storagePaths.getRootDataDir()),
       },

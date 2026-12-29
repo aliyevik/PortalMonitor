@@ -24,7 +24,7 @@
             </span>
             <span class="brand-meta">
               <span class="brand-title">PortalMonitor</span>
-              <span class="brand-sub">v3.4.13 · Desktop App</span>
+              <span class="brand-sub">v3.4.14 · Desktop App</span>
             </span>
           </button>
 
@@ -37,21 +37,6 @@
               <path d="M3 21h18M5 21V7l8-4v18M19 21V11l-6-4"/>
             </svg>
             <select id="companySelect" title="Aktiv şirkət bazası"></select>
-          </div>
-
-          <span id="extStatusBadge" class="pill ext-pill offline">
-            <span class="status-dot"></span>
-            <span id="extStatusText">Brauzer hazırlanır...</span>
-          </span>
-
-          <div class="portal-launch-group">
-            <select id="topbarPortalSelect" title="Hansı portal açılsın">
-              <option value="vergi">Vergi</option>
-              <option value="emas">ƏMAS</option>
-              <option value="isb">İSB</option>
-              <option value="gomruk">Gömrük</option>
-            </select>
-            <button id="btnOpenNormalTab" class="btn primary sm" type="button">🌐 Vergi Portalını Aç</button>
           </div>
 
           <div class="layout-toggle" role="group" aria-label="Pəncərə düzülüşü">
@@ -97,8 +82,6 @@
                   <span>Son yenilənmə: <strong id="hubLastSync">—</strong></span>
                   <span class="dot-sep">·</span>
                   <span>Disk: <code id="sidebarDriveBadge">D:\</code></span>
-                  <span class="dot-sep">·</span>
-                  <span>Port: <code id="sidebarPortBadge">8780</code></span>
                   <span class="dot-sep">·</span>
                   <span id="sidebarDataRoot" class="meta-path">D:\PortalMonitorData</span>
                 </div>
@@ -187,10 +170,8 @@
               </div>
             </div>
             <div class="row" style="gap:6px; align-items:center;">
-              <button id="btnFreshRetrySync" class="btn primary sm" type="button" title="Portal pəncərəsini bağla, sessiyanı təmizlə və ASAN İmza ilə yenidən daxil ol">🔄 Yenidən Daxil Ol</button>
-              <button id="btnToggleBgWindowInline" class="btn sm" type="button">👁️ Pəncərəni Göstər</button>
+              <button id="btnFreshRetrySync" class="btn primary sm" type="button" title="Sessiyanı təmizlə və ASAN İmza ilə yenidən daxil ol">🔄 Yenidən Daxil Ol</button>
               <button id="btnStopBgSync" class="btn warn sm hidden" type="button">⏹ Dayandır</button>
-              <button id="btnToggleBgLogs" class="btn sm" type="button">🧾 Log</button>
             </div>
           </div>
 
@@ -214,27 +195,10 @@
             <div id="bgSyncPinMsg" style="margin-top:6px;"></div>
           </div>
 
-          <!-- Portaldan şirkət (VÖEN) seçimi kartı (gizli brauzeri açmadan) -->
-          <div id="bgSyncPickBox" class="sync-pick-card hidden">
-            <div class="sync-pick-head">
-              <div>
-                <strong id="bgSyncPickTitle">🏢 Portaldan Şirkət (VÖEN) Seçin</strong>
-                <div id="bgSyncPickSub" class="sync-pick-sub"></div>
-              </div>
-              <input id="bgSyncPickFilter" type="text" class="docs-search-input" style="min-width:190px; padding:4px 9px;" placeholder="Ad və ya VÖEN axtar..." />
-            </div>
-            <div id="bgSyncPickList" class="sync-pick-list"></div>
-            <div class="sync-pick-manual">
-              <input id="bgSyncManualVoen" type="text" maxlength="10" placeholder="Siyahıda yoxdursa 10 rəqəmli VÖEN yazın..." />
-              <button id="btnBgSyncPickManual" class="btn primary sm" type="button">VÖEN ilə Seç</button>
-            </div>
-          </div>
-
-          <!-- CAPTCHA / əlavə təsdiq xəbərdarlığı -->
+          <!-- Əlavə təsdiq xəbərdarlığı -->
           <div id="bgSyncPausedBox" class="notice hidden" style="margin-top:8px; margin-bottom:0; background:#fff3cd; border-color:#e0a800; color:#664d03;">
             <div id="bgSyncPausedMsg" style="font-weight:600; margin-bottom:8px;"></div>
             <div class="row" style="gap:6px;">
-              <button id="btnShowBgWindow" class="btn primary sm" type="button">👁️ Pəncərəni Göstər</button>
               <button id="btnResumeBgSync" class="btn ok sm" type="button">▶ Təsdiqlədim, Davam Et</button>
             </div>
           </div>
@@ -249,14 +213,6 @@
 
           <div id="bgSyncWarningsBox" class="sync-warn-box hidden"></div>
           <div id="bgSyncNotesBox" class="sync-note-box hidden"></div>
-
-          <div id="bgSyncLogsWrap" class="hidden" style="margin-top:8px;">
-            <div class="bg-logs-bar">
-              <span>Canlı Sinxronizasiya Jurnalı</span>
-              <button id="btnCloseBgLogs" class="btn sm" data-go-back type="button" title="Log panelini bağla (ESC)">← Geri</button>
-            </div>
-            <div id="bgSyncLogs" class="log-box" style="height:130px; font-size:11.5px;">Hər hansı bazanın yanında «📥 Məlumatı Topla» düyməsini sıxın.</div>
-          </div>
         </aside>
 
         <!-- 2. ORTA MODULAR PƏNCƏRƏLƏR (BAZALAR + VERGİ + ƏMAS + İSB + GÖMRÜK) -->
@@ -557,6 +513,34 @@
       </section>
 
     </main>
+  </div>
+
+  <!-- Portaldan Şirkət / Baza Seçimi Popup Pəncərəsi -->
+  <div id="bgSyncPickBox" class="sync-pick-modal-backdrop hidden">
+    <div class="sync-pick-modal">
+      <div class="modal-head">
+        <strong id="bgSyncPickTitle">🏢 Portaldan Şirkət (VÖEN) Seçin</strong>
+        <button id="btnCloseBgSyncPick" class="btn sm" type="button" title="Seçimi dayandır və pəncərəni bağla">✕ Ləğv et</button>
+      </div>
+      <div class="sync-pick-modal-body">
+        <div id="bgSyncPickSub" class="sync-pick-sub" style="margin-bottom:10px;"></div>
+        <div class="row" style="justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px; flex-wrap:wrap;">
+          <input id="bgSyncPickFilter" type="text" class="docs-search-input" style="flex:1; min-width:200px;" placeholder="Ad və ya VÖEN axtar..." />
+          <div id="bgSyncPickMultiBar" class="row hidden" style="gap:8px; align-items:center;">
+            <label style="display:inline-flex;align-items:center;gap:5px;font-size:12.5px;font-weight:600;cursor:pointer;">
+              <input id="chkPickSelectAll" type="checkbox" />
+              Hamısını seç
+            </label>
+            <button id="btnPickCreateSelected" class="btn ok sm" type="button" disabled>✓ Seçilənlərdən Baza Yarat (0)</button>
+          </div>
+        </div>
+        <div id="bgSyncPickList" class="sync-pick-list"></div>
+        <div class="sync-pick-manual">
+          <input id="bgSyncManualVoen" type="text" maxlength="10" placeholder="Siyahıda yoxdursa 10 rəqəmli VÖEN yazın..." />
+          <button id="btnBgSyncPickManual" class="btn primary sm" type="button">VÖEN ilə Seç</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- Tarixçə / Tam Qaimə / Təsdiq Modalı -->

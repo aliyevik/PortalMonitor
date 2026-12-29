@@ -8,11 +8,14 @@ const ExcelJS = require('exceljs');
 const PARTITION = 'persist:portalmonitor';
 const HOOK_JS = fs.readFileSync(path.join(__dirname, 'extension', 'hook.js'), 'utf8');
 
+const SHOW_PORTAL_REC_BAR = process.env.PM_TEST_SILENT === '1' || process.env.PM_DEV_MODE === '1';
+
 const PAGE_OVERLAY_JS = `
 (function () {
   if (window !== window.top || !document.body) return;
   if (document.getElementById('__pmFloatingBar')) return;
 
+  const ALLOW_REC = ${SHOW_PORTAL_REC_BAR ? 'true' : 'false'};
   const bar = document.createElement('div');
   bar.id = '__pmFloatingBar';
   bar.style.cssText = [
@@ -29,7 +32,7 @@ const PAGE_OVERLAY_JS = `
     '<button id="__pmGoEmas" style="background:rgba(255,255,255,0.14);color:#fff;border:none;border-radius:5px;padding:4px 8px;cursor:pointer;font-size:11px;">ƏMAS</button>' +
     '<button id="__pmGoIsb" style="background:rgba(255,255,255,0.14);color:#fff;border:none;border-radius:5px;padding:4px 8px;cursor:pointer;font-size:11px;">İSB</button>' +
     '<button id="__pmGoGomruk" style="background:rgba(255,255,255,0.14);color:#fff;border:none;border-radius:5px;padding:4px 8px;cursor:pointer;font-size:11px;">Gömrük</button>' +
-    '<button id="__pmBtnRecStart" title="Portalda kliklədiyiniz yolu sıfırdan öyrət" style="background:#dc2626;color:#fff;border:none;border-radius:6px;padding:5px 10px;cursor:pointer;font-weight:700;">🔴 Yol Öyrət</button>' +
+    (ALLOW_REC ? '<button id="__pmBtnRecStart" title="Portalda kliklədiyiniz yolu sıfırdan öyrət" style="background:#dc2626;color:#fff;border:none;border-radius:6px;padding:5px 10px;cursor:pointer;font-weight:700;">🔴 Yol Öyrət</button>' : '') +
     '<span id="__pmRecBadge" style="display:none;background:rgba(220,38,38,0.22);border:1px solid #ef4444;color:#fecaca;border-radius:999px;padding:3px 9px;font-weight:700;font-size:11px;">● Qeyd: <span id="__pmRecStepCount">0</span> addım</span>' +
     '<button id="__pmBtnRecStop" style="display:none;background:#16a34a;color:#fff;border:none;border-radius:6px;padding:5px 10px;cursor:pointer;font-weight:700;">✅ Tamamla</button>' +
     '<button id="__pmBtnRecCancel" style="display:none;background:rgba(255,255,255,0.16);color:#fecaca;border:none;border-radius:6px;padding:5px 9px;cursor:pointer;font-weight:600;">✕ Ləğv et</button>' +
@@ -6001,17 +6004,19 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
 
       if (!isAuthHost && cfg.portalKey === 'vergi' && (host.includes('e-taxes.gov.az') || host === '127.0.0.1')) {
         const extractVergiChoices = () => {
-          const rawCerts = [...document.querySelectorAll('.certificate, .ant-list-item, .vis-list-item, .vis-card, [class*="certificate"], [class*="taxpayer"], [class*="cert-card"]')].filter(vis);
-          let nodes = rawCerts;
+          const isSingleChoiceNode = (el) => {
+            if (!vis(el) || el.closest('#__pmFloatingBar')) return false;
+            const t = String(el.innerText || '').trim();
+            if (!t || t.length > 260) return false;
+            if (/şəxsi kabinetə daxil olmaq|vergi ödəyicisini seç|axtarış/i.test(foldAz(t))) return false;
+            const voens = [...new Set((t.match(/\\b\\d{10}\\b/g) || []))];
+            const hasFin = /\\bf[iİı]n\\b/i.test(foldAz(t)) && /\\b[A-Z0-9]{7}\\b/i.test(t);
+            return voens.length === 1 || (voens.length === 0 && hasFin);
+          };
+          const rawCerts = [...document.querySelectorAll('.certificate, .ant-list-item, .vis-list-item, .vis-card, [class*="certificate"], [class*="taxpayer"], [class*="cert-card"]')].filter(isSingleChoiceNode);
+          let nodes = rawCerts.filter((el) => !rawCerts.some((child) => child !== el && el.contains(child)));
           if (!nodes.length) {
-            const raw = [...document.querySelectorAll('a, button, tr, li, [role="option"], [role="button"], .ant-card, .card, div')].filter((el) => {
-              if (!vis(el) || el.closest('#__pmFloatingBar')) return false;
-              const t = String(el.innerText || '').trim();
-              if (!t || t.length > 260) return false;
-              const voens = [...new Set((t.match(/\\b\\d{10}\\b/g) || []))];
-              const hasFin = /\\bf[iİı]n\\b/i.test(foldAz(t)) && /\\b[A-Z0-9]{7}\\b/i.test(t);
-              return voens.length === 1 || (voens.length === 0 && hasFin);
-            });
+            const raw = [...document.querySelectorAll('a, button, tr, li, [role="option"], [role="button"], .ant-card, .card, div')].filter(isSingleChoiceNode);
             nodes = raw.filter((el) => !raw.some((child) => child !== el && el.contains(child) && (child.innerText || '').trim().length >= (el.innerText || '').trim().length * 0.75));
           }
           const byVoen = new Map();
@@ -7070,6 +7075,17 @@ function createPortalEngine({ port, iconPath, getMainWindow }) {
           message: msg,
           logLine: msg,
         });
+        if (res.state === 'need_company_pick' && process.env.PM_TEST_SILENT !== '1') {
+          try {
+            if (portalWin && !portalWin.isDestroyed() && !ctrl?.desiredVisible) setVisible(false);
+            const mw = BrowserWindow.getAllWindows().find((w) => w && !w.isDestroyed() && w !== portalWin && !childWins.has(w));
+            if (mw) {
+              if (mw.isMinimized()) mw.restore();
+              mw.show();
+              mw.focus();
+            }
+          } catch (_) {}
+        }
         const curSeq = ctrl?.resumeSeq || 0;
         if (lastPausedSeq === -1) lastPausedSeq = curSeq;
         while (!stopped && expectedLocalGen === localSyncGen) {

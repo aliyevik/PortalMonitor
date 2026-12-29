@@ -1908,7 +1908,11 @@ async function loadCompanies() {
     activeCompanyId = 0;
     localStorage.removeItem('pm_active_company_id');
     sel.innerHTML = '<option value="0">(Şirkət bazası yoxdur)</option>';
-    $('#companiesWrap').innerHTML = '<div style="padding:12px;color:var(--muted);font-size:12.5px;">Hələ şirkət bazası yaradılmayıb. Aşağıdan yeni şirkət əlavə edin və ya portala daxil olub «Analiz et» basın.</div>';
+    $('#companiesWrap').innerHTML = '<div style="padding:12px;color:var(--muted);font-size:12.5px;">Hələ şirkət bazası yaradılmayıb. Aşağıdan ASAN İmza məlumatlarını yazıb «Baza Yarat» düyməsini sıxın.</div>';
+    if ($('#addCompanyBox') && !window.__pmAutoOpenedEmptyAdd) {
+      window.__pmAutoOpenedEmptyAdd = true;
+      $('#addCompanyBox').open = true;
+    }
     if ($('#kpiTotalDocs')) $('#kpiTotalDocs').textContent = '0';
     if ($('#kpiDbSize')) $('#kpiDbSize').textContent = '0 KB';
     if ($('#kpiBackupCount')) $('#kpiBackupCount').textContent = '0';
@@ -2770,7 +2774,10 @@ function exportFilteredDocsClientCsv(items) {
   }, 1000);
 }
 
+let loadDocsSeq = 0;
+
 async function loadDocuments(portalFilter = null, docTypeFilter = null) {
+  const seq = ++loadDocsSeq;
   const portal = portalFilter !== null ? portalFilter : ($('#filterPortal')?.value || '');
   const docType = docTypeFilter !== null ? docTypeFilter : ($('#filterDocType')?.value || '');
   let url = `/api/documents?companyId=${activeCompanyId}`;
@@ -2783,6 +2790,7 @@ async function loadDocuments(portalFilter = null, docTypeFilter = null) {
     needSeparateIsb ? api(`/api/documents?companyId=${activeCompanyId}&portal=isb&docType=isb_isciler`).catch(() => ({ documents: [] })) : Promise.resolve(null),
     needSeparateEvez ? api(`/api/documents?companyId=${activeCompanyId}&portal=vergi&docType=vergi_evezlesen`).catch(() => ({ documents: [] })) : Promise.resolve(null),
   ]);
+  if (seq !== loadDocsSeq) return;
   loadedDocsCache = data.documents || [];
   const isbRefSource = isbRes?.documents?.length ? isbRes.documents : loadedDocsCache;
   companyIsbInsuranceIndex = buildIsbInsuranceIndex(isbRefSource);
@@ -2868,6 +2876,27 @@ async function loadBackups() {
   $('#backupsWrap').innerHTML = html;
 }
 
+let selectedPickVoens = new Set();
+
+function syncPickMultiSelectionUi() {
+  const multiBar = $('#bgSyncPickMultiBar');
+  const btn = $('#btnPickCreateSelected');
+  const chkAll = $('#chkPickSelectAll');
+  const isPickOnly = lastBgPickMode === 'pick_only';
+  if (multiBar) multiBar.classList.toggle('hidden', !isPickOnly || !lastBgPickChoices.length);
+  if (!isPickOnly) return;
+  const selectable = (lastBgPickChoices || []).filter((ch) => ch.allowed !== false && ch.voen);
+  const cnt = [...selectedPickVoens].filter((v) => selectable.some((ch) => String(ch.voen) === v)).length;
+  if (btn) {
+    btn.disabled = cnt === 0;
+    btn.textContent = `✓ Seçilənlərdən Baza Yarat (${cnt})`;
+  }
+  if (chkAll) {
+    chkAll.checked = selectable.length > 0 && cnt === selectable.length;
+    chkAll.indeterminate = cnt > 0 && cnt < selectable.length;
+  }
+}
+
 function renderBgPickListUi() {
   const listEl = $('#bgSyncPickList');
   if (!listEl) return;
@@ -2877,26 +2906,36 @@ function renderBgPickListUi() {
     const hay = `${ch.name || ''} ${ch.voen || ''} ${ch.reason || ''}`.toLowerCase();
     return hay.includes(q);
   });
+  const isPickOnly = lastBgPickMode === 'pick_only';
+  const existingVoens = new Set(companies.filter((c) => !c.isPendingVoen).map((c) => String(c.voen || '')));
   if (!filtered.length) {
-    listEl.innerHTML = `<div style="padding:8px;font-size:12px;color:var(--muted);">${
+    listEl.innerHTML = `<div style="padding:10px;font-size:12.5px;color:var(--muted);">${
       lastBgPickChoices.length
         ? 'Axtarışa uyğun şirkət tapılmadı.'
         : 'Portaldan şirkət siyahısı tapılmadı — aşağıdan 10 rəqəmli VÖEN-i əl ilə daxil edə bilərsiniz.'
     }</div>`;
+    syncPickMultiSelectionUi();
     return;
   }
   listEl.innerHTML = filtered.map((ch) => {
     const allowed = ch.allowed !== false;
     const safeName = String(ch.name || `VÖEN ${ch.voen}`);
     const safeVoen = String(ch.voen || '');
-    const isPickOnly = lastBgPickMode === 'pick_only';
+    const alreadyExists = existingVoens.has(safeVoen);
     const btnMode = isPickOnly ? 'pick_only' : 'pick_and_sync';
     const btnLabel = isPickOnly ? '✓ Seç və Baza Yarat' : '✓ Seç və Məlumatı Topla';
     const btnTitle = isPickOnly ? 'Bu şirkəti seç və bazasını yarat' : 'Şirkəti seç, bazaya yaz və dərhal məlumatları topla';
+    const isChecked = selectedPickVoens.has(safeVoen);
+    const chkHtml = isPickOnly
+      ? `<label class="sync-pick-chk-wrap" title="Birdən çox baza yaratmaq üçün işarələyin"><input type="checkbox" class="pick-multi-chk" data-pick-multi-chk="${esc(safeVoen)}" data-pick-name="${esc(safeName)}" ${allowed ? '' : 'disabled'} ${isChecked ? 'checked' : ''} /></label>`
+      : '';
     return `<div class="sync-pick-item ${allowed ? '' : 'is-disabled'}" data-pick-item="${esc(safeVoen)}">
+      ${chkHtml}
       <div class="sync-pick-meta">
         <div class="sync-pick-name">${esc(safeName)}</div>
         <div class="sync-pick-voen">VÖEN: <code>${esc(safeVoen)}</code>${
+          alreadyExists ? ' · <span class="pill" style="background:var(--ok-bg);color:var(--ok);font-size:10.5px;padding:1px 6px;">✓ Bazada var</span>' : ''
+        }${
           !allowed && ch.reason ? ` · <span style="color:#B91C1C;font-weight:600;">${esc(ch.reason)}</span>` : ''
         }</div>
       </div>
@@ -2905,6 +2944,7 @@ function renderBgPickListUi() {
       </div>
     </div>`;
   }).join('');
+  syncPickMultiSelectionUi();
 }
 
 function fmtDurationMmSs(ms) {
@@ -3092,7 +3132,7 @@ function renderBgSyncState(bg) {
       if ($('#bgSyncPickSub')) {
         $('#bgSyncPickSub').textContent = choices.length
           ? (isPickOnlyFlow
-            ? `${pLabel} portalında ${choices.length} şirkət tapıldı — baza yaratmaq istədiyinizi seçin:`
+            ? `${pLabel} portalında ${choices.length} şirkət tapıldı — bir ASAN İmza hesabına bir neçə şirkət bağlı ola bilər, bazasını yaratmaq istədiyinizi seçin:`
             : `${pLabel} portalında ${choices.length} şirkət (VÖEN) tapıldı. İstədiyinizi seçin:`)
           : `${pLabel} portalında seçim gözlənilir — siyahı görünmürsə VÖEN yazın:`;
       }
@@ -3107,12 +3147,14 @@ function renderBgSyncState(bg) {
         lastBgPickPortal = bg.pickPortal || bg.portal || 'vergi';
         lastBgPickMode = nextPickMode;
         lastBgPickCompanyId = Number(bg.companyId || 0);
+        selectedPickVoens = new Set();
         if ($('#bgSyncPickFilter')) $('#bgSyncPickFilter').value = '';
         renderBgPickListUi();
       }
     } else if (lastBgPickKey) {
       lastBgPickKey = '';
       lastBgPickChoices = [];
+      selectedPickVoens = new Set();
     }
   }
 
@@ -3550,6 +3592,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     const btn = findDocsNavBtn(portal, docType);
     const title = customTitle || btn?.dataset?.title || (docType ? DOC_LABELS[docType] : 'Bütün sənədlər');
     activeDocsState = { portal: portal || '', docType: docType || '', title };
+    if ($('#docsWrap')) {
+      $('#docsWrap').innerHTML = '<div style="padding:18px; text-align:center; color:var(--muted);">Sənədlər yüklənir...</div>';
+    }
     renderDocsQuickTabs(portal, docType);
     switchTab('docs', btn, title, { skipHistory: true });
     await loadDocuments(portal, docType);
@@ -3793,7 +3838,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     syncPortalContext(portalFromDocType(e.target.value, 'vergi'), e.target.value);
   });
 
-  $('#btnOpenNormalTab').addEventListener('click', () => openSelectedPortal());
+  $('#btnOpenNormalTab')?.addEventListener('click', () => openSelectedPortal());
   $('#btnOpenPortalInline')?.addEventListener('click', () => openSelectedPortal($('#pilotPortal')?.value));
   $('#btnSettingsOpenPortal')?.addEventListener('click', () => openSelectedPortal());
   syncPortalContext($('#pilotPortal')?.value || 'vergi');
@@ -4096,7 +4141,63 @@ document.addEventListener('DOMContentLoaded', async () => {
     const res = await api('/api/sync/resume', { method: 'POST', body: '{}' });
     renderBgSyncState(res.bgSync);
   });
+  $('#btnCloseBgSyncPick')?.addEventListener('click', async () => {
+    try {
+      const res = await api('/api/sync/stop', { method: 'POST', body: '{}' });
+      renderBgSyncState(res.bgSync);
+      await loadCompanies();
+      notice('Şirkət seçimi ləğv edildi.', 'info');
+    } catch (err) { notice(err.message, 'err'); }
+  });
   $('#bgSyncPickFilter')?.addEventListener('input', () => renderBgPickListUi());
+  $('#bgSyncPickList')?.addEventListener('change', (e) => {
+    const chk = e.target.closest('[data-pick-multi-chk]');
+    if (!chk) return;
+    const v = chk.dataset.pickMultiChk || '';
+    if (chk.checked) selectedPickVoens.add(v);
+    else selectedPickVoens.delete(v);
+    syncPickMultiSelectionUi();
+  });
+  $('#chkPickSelectAll')?.addEventListener('change', (e) => {
+    const want = Boolean(e.target.checked);
+    selectedPickVoens = new Set();
+    if (want) {
+      for (const ch of lastBgPickChoices || []) {
+        if (ch.allowed !== false && ch.voen) selectedPickVoens.add(String(ch.voen));
+      }
+    }
+    renderBgPickListUi();
+  });
+  $('#btnPickCreateSelected')?.addEventListener('click', async () => {
+    const picked = (lastBgPickChoices || []).filter((ch) => ch.allowed !== false && selectedPickVoens.has(String(ch.voen || '')));
+    if (!picked.length) {
+      notice('Ən azı 1 şirkət işarələyin.', 'err');
+      return;
+    }
+    const primary = picked[0];
+    const extras = picked.slice(1).map((x) => ({ voen: String(x.voen || ''), name: String(x.name || '') }));
+    const btn = $('#btnPickCreateSelected');
+    try {
+      if (btn) btn.disabled = true;
+      const res = await api('/api/sync/pick-company', {
+        method: 'POST',
+        body: JSON.stringify({
+          voen: String(primary.voen || ''),
+          name: String(primary.name || ''),
+          portal: lastBgPickPortal || 'vergi',
+          mode: 'pick_only',
+          extraChoices: extras,
+        }),
+      });
+      renderBgSyncState(res.bgSync);
+      notice(picked.length > 1
+        ? `${picked.length} şirkət seçildi — bazalar yaradılır...`
+        : `Şirkət seçildi: ${primary.name || primary.voen} (${primary.voen}) — bazaya yazılır...`, 'info');
+    } catch (err) {
+      if (btn) btn.disabled = false;
+      notice(err.message, 'err');
+    }
+  });
   $('#bgSyncPickList')?.addEventListener('click', async (e) => {
     const btn = e.target.closest('[data-pick-comp-choice]');
     if (!btn || btn.disabled) return;

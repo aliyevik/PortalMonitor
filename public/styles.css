@@ -2186,36 +2186,48 @@ table.full-invoice-table tbody tr.full-totals-row td.sticky-act {
 }
 
 /* =========================================================
-   IN-APP COMPANY PICKER (#bgSyncPickBox)
+   IN-APP COMPANY PICKER POPUP MODAL (#bgSyncPickBox)
    ========================================================= */
-.sync-pick-card {
-  margin-top: 8px;
-  border: 1.5px solid var(--blue);
-  background: var(--blue-light);
-  border-radius: 10px;
-  padding: 10px 12px;
+.sync-pick-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: rgba(10, 18, 35, 0.56);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
 }
 
-.sync-pick-head {
+.sync-pick-modal {
+  background: var(--card);
+  border: 1.5px solid var(--blue);
+  border-radius: 14px;
+  width: min(680px, 95vw);
+  max-height: 86vh;
   display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  margin-bottom: 8px;
+  flex-direction: column;
+  overflow: hidden;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+}
+
+.sync-pick-modal-body {
+  padding: 15px 17px;
+  overflow-y: auto;
 }
 
 .sync-pick-sub {
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--muted);
-  margin-top: 2px;
+  line-height: 1.45;
 }
 
 .sync-pick-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  max-height: 250px;
+  gap: 7px;
+  max-height: 46vh;
   overflow-y: auto;
   padding-right: 2px;
 }
@@ -2225,14 +2237,33 @@ table.full-invoice-table tbody tr.full-totals-row td.sticky-act {
   justify-content: space-between;
   align-items: center;
   gap: 10px;
-  background: var(--surface, #ffffff);
+  background: var(--bg-subtle);
   border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 8px 10px;
+  border-radius: 9px;
+  padding: 9px 11px;
+  transition: border-color 0.14s, background 0.14s;
+}
+
+.sync-pick-item:hover:not(.is-disabled) {
+  border-color: var(--blue);
 }
 
 .sync-pick-item.is-disabled {
-  opacity: 0.65;
+  opacity: 0.62;
+}
+
+.sync-pick-chk-wrap {
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.pick-multi-chk {
+  width: 17px;
+  height: 17px;
+  cursor: pointer;
+  accent-color: var(--blue);
 }
 
 .sync-pick-meta {
@@ -2242,13 +2273,13 @@ table.full-invoice-table tbody tr.full-totals-row td.sticky-act {
 
 .sync-pick-name {
   font-weight: 700;
-  font-size: 13px;
+  font-size: 13.5px;
   color: var(--text);
   word-break: break-word;
 }
 
 .sync-pick-voen {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--muted);
   margin-top: 2px;
 }
@@ -2262,21 +2293,20 @@ table.full-invoice-table tbody tr.full-totals-row td.sticky-act {
 
 .sync-pick-manual {
   display: flex;
-  gap: 6px;
+  gap: 8px;
   align-items: center;
-  margin-top: 8px;
-  padding-top: 8px;
+  margin-top: 12px;
+  padding-top: 10px;
   border-top: 1px dashed var(--border);
 }
 
 .sync-pick-manual input {
   flex: 1;
   min-width: 0;
-  max-width: 280px;
-  padding: 5px 9px;
+  padding: 7px 10px;
   border: 1px solid var(--border);
-  border-radius: 7px;
+  border-radius: 8px;
   background: var(--input-bg);
   color: var(--text);
-  font-size: 12px;
+  font-size: 12.5px;
 }

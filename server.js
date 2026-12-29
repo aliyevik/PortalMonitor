@@ -781,6 +781,27 @@ const server = http.createServer(async (req, res) => {
       }
       const cleanName = String(b.name || '').trim();
       const mode = b.mode === 'pick_only' ? 'pick_only' : 'pick_and_sync';
+      let extraCreatedCount = 0;
+      if (mode === 'pick_only' && Array.isArray(b.extraChoices) && b.extraChoices.length) {
+        const srcCompId = Number(extState.bgSync.companyId || 0);
+        const srcComp = srcCompId ? db.getCompanyRow(srcCompId) : null;
+        const existingVoens = new Set(db.listCompanies().map((c) => c.voen));
+        for (const item of b.extraChoices) {
+          const ev = String(item?.voen || '').replace(/\D/g, '').trim();
+          const en = String(item?.name || '').trim();
+          if (ev.length !== 10 || ev === cleanVoen || existingVoens.has(ev)) continue;
+          try {
+            db.addCompany(en || `Şirkət ${ev}`, ev, {
+              asanPhone: srcComp?.asanPhone || '',
+              asanUserId: srcComp?.asanUserId || '',
+              syncPortals: srcComp?.syncPortals,
+            });
+            existingVoens.add(ev);
+            extraCreatedCount++;
+            rpa.log(`Əlavə şirkət bazası yaradıldı: ${en || ev} (${ev})`);
+          } catch (_) {}
+        }
+      }
       extState.bgSync.selectedChoice = {
         voen: cleanVoen,
         name: cleanName,
@@ -792,10 +813,12 @@ const server = http.createServer(async (req, res) => {
       extState.bgSync.pickPortal = '';
       extState.bgSync.resumeSeq = (extState.bgSync.resumeSeq || 0) + 1;
       extState.bgSync.status = 'running';
-      extState.bgSync.message = `Seçildi: ${cleanName || cleanVoen} (${cleanVoen}) — daxil olunur...`;
+      extState.bgSync.message = extraCreatedCount
+        ? `Seçildi: ${cleanName || cleanVoen} (+${extraCreatedCount} əlavə baza yaradıldı) — daxil olunur...`
+        : `Seçildi: ${cleanName || cleanVoen} (${cleanVoen}) — daxil olunur...`;
       extState.bgSync.updatedAt = new Date().toISOString();
       extState.seq++;
-      return sendJson(res, 200, { ok: true, bgSync: extState.bgSync });
+      return sendJson(res, 200, { ok: true, bgSync: extState.bgSync, extraCreatedCount });
     }
     if (req.method === 'POST' && p === '/api/sync/stop') {
       extState.abortRequested = true;
