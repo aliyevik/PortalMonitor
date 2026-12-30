@@ -599,6 +599,9 @@ function buildBulkInvoicesWorkbook(wb, parsedDocs, opts = {}) {
         } else if (evezState.statusKey === 'none') {
           c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
           c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF991B1B' } };
+        } else if (evezState.statusKey === 'novat') {
+          c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+          c.font = { name: 'Calibri', size: 10, bold: false, color: { argb: 'FF475569' } };
         }
       } else if (colSpec.type === 'num' || (colSpec.type === 'optNum' && typeof v === 'number')) {
         c.numFmt = '#,##0.00##';

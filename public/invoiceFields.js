@@ -216,12 +216,17 @@
         statusKey = 'partial';
         statusLabel = 'Qismən Əvəzləşib';
       }
+    } else if (invVatRaw <= 0) {
+      statusKey = 'novat';
+      statusLabel = 'ƏDV-siz';
     }
 
     const perText = entry?.periods?.length ? ` · Dövr: ${entry.periods.join(', ')}` : '';
     const tooltip = entry && paidVat > 0
       ? `${statusLabel}: ${paidVat.toFixed(2)} ₼${targetVat > 0 ? ` / Qaimə ƏDV: ${targetVat.toFixed(2)} ₼` : ''}${perText}`
-      : `Əvəzləşməyib${invVatRaw > 0 ? ` (Qaimə ƏDV: ${invVatRaw.toFixed(2)} ₼)` : ''}`;
+      : (statusKey === 'novat'
+        ? 'ƏDV məbləği 0.00 ₼ — ƏDV-siz qaimə (əvəzləşməyə aid deyil)'
+        : `Əvəzləşməyib${invVatRaw > 0 ? ` (Qaimə ƏDV: ${invVatRaw.toFixed(2)} ₼)` : ''}`);
 
     return {
       ready: true,

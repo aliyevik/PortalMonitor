@@ -1595,6 +1595,13 @@ td.center-cell {
   border-color: #fca5a5;
 }
 
+.evez-pill.evez-novat {
+  background: #f1f5f9;
+  color: #475569;
+  border-color: #cbd5e1;
+  font-weight: 600;
+}
+
 .evez-pill.evez-pending {
   background: transparent;
   color: var(--muted);
@@ -1620,6 +1627,12 @@ td.center-cell {
   border-color: rgba(248, 113, 113, 0.45);
 }
 
+[data-theme="dark"] .evez-pill.evez-novat {
+  background: rgba(148, 163, 184, 0.18);
+  color: #cbd5e1;
+  border-color: rgba(148, 163, 184, 0.35);
+}
+
 .evez-stat-chip {
   display: inline-flex;
   align-items: center;
@@ -1640,6 +1653,7 @@ td.center-cell {
 .evez-dot.full { background: #16a34a; }
 .evez-dot.partial { background: #eab308; }
 .evez-dot.none { background: #dc2626; }
+.evez-dot.novat { background: #64748b; }
 
 .log-box {
   background: #0b1324;

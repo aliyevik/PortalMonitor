@@ -651,7 +651,9 @@ function renderEvezBadgeHtml(evezState) {
   }
   const cls = evezState.statusKey === 'full'
     ? 'evez-full'
-    : (evezState.statusKey === 'partial' ? 'evez-partial' : 'evez-none');
+    : (evezState.statusKey === 'partial'
+      ? 'evez-partial'
+      : (evezState.statusKey === 'novat' ? 'evez-novat' : 'evez-none'));
   return `<span class="evez-pill ${cls}" title="${esc(evezState.tooltip || evezState.statusLabel)}">${esc(evezState.statusLabel)}</span>`;
 }
 
@@ -1206,6 +1208,7 @@ function summarizeFilteredTotals(items) {
   let evezFullCount = 0;
   let evezPartialCount = 0;
   let evezNoneCount = 0;
+  let evezNoVatCount = 0;
   let evezOffsetSum = 0;
 
   for (const it of items) {
@@ -1218,6 +1221,7 @@ function summarizeFilteredTotals(items) {
       evezOffsetSum += Number(evezState.offsetAmount || 0);
       if (evezState.statusKey === 'full') evezFullCount++;
       else if (evezState.statusKey === 'partial') evezPartialCount++;
+      else if (evezState.statusKey === 'novat') evezNoVatCount++;
       else evezNoneCount++;
     }
     if (it.doc?.portal === 'isb' && it.doc?.doc_type === 'isb_isciler') {
@@ -1253,6 +1257,7 @@ function summarizeFilteredTotals(items) {
     evezFullCount,
     evezPartialCount,
     evezNoneCount,
+    evezNoVatCount,
     evezOffsetSum,
   };
 }
@@ -1321,7 +1326,7 @@ function buildPrintableDocsListHtml(items, heading, pdfMode = false, opts = {}) 
   }
   if (tot.evezReadyCount > 0) {
     totParts.push(
-      `Əvəzləşmə — <span style="color:#166534;font-weight:700;">Əvəzləşib: ${tot.evezFullCount}</span>, <span style="color:#854D0E;font-weight:700;">Qismən: ${tot.evezPartialCount}</span>, <span style="color:#991B1B;font-weight:700;">Əvəzləşməyib: ${tot.evezNoneCount}</span> (Cəmi: <strong>${tot.evezOffsetSum.toFixed(2)} ₼</strong>)`
+      `Əvəzləşmə — <span style="color:#166534;font-weight:700;">Əvəzləşib: ${tot.evezFullCount}</span>, <span style="color:#854D0E;font-weight:700;">Qismən: ${tot.evezPartialCount}</span>, <span style="color:#991B1B;font-weight:700;">Əvəzləşməyib: ${tot.evezNoneCount}</span>${tot.evezNoVatCount > 0 ? `, <span style="color:#475569;font-weight:700;">ƏDV-siz: ${tot.evezNoVatCount}</span>` : ''} (Cəmi: <strong>${tot.evezOffsetSum.toFixed(2)} ₼</strong>)`
     );
   }
   if (tot.emasSalCount > 0) totParts.push(`ƏMAS aylıq əməkhaqqı cəmi (${tot.emasSalCount}): <strong>${tot.emasSalSum.toFixed(2)} ₼</strong>`);
@@ -1339,6 +1344,7 @@ function buildPrintableDocsListHtml(items, heading, pdfMode = false, opts = {}) 
       full: 'background:#DCFCE7;color:#166534;border:1px solid #86EFAC;',
       partial: 'background:#FEF9C3;color:#854D0E;border:1px solid #FDE047;',
       none: 'background:#FEE2E2;color:#991B1B;border:1px solid #FCA5A5;',
+      novat: 'background:#F1F5F9;color:#475569;border:1px solid #CBD5E1;',
     };
     return `<span style="${stMap[evezState.statusKey] || ''}padding:2px 7px;border-radius:999px;font-weight:700;white-space:nowrap;">${esc(evezState.statusLabel)}</span>`;
   };
@@ -2521,6 +2527,7 @@ function updateDocsTbodyAndTotals() {
           `<span class="evez-stat-chip"><span class="evez-dot full"></span>Əvəzləşib: <strong>${tot.evezFullCount}</strong></span>`,
           `<span class="evez-stat-chip"><span class="evez-dot partial"></span>Qismən: <strong>${tot.evezPartialCount}</strong></span>`,
           `<span class="evez-stat-chip"><span class="evez-dot none"></span>Əvəzləşməyib: <strong>${tot.evezNoneCount}</strong></span>`,
+          ...(tot.evezNoVatCount > 0 ? [`<span class="evez-stat-chip"><span class="evez-dot novat"></span>ƏDV-siz: <strong>${tot.evezNoVatCount}</strong></span>`] : []),
           `Əvəzləşən cəmi: <strong style="color:var(--navy);">${tot.evezOffsetSum.toFixed(2)} ₼</strong>`
         );
       }
@@ -2726,7 +2733,7 @@ function renderDocumentsTable() {
     const invTypes = [...new Set(allInvRecs.map((r) => r.invType).filter(Boolean))];
     const invStatuses = [...new Set(allInvRecs.map((r) => r.statusLabel).filter(Boolean))];
     const invKinds = [...new Set(allInvRecs.map((r) => r.kindLabel).filter(Boolean))];
-    const evezStatuses = ['Əvəzləşib', 'Qismən Əvəzləşib', 'Əvəzləşməyib'];
+    const evezStatuses = ['Əvəzləşib', 'Qismən Əvəzləşib', 'Əvəzləşməyib', 'ƏDV-siz'];
     const fullCols = getActiveFullInvoiceCols();
 
     const hdrCells = fullCols.map((c) => `<th>${esc(c.title)}</th>`).join('')
@@ -2809,7 +2816,7 @@ function renderDocumentsTable() {
         <th>
           <select class="col-filter-select" data-col-filter="evezOffsetStatus">
             <option value="">Hamısı</option>
-            ${['Əvəzləşib', 'Qismən Əvəzləşib', 'Əvəzləşməyib'].map((st) => `<option value="${esc(st)}" ${colFilters.evezOffsetStatus === st ? 'selected' : ''}>${esc(st)}</option>`).join('')}
+            ${['Əvəzləşib', 'Qismən Əvəzləşib', 'Əvəzləşməyib', 'ƏDV-siz'].map((st) => `<option value="${esc(st)}" ${colFilters.evezOffsetStatus === st ? 'selected' : ''}>${esc(st)}</option>`).join('')}
           </select>
         </th>` : ''}
         <th style="text-align:center;">
