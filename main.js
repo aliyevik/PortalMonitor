@@ -41,6 +41,10 @@ let updateState = {
   packaged: app.isPackaged,
 };
 
+if (process.platform === 'win32') {
+  try { app.setAppUserModelId('az.portalmonitor.app'); } catch (_) {}
+}
+
 if (process.env.PM_MULTI_INSTANCE !== '1' && !app.requestSingleInstanceLock()) {
   app.quit();
   process.exit(0);

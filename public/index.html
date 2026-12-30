@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PortalMonitor · Vergi / ƏMAS / İSB / Gömrük</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%232563eb'/%3E%3Ctext x='4' y='12' font-size='10' fill='%23fff'%3EP%3C/text%3E%3C/svg%3E" />
+  <link rel="icon" type="image/png" href="./logo.png" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
@@ -15,16 +15,11 @@
         <div class="cmd-left">
           <button id="btnGoHomeBrand" class="brand-chip" type="button" title="Ana Pəncərələrə qayıt">
             <span class="brand-logo" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-                <rect x="3" y="3" width="7" height="7" rx="1.6"/>
-                <rect x="14" y="3" width="7" height="7" rx="1.6"/>
-                <rect x="3" y="14" width="7" height="7" rx="1.6"/>
-                <rect x="14" y="14" width="7" height="7" rx="1.6"/>
-              </svg>
+              <img src="./logo.png" alt="PortalMonitor" class="brand-logo-img" />
             </span>
             <span class="brand-meta">
               <span class="brand-title">PortalMonitor</span>
-              <span class="brand-sub">v3.4.22 · Desktop App</span>
+              <span class="brand-sub">v3.4.24 · Desktop App</span>
             </span>
           </button>
 
@@ -72,7 +67,7 @@
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M3 3v18h18M7 14l4-4 4 4 5-6"/></svg>
               </span>
               <div>
-                <h1 class="hub-dash-title" id="hubDashTitle">Dashboard · Şirkət seçilməyib</h1>
+                <h1 class="hub-dash-title" id="hubDashTitle">Şirkət seçilməyib</h1>
                 <div class="hub-dash-meta">
                   <span>Son yenilənmə: <strong id="hubLastSync">—</strong></span>
                   <span class="dot-sep">·</span>
@@ -109,7 +104,10 @@
                 <span>Ümumi Sənəd</span>
                 <span class="kpi-pill tint-primary" id="hubKpiSize">0 KB</span>
               </div>
-              <div class="hub-kpi-val" id="hubKpiTotal">0</div>
+              <div class="hub-kpi-mid">
+                <div class="hub-kpi-val" id="hubKpiTotal">0</div>
+                <span class="hub-kpi-time" id="hubKpiTimeTotal" title="Ümumi son yenilənmə tarixi və saatı">—</span>
+              </div>
               <div class="hub-kpi-sub" id="hubKpiTotalSub">Bütün portallar üzrə</div>
             </button>
 
@@ -118,7 +116,10 @@
                 <span>Vergi Xidməti</span>
                 <span class="accent-dot dot-vergi"></span>
               </div>
-              <div class="hub-kpi-val" id="hubKpiVergi">0</div>
+              <div class="hub-kpi-mid">
+                <div class="hub-kpi-val" id="hubKpiVergi">0</div>
+                <span class="hub-kpi-time" id="hubKpiTimeVergi" title="Vergi Xidməti son yenilənmə tarixi və saatı">—</span>
+              </div>
               <div class="hub-kpi-sub" id="hubKpiVergiSub">Qaimələr · ƏDV · Öhdəlik</div>
             </button>
 
@@ -127,7 +128,10 @@
                 <span>ƏMAS</span>
                 <span class="accent-dot dot-emas"></span>
               </div>
-              <div class="hub-kpi-val" id="hubKpiEmas">0</div>
+              <div class="hub-kpi-mid">
+                <div class="hub-kpi-val" id="hubKpiEmas">0</div>
+                <span class="hub-kpi-time" id="hubKpiTimeEmas" title="ƏMAS son yenilənmə tarixi və saatı">—</span>
+              </div>
               <div class="hub-kpi-sub" id="hubKpiEmasSub">Müqavilə · Dəyişiklik · Xitam</div>
             </button>
 
@@ -139,7 +143,10 @@
                   <span class="accent-dot dot-isb"></span>
                 </span>
               </div>
-              <div class="hub-kpi-val" id="hubKpiIsb">0</div>
+              <div class="hub-kpi-mid">
+                <div class="hub-kpi-val" id="hubKpiIsb">0</div>
+                <span class="hub-kpi-time" id="hubKpiTimeIsb" title="İSB Sığorta son yenilənmə tarixi və saatı">—</span>
+              </div>
               <div class="hub-kpi-sub" id="hubKpiIsbSub">Üzləşmə · Sığortalanmalı</div>
             </button>
 
@@ -148,7 +155,10 @@
                 <span>Gömrük</span>
                 <span class="kpi-pill tint-gomruk">YENİ</span>
               </div>
-              <div class="hub-kpi-val" id="hubKpiGomruk">0</div>
+              <div class="hub-kpi-mid">
+                <div class="hub-kpi-val" id="hubKpiGomruk">0</div>
+                <span class="hub-kpi-time" id="hubKpiTimeGomruk" title="Gömrük son yenilənmə tarixi və saatı">—</span>
+              </div>
               <div class="hub-kpi-sub" id="hubKpiGomrukSub">YGB · İdxal · İxrac · Rüsum</div>
             </button>
           </div>

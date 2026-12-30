@@ -1581,6 +1581,17 @@ function fmtAzDate(iso) {
   return `${m[3]}.${m[2]}.${m[1]}${m[4] ? ` ${m[4]}` : ''}`;
 }
 
+function fmtLocalSyncTime(iso) {
+  const s = String(iso || '').trim();
+  if (!s) return '—';
+  const d = new Date(s);
+  if (!Number.isNaN(d.getTime()) && /(?:Z|[+-]\d{2}:?\d{2})$/i.test(s)) {
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+  return fmtAzDate(s);
+}
+
 function updateDownloadButtons(count, isUpToDate = false) {
   const mainBtn = $('#btnDownloadAnalyzed');
   const okBtn = $('#btnConfirmDownloadOk');
@@ -1970,8 +1981,8 @@ async function loadCompanies(opts = {}) {
     const sp = c.syncPortals || { vergi: true, emas: true, isb: false, gomruk: false };
     const syncInfo = c.lastSyncSummary
       ? (c.lastSyncSummary.startsWith('⚠')
-        ? `<span style="color:#d97706;">${esc(c.lastSyncSummary)}</span>${c.lastSyncAt ? ` (${esc(fmtAzDate(c.lastSyncAt))})` : ''}`
-        : `<span style="color:var(--ok);">✓ ${esc(c.lastSyncSummary)}</span>${c.lastSyncAt ? ` (${esc(fmtAzDate(c.lastSyncAt))})` : ''}`)
+        ? `<span style="color:#d97706;">${esc(c.lastSyncSummary)}</span>${c.lastSyncAt ? ` (${esc(fmtLocalSyncTime(c.lastSyncAt))})` : ''}`
+        : `<span style="color:var(--ok);">✓ ${esc(c.lastSyncSummary)}</span>${c.lastSyncAt ? ` (${esc(fmtLocalSyncTime(c.lastSyncAt))})` : ''}`)
       : '<span style="color:var(--muted);">Hələ məlumat toplanmayıb</span>';
     const asanLabel = c.hasAsanCreds
       ? `🔐 ASAN İmza & Portallar (Saxlanılıb · ${esc(c.asanPhone || '')})`
@@ -2053,8 +2064,8 @@ async function loadDashboard() {
   const compTitle = comp
     ? (comp.isPendingVoen ? `${comp.name} (VÖEN avtomatik gözlənilir)` : `${comp.name} (VÖEN ${comp.voen})`)
     : 'Şirkət seçilməyib';
-  if ($('#dashCompanyHeader')) $('#dashCompanyHeader').textContent = `Dashboard · ${compTitle}`;
-  if ($('#hubDashTitle')) $('#hubDashTitle').textContent = `Dashboard · ${compTitle}`;
+  if ($('#dashCompanyHeader')) $('#dashCompanyHeader').textContent = compTitle;
+  if ($('#hubDashTitle')) $('#hubDashTitle').textContent = compTitle;
   const data = await api(`/api/dashboard?companyId=${activeCompanyId}`);
 
   const map = {};
@@ -2159,9 +2170,28 @@ async function loadDashboard() {
   renderCustomModuleSlots(map);
 
   const latestRun = data.lastRuns?.[0];
-  const lastSyncStr = latestRun
-    ? fmtAzDate(latestRun.finished_at || latestRun.started_at)
-    : '—';
+  const pls = data.portalLastSync || {};
+  const overallTs = pls.overall || (latestRun ? (latestRun.finished_at || latestRun.started_at) : '') || '';
+  const lastSyncStr = overallTs ? fmtLocalSyncTime(overallTs) : '—';
+  const applyKpiTime = (sel, rawTs, label) => {
+    const el = $(sel);
+    if (!el) return;
+    if (rawTs) {
+      const formatted = fmtLocalSyncTime(rawTs);
+      el.textContent = `🕒 ${formatted}`;
+      el.classList.add('is-fresh');
+      el.title = `${label} · Son yenilənmə: ${formatted}`;
+    } else {
+      el.textContent = 'Yenilənməyib';
+      el.classList.remove('is-fresh');
+      el.title = `${label} · Hələ yenilənməyib`;
+    }
+  };
+  applyKpiTime('#hubKpiTimeTotal', overallTs, 'Ümumi Sənəd');
+  applyKpiTime('#hubKpiTimeVergi', pls.vergi, 'Vergi Xidməti');
+  applyKpiTime('#hubKpiTimeEmas', pls.emas, 'ƏMAS');
+  applyKpiTime('#hubKpiTimeIsb', pls.isb, 'İSB Sığorta');
+  applyKpiTime('#hubKpiTimeGomruk', pls.gomruk, 'Gömrük');
   if ($('#hubLastSync')) $('#hubLastSync').textContent = lastSyncStr;
   if ($('#kpiLastAnalyze')) $('#kpiLastAnalyze').textContent = lastSyncStr;
   if ($('#kpiLastAnalyzeSub')) {

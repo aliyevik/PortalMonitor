@@ -915,6 +915,17 @@ const server = http.createServer(async (req, res) => {
         logs: curLogs,
         updatedAt: new Date().toISOString(),
       };
+      if (b.steps && typeof b.steps === 'object' && !extState.bgSync.identifyOnly && extState.bgSync.pickMode !== 'pick_only') {
+        const targetCid = Number(b.companyId || extState.bgSync.companyId || 0);
+        const compRow = targetCid ? db.getCompanyRow(targetCid) : null;
+        if (compRow && !compRow.isDraft) {
+          for (const pk of ['vergi', 'emas', 'isb', 'gomruk']) {
+            if (typeof b.steps[pk] === 'string' && b.steps[pk].trim().startsWith('✓')) {
+              try { db.touchPortalSyncTime(targetCid, pk); } catch (_) {}
+            }
+          }
+        }
+      }
       if (b.companyDone && b.companyDone.id) {
         try {
           db.updateCompanyCredentials(b.companyDone.id, {

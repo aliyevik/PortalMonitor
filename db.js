@@ -1177,6 +1177,18 @@ function getCompanyIsbDir(companyId) {
   return ctx.paths.isbDir;
 }
 
+function touchPortalSyncTime(companyId, portal) {
+  const cid = Number(companyId || 0);
+  const pk = String(portal || '').trim().toLowerCase();
+  if (!cid || !pk || !getCompanyRow(cid)) return;
+  const ctx = getCompanyCtx(cid);
+  ctx.db.prepare(`
+    INSERT INTO notifications_meta (portal, total_count, new_count, items_meta_json, updated_at)
+    VALUES (?, 0, 0, '[]', ?)
+    ON CONFLICT(portal) DO UPDATE SET updated_at = excluded.updated_at
+  `).run(pk, nowIso());
+}
+
 function getDashboard(companyId) {
   if (!companyId || !getCompanyRow(companyId)) {
     return {
@@ -1184,6 +1196,7 @@ function getDashboard(companyId) {
       notifs: [],
       lastRuns: [],
       errors: [],
+      portalLastSync: { vergi: '', emas: '', isb: '', gomruk: '', overall: '' },
       isbStats: { totalIsciler: 0, insuredCount: 0, uninsuredCount: 0, uninsuredNames: [] },
     };
   }
@@ -1198,12 +1211,35 @@ function getDashboard(companyId) {
   const isbSummary = getIsbUninsuredSummary(isbDocs, emasDocs);
   const notifs = ctx.db.prepare('SELECT portal, total_count, new_count, updated_at FROM notifications_meta').all();
   const lastRuns = ctx.db.prepare('SELECT * FROM sync_runs ORDER BY id DESC LIMIT 20').all();
+  const portalRunRows = ctx.db.prepare(`
+    SELECT portal, MAX(COALESCE(NULLIF(finished_at, ''), started_at)) AS last_at
+    FROM sync_runs
+    WHERE portal != '' AND (status != 'running' OR COALESCE(finished_at, '') != '')
+    GROUP BY portal
+  `).all();
+  const portalLastSync = { vergi: '', emas: '', isb: '', gomruk: '', overall: '' };
+  const bumpPortalTs = (portalName, ts) => {
+    const pk = String(portalName || '').trim().toLowerCase();
+    const t = String(ts || '').trim();
+    if (!t) return;
+    if (pk && Object.prototype.hasOwnProperty.call(portalLastSync, pk)) {
+      if (!portalLastSync[pk] || t > portalLastSync[pk]) portalLastSync[pk] = t;
+    }
+    if (!portalLastSync.overall || t > portalLastSync.overall) portalLastSync.overall = t;
+  };
+  for (const r of portalRunRows) bumpPortalTs(r.portal, r.last_at);
+  for (const dc of docCounts) bumpPortalTs(dc.portal, dc.last_updated);
+  for (const nf of notifs) bumpPortalTs(nf.portal, nf.updated_at);
+  if (lastRuns[0]) {
+    bumpPortalTs('', lastRuns[0].finished_at || lastRuns[0].started_at);
+  }
   const errors = regDb.prepare('SELECT * FROM error_logs WHERE company_id = ? OR company_id IS NULL ORDER BY id DESC LIMIT 20').all(Number(companyId));
   return {
     docCounts,
     notifs,
     lastRuns,
     errors,
+    portalLastSync,
     isbStats: {
       totalIsciler: isbSummary.totalIsciler,
       insuredCount: isbSummary.insuredCount,
@@ -1453,6 +1489,7 @@ module.exports = {
   clearDocumentsByType,
   createSyncRun,
   updateSyncRun,
+  touchPortalSyncTime,
   logError,
   upsertDocuments,
   reconcileEdvPeriodDocuments,
